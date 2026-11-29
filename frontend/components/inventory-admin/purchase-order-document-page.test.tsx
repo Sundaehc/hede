@@ -10,11 +10,11 @@ const { getRecord, listSuppliers, push, auth } = vi.hoisted(() => ({
   getRecord: vi.fn(),
   listSuppliers: vi.fn(),
   push: vi.fn(),
-  auth: { allowed: true },
+  auth: { allowed: true, canEdit: true },
 }))
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }))
 vi.mock("@/components/auth/auth-provider", () => ({
-  useAuth: () => ({ hasPermission: () => auth.allowed }),
+  useAuth: () => ({ hasPermission: (permission: string) => permission === "purchase.view" ? auth.allowed : permission === "purchase.manage" && auth.canEdit }),
 }))
 vi.mock("@/lib/api", async () => ({
   ...(await vi.importActual<typeof import("@/lib/api")>("@/lib/api")),
@@ -27,17 +27,21 @@ vi.mock("./inventory-detail-panel", () => ({
     presentation,
     onClose,
     onTotalChanged,
+    onDocumentUpdated,
   }: {
     record: InventoryRecord
     presentation: string
     onClose: () => void
     onTotalChanged: () => void
+    onDocumentUpdated?: (record: InventoryRecord) => void
   }) => (
     <section aria-label="采购单内容" data-presentation={presentation}>
       <p>{record.document_number}</p>
       <p>合计 {record.total_count}</p>
+      <p>{record.additional_note}</p>
       <button onClick={onClose}>关闭单据明细</button>
       <button onClick={onTotalChanged}>保存明细</button>
+      {onDocumentUpdated && <button onClick={() => onDocumentUpdated({ ...record, summary: "新采购摘要", additional_note: "新说明" })}>保存单据信息</button>}
     </section>
   ),
 }))
@@ -69,6 +73,7 @@ function savedTabs() {
 beforeEach(() => {
   vi.clearAllMocks()
   auth.allowed = true
+  auth.canEdit = true
   getRecord.mockResolvedValue(record())
   listSuppliers.mockResolvedValue({ items: [] })
 })
@@ -121,6 +126,24 @@ test("ignores late responses from a previous document and aborts its request", a
   await act(async () => resolve(record()))
   expect(screen.queryByText("PO-42")).not.toBeInTheDocument()
   expect(savedTabs()).toEqual([{ id: 43, documentNumber: "PO-43", summary: "采购摘要 43" }])
+})
+
+test("updates the saved purchase header and tab title before the document is fetched again", async () => {
+  render(fixture())
+  await screen.findByText("PO-42")
+  getRecord.mockReturnValueOnce(new Promise(() => {}))
+  await userEvent.click(screen.getByRole("button", { name: "保存单据信息" }))
+  expect(screen.getByText("新说明")).toBeVisible()
+  expect(savedTabs()).toEqual([{ id: 42, documentNumber: "PO-42", summary: "新采购摘要" }])
+  expect(getRecord).toHaveBeenCalledTimes(2)
+})
+
+test("provides no document header edit action to a purchase viewer", async () => {
+  auth.canEdit = false
+  getRecord.mockResolvedValue({ ...record(), additional_note: "仅查看说明" })
+  render(fixture())
+  expect(await screen.findByText("仅查看说明")).toBeVisible()
+  expect(screen.queryByRole("button", { name: "保存单据信息" })).not.toBeInTheDocument()
 })
 
 test("shows a deleted document error and supports retry without rendering stale data", async () => {

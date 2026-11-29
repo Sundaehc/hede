@@ -101,7 +101,7 @@ export function publishBusinessDataChange(resources: BusinessDataResource[]) {
     try { window.localStorage.setItem(PREFIX + resource, JSON.stringify(notice)) } catch { /* Use the channel below. */ }
   }
   // Do not notify this tab: its save handlers already update the current rows.
-  // Task reminders also live outside the saving page and must update in this tab.
+  // Stock task lists also refresh after task changes from elsewhere in this tab.
   if (resources.includes("stock-alert-tasks")) listeners.forEach((listener) => listener(["stock-alert-tasks"]))
   try {
     if (channel) channel.postMessage(notice)

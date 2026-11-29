@@ -7,9 +7,10 @@ import { PageTabs } from "@/components/auth/page-tabs"
 import { ApiError, type InventoryDetail, type InventoryRecord } from "@/lib/api"
 import { SessionQueryProvider } from "@/lib/session-query-state"
 
-const { mockListDetails, mockUpdateDetail, mockCreateDetail, mockReplaceDetailsFromExcel } = vi.hoisted(() => ({
+const { mockListDetails, mockUpdateDetail, mockUpdateInventoryRecord, mockCreateDetail, mockReplaceDetailsFromExcel } = vi.hoisted(() => ({
   mockListDetails: vi.fn(),
   mockUpdateDetail: vi.fn(),
+  mockUpdateInventoryRecord: vi.fn(),
   mockCreateDetail: vi.fn(),
   mockReplaceDetailsFromExcel: vi.fn(),
 }))
@@ -18,6 +19,7 @@ vi.mock("@/lib/api", async () => ({
   ...(await vi.importActual<typeof import("@/lib/api")>("@/lib/api")),
   listDetails: mockListDetails,
   updateDetail: mockUpdateDetail,
+  updateInventoryRecord: mockUpdateInventoryRecord,
   createDetail: mockCreateDetail,
   replaceDetailsFromExcel: mockReplaceDetailsFromExcel,
   getPinnedPageTabs: vi.fn().mockResolvedValue({ pinned_paths: [] }),
@@ -76,6 +78,43 @@ beforeEach(() => {
 })
 
 afterEach(cleanup)
+
+test("edits the purchase document header without submitting product details", async () => {
+  const user = userEvent.setup()
+  const order = { ...record, document_type: "进货订单", summary: "原摘要", additional_note: "原附加说明" }
+  const saved = { ...order, summary: "更新摘要", additional_note: null }
+  const onDocumentUpdated = vi.fn()
+  mockUpdateInventoryRecord.mockRejectedValueOnce(new ApiError(400, "保存失败，请重试"))
+    .mockResolvedValueOnce({ item: saved })
+  const view = render(<InventoryDetailPanel record={order} suppliers={[]} onClose={vi.fn()} onTotalChanged={vi.fn()} onDocumentUpdated={onDocumentUpdated} />)
+  expect(screen.getByRole("heading", { name: /单据明细.*原摘要/ })).toBeVisible()
+  expect(screen.getByText("原附加说明")).toBeVisible()
+
+  await user.click(screen.getByRole("button", { name: "编辑单据信息" }))
+  const dialog = within(screen.getByRole("dialog", { name: "编辑单据信息" }))
+  const summary = dialog.getByRole("textbox", { name: "摘要" })
+  const note = dialog.getByRole("textbox", { name: "附加说明" })
+  expect(summary).toHaveValue("原摘要")
+  expect(note).toHaveValue("原附加说明")
+  await user.clear(summary)
+  await user.type(summary, "更新摘要")
+  await user.clear(note)
+  await user.click(dialog.getByRole("button", { name: "保存" }))
+  expect(await dialog.findByRole("alert")).toHaveTextContent("保存失败，请重试")
+  expect(summary).toHaveValue("更新摘要")
+  expect(onDocumentUpdated).not.toHaveBeenCalled()
+
+  await user.click(dialog.getByRole("button", { name: "保存" }))
+  expect(mockUpdateInventoryRecord).toHaveBeenLastCalledWith(order.id, { summary: "更新摘要", additional_note: "" })
+  expect(onDocumentUpdated).toHaveBeenCalledWith(saved)
+  expect(mockUpdateDetail).not.toHaveBeenCalled()
+  expect(screen.queryByRole("dialog", { name: "编辑单据信息" })).not.toBeInTheDocument()
+
+  view.rerender(<InventoryDetailPanel record={saved} suppliers={[]} onClose={vi.fn()} onTotalChanged={vi.fn()} readOnly onDocumentUpdated={onDocumentUpdated} />)
+  expect(screen.getByRole("heading", { name: /单据明细.*更新摘要/ })).toBeVisible()
+  expect(screen.getByText("无")).toBeVisible()
+  expect(screen.queryByRole("button", { name: "编辑单据信息" })).not.toBeInTheDocument()
+})
 
 test("keeps the detail header and controls above page tabs while edit dialogs remain above the drawer", async () => {
   const user = userEvent.setup()

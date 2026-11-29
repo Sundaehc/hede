@@ -35,8 +35,8 @@ def test_name_filter_matches_partial_names_before_pagination(user_repository):
     first_page = user_repository.list_users_page(page=1, page_size=1, name_query=" 张 ")
     second_page = user_repository.list_users_page(page=2, page_size=1, name_query="张")
 
-    assert [user["display_name"] for user in first_page["items"]] == ["张三"]
-    assert [user["display_name"] for user in second_page["items"]] == ["张小明"]
+    assert [user["display_name"] for user in first_page["items"]] == ["张小明"]
+    assert [user["display_name"] for user in second_page["items"]] == ["张三"]
     assert first_page["total"] == second_page["total"] == 2
     assert first_page["stats"] == second_page["stats"] == {
         "active": 1, "disabled": 1, "department_count": 2,

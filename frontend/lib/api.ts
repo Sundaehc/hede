@@ -83,10 +83,6 @@ export function getStockAlertAssignees(signal?: AbortSignal) {
   return request<{ items: TaskAssignee[] }>("/stock-alerts/tasks/assignees", { signal, cache: "no-store" })
 }
 
-export function getStockAlertTaskReminders(signal?: AbortSignal) {
-  return request<{ open: number; overdue: number; today: string }>("/stock-alerts/tasks/reminders", { signal, cache: "no-store" })
-}
-
 export function createStockAlertTask(payload: TaskCreate) {
   return request<{ item: StockAlertTask }>("/stock-alerts/tasks", { method: "POST", body: JSON.stringify(payload) })
 }

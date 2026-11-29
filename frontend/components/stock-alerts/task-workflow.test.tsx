@@ -9,7 +9,6 @@ import {
 } from "@testing-library/react"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { StockAlertTaskDialog, CreateStockAlertTaskDialog } from "./task-dialog"
-import { StockAlertTaskReminder } from "./task-reminder"
 import { StockAlertTasksPage } from "./tasks-page"
 import { StockAlertsPage } from "./stock-alerts-page"
 import { BatchTaskDialog } from "./batch-task-dialog"
@@ -25,7 +24,6 @@ const mock = vi.hoisted(() => ({
   update: vi.fn(),
   create: vi.fn(),
   assignees: vi.fn(),
-  reminders: vi.fn(),
   list: vi.fn(),
   options: vi.fn(),
   batchCreate: vi.fn(),
@@ -40,7 +38,6 @@ vi.mock("@/lib/api", () => ({
   updateStockAlertTask: mock.update,
   createStockAlertTask: mock.create,
   getStockAlertAssignees: mock.assignees,
-  getStockAlertTaskReminders: mock.reminders,
   getStockAlertTasks: mock.list,
   getStockAlertOptions: mock.options,
   createStockAlertTasks: mock.batchCreate,
@@ -131,7 +128,6 @@ beforeEach(() => {
   mock.options.mockResolvedValue({
     brands: [{ value: "demo", label: "示例品牌" }],
   })
-  mock.reminders.mockResolvedValue({ open: 1, overdue: 1, today: "2026-11-14" })
   mock.list.mockResolvedValue({
     items: [task()],
     total: 1,
@@ -242,19 +238,19 @@ test("manager can assign a task with a deadline and see duplicate errors without
   )
 })
 
-test("reminders update after a local save and disappear after completion", async () => {
-  render(<StockAlertTaskReminder />)
-  const link = await screen.findByRole("link", { name: /已超期 1 项/ })
-  expect(link).toHaveAttribute("href", "/stock-alerts/tasks?view=mine-open")
-  mock.reminders.mockResolvedValueOnce({
-    open: 0,
-    overdue: 0,
+test("task lists update after a local task is completed", async () => {
+  render(<StockAlertTasksPage />)
+  await screen.findByText("DEMO-001")
+  mock.list.mockResolvedValueOnce({
+    items: [],
+    total: 0,
+    page: 1,
+    page_size: 25,
+    counts: { open: 0, overdue: 0, completed: 1 },
     today: "2026-11-14",
   })
   act(() => publishBusinessDataChange(["stock-alert-tasks"]))
-  await waitFor(() =>
-    expect(screen.queryByRole("link")).not.toBeInTheDocument()
-  )
+  expect(await screen.findByText("当前筛选下没有待办")).toBeInTheDocument()
 })
 
 test("list submits drafts explicitly and keeps existing rows visible during refresh", async () => {
@@ -297,35 +293,35 @@ test("list submits drafts explicitly and keeps existing rows visible during refr
   await screen.findByText("当前筛选下没有待办")
 })
 
-test("reminders refresh every five minutes while visible and pause polling while hidden", async () => {
+test("task lists refresh every five minutes while visible and pause polling while hidden", async () => {
   vi.useFakeTimers()
-  render(<StockAlertTaskReminder />)
+  render(<StockAlertTasksPage />)
   await act(async () => {
     await Promise.resolve()
   })
-  expect(screen.getByRole("link", { name: /已超期 1 项/ })).toBeInTheDocument()
-  const initialCalls = mock.reminders.mock.calls.length
+  expect(screen.getByText("DEMO-001")).toBeInTheDocument()
+  const initialCalls = mock.list.mock.calls.length
   await act(async () => {
     await vi.advanceTimersByTimeAsync(60_000)
   })
-  expect(mock.reminders.mock.calls.length).toBe(initialCalls)
+  expect(mock.list.mock.calls.length).toBe(initialCalls)
   await act(async () => {
     await vi.advanceTimersByTimeAsync(240_000)
   })
-  expect(mock.reminders.mock.calls.length).toBe(initialCalls + 1)
+  expect(mock.list.mock.calls.length).toBe(initialCalls + 1)
   const visibility = vi
     .spyOn(document, "visibilityState", "get")
     .mockReturnValue("hidden")
   await act(async () => {
     await vi.advanceTimersByTimeAsync(600_000)
   })
-  expect(mock.reminders.mock.calls.length).toBe(initialCalls + 1)
+  expect(mock.list.mock.calls.length).toBe(initialCalls + 1)
   visibility.mockReturnValue("visible")
   act(() => document.dispatchEvent(new Event("visibilitychange")))
   await act(async () => {
     await Promise.resolve()
   })
-  expect(mock.reminders.mock.calls.length).toBe(initialCalls + 2)
+  expect(mock.list.mock.calls.length).toBe(initialCalls + 2)
   visibility.mockRestore()
 })
 

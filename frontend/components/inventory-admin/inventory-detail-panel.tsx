@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react"
 import { useCrossTabRefresh } from "@/lib/use-cross-tab-refresh"
 import { Plus, Trash2, Edit, X, Upload, Search, Printer, Settings2, ChevronLeft, ChevronRight, Filter, LoaderCircle } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -42,6 +42,7 @@ import {
   listSizeGroupOptions,
   createDetail,
   updateDetail,
+  updateInventoryRecord,
   deleteDetail,
   batchDeleteDetails,
   replaceDetailsFromExcel,
@@ -138,8 +139,98 @@ type Props = {
   suppliers: SupplierItem[]
   onClose: () => void
   onTotalChanged: () => void
+  onDocumentUpdated?: (record: InventoryRecord) => void
   presentation?: "drawer" | "page"
   readOnly?: boolean
+}
+
+function PurchaseDocumentNote({ record, onUpdated }: {
+  record: InventoryRecord
+  onUpdated?: (record: InventoryRecord) => void
+}) {
+  const formId = useId()
+  const [editing, setEditing] = useState<Pick<InventoryRecord, "summary" | "additional_note"> | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState("")
+  const note = record.additional_note?.trim()
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!editing || !onUpdated || saving) return
+    const form = new FormData(event.currentTarget)
+    const payload: Record<string, string> = {}
+    for (const key of ["summary", "additional_note"] as const) {
+      const value = String(form.get(key) ?? "").trim()
+      if (value !== (editing[key] ?? "").replace(/\r\n?/g, "\n").trim()) payload[key] = value
+    }
+    if (!Object.keys(payload).length) {
+      setEditing(null)
+      return
+    }
+    setSaving(true)
+    setError("")
+    try {
+      const { item } = await updateInventoryRecord(record.id, payload)
+      onUpdated(item)
+      setEditing(null)
+    } catch (error) {
+      setError(getErrorMessage(error))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="mt-2 flex flex-wrap items-start gap-x-3 gap-y-1 text-sm">
+      <dl className="flex min-w-0 items-start gap-2 leading-6">
+        <dt className="shrink-0 font-medium">附加说明</dt>
+        <dd className="max-h-24 min-w-0 overflow-auto whitespace-pre-wrap wrap-anywhere text-muted-foreground">
+          {note ? <span className="text-base font-semibold text-foreground">{note}</span> : "无"}
+        </dd>
+      </dl>
+      {onUpdated && (
+        <Button type="button" size="sm" variant="outline" className="h-6 gap-1.5 px-2 text-xs" onClick={() => {
+          setError("")
+          setEditing({ summary: record.summary, additional_note: record.additional_note })
+        }}>
+          <Edit className="size-3" />
+          编辑单据信息
+        </Button>
+      )}
+      {editing && onUpdated && (
+        <Dialog open onOpenChange={(open) => { if (!open && !saving) setEditing(null) }}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle>编辑单据信息</DialogTitle>
+              <DialogDescription>单据 {record.document_number || record.id}</DialogDescription>
+            </DialogHeader>
+            <form onSubmit={save} className="space-y-4">
+              <div className="space-y-1.5">
+                <Label htmlFor={`${formId}-summary`}>摘要</Label>
+                <Input id={`${formId}-summary`} name="summary" defaultValue={editing.summary ?? ""} disabled={saving} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor={`${formId}-note`}>附加说明</Label>
+                <textarea
+                  id={`${formId}-note`}
+                  name="additional_note"
+                  defaultValue={editing.additional_note ?? ""}
+                  disabled={saving}
+                  rows={4}
+                  className="flex min-h-20 w-full resize-y rounded-lg border border-input bg-card px-3 py-2 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/35"
+                />
+              </div>
+              {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+              <DialogFooter>
+                <Button type="button" variant="outline" disabled={saving} onClick={() => setEditing(null)}>取消</Button>
+                <Button type="submit" disabled={saving}>{saving ? "保存中…" : "保存"}</Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
+      )}
+    </div>
+  )
 }
 
 function formatComputedNumber(value: number): string {
@@ -318,7 +409,7 @@ function purchaseColumnValue(item: InventoryDetail, key: PurchaseDetailColumnKey
   }
 }
 
-export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChanged, presentation = "drawer", readOnly = false }: Props) {
+export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChanged, onDocumentUpdated, presentation = "drawer", readOnly = false }: Props) {
   const documentId = record?.id ?? null
   const documentType = record?.document_type || ""
   const isAccountingDocument = ACCOUNTING_DOCUMENT_TYPES.has(documentType)
@@ -1231,6 +1322,7 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
               单据明细{documentSummary ? `（${documentSummary}）` : ""}
             </h2>
             <p className="text-xs text-muted-foreground">单据 {record?.document_number || documentId}{detailTotal > 0 ? ` · ${firstDetailIndex}-${lastDetailIndex} / ${detailTotal} 条` : ""}</p>
+            {isPurchaseOrder && record && <PurchaseDocumentNote key={record.id} record={record} onUpdated={readOnly ? undefined : onDocumentUpdated} />}
             {isPurchaseOrder && <p className="mt-1 text-xs text-muted-foreground">拖动表头右边界调整列宽，双击恢复默认；尺码列同步调整。</p>}
           </div>
           <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">

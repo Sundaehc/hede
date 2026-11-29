@@ -488,7 +488,7 @@ class AuthRepository:
             rows = connection.execute(
                 _user_profile_statement()
                 .where(*conditions)
-                .order_by(table.c.id)
+                .order_by(table.c.created_at.desc().nulls_last(), table.c.id.desc())
                 .offset((page - 1) * page_size)
                 .limit(page_size)
             ).mappings()

@@ -154,8 +154,8 @@ def assignees(request: Request):
 
 @router.get("/reminders")
 def reminders(request: Request):
-    user = _actor(request)
-    return _response(request.app.state.stock_alert_tasks.reminders(user["id"]))
+    _actor(request)
+    raise HTTPException(503, "站内预警待办提醒已暂停", headers={"Cache-Control": "no-store"})
 
 
 @router.get("")

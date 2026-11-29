@@ -6,6 +6,7 @@ import { UserAdminPage } from "@/components/admin/user-admin-page"
 
 const mocks = vi.hoisted(() => ({
   createAdminUser: vi.fn(),
+  listAdminUsers: vi.fn(),
   hasPermission: () => true,
 }))
 
@@ -22,15 +23,17 @@ vi.mock("@/lib/api", () => ({
     departments: [{ id: 1, code: "finance", name: "财务部" }],
     roles: [{ id: 1, code: "finance_staff", name: "财务组", department_code: "finance", description: null, permissions: [] }],
   }),
-  listAdminUsers: async () => ({
-    items: [], total: 0, page: 1, page_size: 20,
-    stats: { active: 0, disabled: 0, department_count: 0 },
-  }),
+  listAdminUsers: mocks.listAdminUsers,
 }))
 
 beforeEach(() => {
   mocks.createAdminUser.mockReset()
   mocks.createAdminUser.mockResolvedValue({ message: "账号已创建" })
+  mocks.listAdminUsers.mockReset()
+  mocks.listAdminUsers.mockImplementation(async ({ page, pageSize }) => ({
+    items: [], total: 41, page, page_size: pageSize,
+    stats: { active: 41, disabled: 0, department_count: 1 },
+  }))
 })
 afterEach(cleanup)
 
@@ -93,6 +96,10 @@ describe("Create account password visibility", () => {
     const actor = userEvent.setup()
     render(<UserAdminPage />)
     await waitFor(() => expect(screen.getByRole("button", { name: "查询" })).toBeEnabled())
+    await actor.type(screen.getByRole("textbox", { name: "姓名筛选" }), "旧账号{Enter}")
+    await waitFor(() => expect(mocks.listAdminUsers).toHaveBeenLastCalledWith({ page: 1, pageSize: 20, nameQuery: "旧账号" }))
+    await actor.click(screen.getByText("下一页"))
+    await waitFor(() => expect(mocks.listAdminUsers).toHaveBeenLastCalledWith({ page: 2, pageSize: 20, nameQuery: "旧账号" }))
     await actor.click(screen.getByRole("button", { name: "创建账号" }))
     const dialog = within(screen.getByRole("dialog", { name: "创建账号" }))
     await actor.type(dialog.getByLabelText("登录账号"), "test.user")
@@ -113,5 +120,8 @@ describe("Create account password visibility", () => {
       password: "Test-Password-123",
     }))
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "创建账号" })).not.toBeInTheDocument())
+    await waitFor(() => expect(mocks.listAdminUsers).toHaveBeenLastCalledWith({ page: 1, pageSize: 20, nameQuery: undefined }))
+    expect(screen.getByRole("textbox", { name: "姓名筛选" })).toHaveValue("")
+    expect(screen.getByText("账号已创建")).toBeInTheDocument()
   })
 })

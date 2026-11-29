@@ -19,8 +19,6 @@ vi.mock("@/components/auth/auth-provider", () => ({
   useAuth: () => mockAuth,
 }))
 
-vi.mock("@/components/stock-alerts/task-reminder", () => ({ StockAlertTaskReminder: () => null }))
-
 vi.mock("@/components/theme-toggle", () => ({
   ThemeToggle: () => null,
 }))

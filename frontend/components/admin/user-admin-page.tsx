@@ -295,7 +295,7 @@ export function UserAdminPage() {
 
   useEffect(() => {
     if (hasPermission("system.admin")) {
-      void load()
+      void load(true)
     } else {
       setLoading(false)
     }
@@ -410,7 +410,13 @@ export function UserAdminPage() {
         password: createDraft.password,
       })
       setCreateOpen(false)
-      await load(true)
+      setNameInput("")
+      if (page !== 1 || nameQuery) {
+        setPage(1)
+        setNameQuery("")
+      } else {
+        await load(true)
+      }
       setMessage(response.message)
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : "创建账号失败")

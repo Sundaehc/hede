@@ -48,6 +48,7 @@ function DocumentStatusView({
 export function PurchaseOrderDocumentPage({ recordId }: { recordId: string }) {
   const { hasPermission } = useAuth()
   const allowed = hasPermission("purchase.view")
+  const canEdit = hasPermission("purchase.manage") || hasPermission("inventory.manage")
   const id = purchaseDetailId(`/purchase-orders/${recordId}`)
   const validId = id !== null
   const router = useRouter()
@@ -111,6 +112,19 @@ export function PurchaseOrderDocumentPage({ recordId }: { recordId: string }) {
     router.push("/purchase-orders", { scroll: false })
   }
 
+  function refreshDocument() {
+    setRevision((value) => value + 1)
+    refreshList?.()
+  }
+
+  function updateDocument(updated: InventoryRecord) {
+    setState((current) => current.id === updated.id && current.record ? {
+      ...current,
+      record: { ...current.record, summary: updated.summary, additional_note: updated.additional_note },
+    } : current)
+    refreshDocument()
+  }
+
   const error = !allowed
     ? "暂无采购单查看权限"
     : id === null
@@ -161,10 +175,8 @@ export function PurchaseOrderDocumentPage({ recordId }: { recordId: string }) {
       suppliers={suppliers}
       presentation="page"
       onClose={returnToList}
-      onTotalChanged={() => {
-        setRevision((value) => value + 1)
-        refreshList?.()
-      }}
+      onTotalChanged={refreshDocument}
+      onDocumentUpdated={canEdit ? updateDocument : undefined}
     />
   )
 }
