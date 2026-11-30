@@ -19,27 +19,26 @@ _cache, _lock, _build_lock = OrderedDict(), Lock(), Lock()
 TTL, MAX_BYTES = 120, 8 * 1024 * 1024
 
 
-def _catalog(connection, repository, brand=None, *, overview=False, inspector=None, allocation=False):
+def _catalog(connection, repository, brand=None, *, overview=False, inspector=None, allocation=False,
+             display_brand=None):
     products, groups = [], defaultdict(list)
     inspector = inspector if inspector is not None else inspect(connection)
-    for brand in ([brand] if brand else repository.product_archive_brands()):
-        table = repository._table_for_brand(brand)
+    for key in ([brand] if brand else repository.product_archive_brands()):
+        table = repository._table_for_brand(key)
         if not inspector.has_table(table.name):
             continue
-        fields = ("id", "sku", "original_sku", "product_name", "color", "color_code", "barcode_build_rule",
-                  "size_range", "supplier_name", "launch_date")
-        fields += tuple(field for field in ("season_category", "year") if field in table.c)
-        if overview:
-            fields += tuple(field for field in ("upper_material", "category") if field in table.c)
-        if allocation:
-            fields += tuple(field for field in ("heel_height", "rear_heel_height") if field in table.c)
+        fields = ("id", "sku", "original_sku", "color_code", "barcode_build_rule", "size_range")
+        if display_brand is None or key == display_brand:
+            fields += ("product_name", "color", "supplier_name", "launch_date")
+            fields += tuple(field for field in ("season_category", "year") if field in table.c)
+            if overview:
+                fields += tuple(field for field in ("upper_material", "category") if field in table.c)
+            if allocation:
+                fields += tuple(field for field in ("heel_height", "rear_heel_height") if field in table.c)
         selection = select(*(table.c[field] for field in fields)).where(
             table.c.deleted_at.is_(None), not_excluded_sku_condition(table.c.sku, table.c.original_sku))
         for row in connection.execute(selection).mappings():
-            item = {**dict(row), "brand": brand}
-            apply_product_defaults(brand, item)
-            if code(item.get("sku")):
-                products.append(item)
+            products.append(dict(row) | {"brand": key})
     if inspector.has_table(SIZE_GROUPS_TABLE.name) and inspector.has_table(SIZE_GROUP_ITEMS_TABLE.name):
         rows = connection.execute(select(SIZE_GROUPS_TABLE.c.name, SIZE_GROUP_ITEMS_TABLE.c.size_name,
             SIZE_GROUP_ITEMS_TABLE.c.barcode).join(SIZE_GROUP_ITEMS_TABLE,
@@ -55,8 +54,11 @@ def supplier_catalog(repository, brand):
         products, groups = _catalog(connection, repository, brand)
     suppliers = defaultdict(set)
     for item in products:
+        if item["brand"] != brand or not code(item.get("sku")):
+            continue
+        apply_product_defaults(brand, item)
         supplier = str(item.get("supplier_name") or "").strip()
-        if item["brand"] == brand and supplier:
+        if supplier:
             suppliers[supplier].add(str(item.get("size_range") or ""))
     return {supplier: {group: groups.get(group, []) for group in sorted(names)}
             for supplier, names in sorted(suppliers.items())}
@@ -64,7 +66,7 @@ def supplier_catalog(repository, brand):
 
 def _load(connection, repository, brand, today, window_days, *, overview=False, shared=None):
     inspector = inspect(connection)
-    products, groups = _catalog(connection, repository, overview=overview, inspector=inspector)
+    products, groups = _catalog(connection, repository, overview=overview, inspector=inspector, display_brand=brand)
     matcher = ArchiveMatcher(products, {name: {size["barcode"] for size in sizes if size["barcode"]} for name, sizes in groups.items()})
     del products
     selected = {key: value for key, value in matcher.products.items() if key[0] == brand}
@@ -91,11 +93,18 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
     stocks, stock_sizes, transits, transit_sizes = (defaultdict(Decimal) for _ in range(4))
     seen, size_issues, unmatched = set(), defaultdict(set), 0
     explicit_sizes, negative_sizes = defaultdict(set), set()
+    size_names, size_barcodes = defaultdict(set), defaultdict(set)
+    for group, sizes in groups.items():
+        for size in sizes:
+            size_names[group, code(size["name"])].add(size["name"])
+            if size["barcode"]:
+                size_names[group, size["barcode"]].add(size["name"])
+                size_barcodes[group, size["barcode"]].add(size["name"])
     rows = connection.execute(text("""SELECT product_code, style_code, size,
         sum(available_qty) AS available, sum(purchase_in_transit_qty) AS transit
         FROM jst_full_stock WHERE sync_date = :day GROUP BY product_code, style_code, size""").execution_options(yield_per=5000), {"day": stock_date})
-    for row in rows.mappings():
-        identity = matcher.resolve(row["product_code"], row["style_code"])
+    for product_code, style_code, size, available, transit in rows:
+        identity = matcher.resolve(product_code, style_code)
         if identity is None:
             unmatched += 1
             continue
@@ -103,18 +112,18 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
             continue
         item = selected[identity]
         seen.add(identity)
-        available, transit = (Decimal(str(row[field] or 0)) for field in ("available", "transit"))
+        available, transit = Decimal(str(available or 0)), Decimal(str(transit or 0))
         stocks[identity] += available
         transits[identity] += transit
-        sizes = groups.get(str(item.get("size_range") or ""), [])
-        raw_size = code(row["size"])
-        named = {size["name"] for size in sizes if raw_size and raw_size in {code(size["name"]), size["barcode"]}}
-        raw_code, prefix = code(row["product_code"]), item["barcode_base"]
+        group = str(item.get("size_range") or "")
+        raw_size = code(size)
+        named = size_names.get((group, raw_size)) if raw_size else None
+        raw_code, prefix = code(product_code), item["barcode_base"]
         suffix = raw_code[len(prefix):] if raw_code.startswith(prefix) else ""
-        encoded = {size["name"] for size in sizes if suffix and size["barcode"] == suffix}
+        encoded = size_barcodes.get((group, suffix)) if suffix else None
         # Explicit size and rule-based barcode parsing must agree when both resolve.
         matches = named & encoded if named and encoded else named or encoded
-        if len(matches) != 1:
+        if not matches or len(matches) != 1:
             if available or transit:
                 size_issues[identity].add("库存明细的尺码无法唯一匹配，请核对尺码组与条码规则")
         else:

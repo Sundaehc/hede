@@ -123,13 +123,22 @@ describe("local print cancellation", () => {
     expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toMatchObject({ request_id: "a".repeat(32) })
   })
 
-  it.each(["cancelled", "not_in_queue", "not_received"])("returns the agent's %s result for the exact request", async (status) => {
+  it.each(["cancelled", "not_in_queue", "not_received", "remaining_cancelled", "queue_pending"])("returns the agent's %s result for the exact request", async (status) => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, status })))
     vi.stubGlobal("fetch", fetchMock)
     expect(await cancelLabelsWithLocalAgent("a".repeat(32))).toEqual({ ok: true, status })
     expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/cancel$/), expect.objectContaining({
       method: "POST", body: JSON.stringify({ request_id: "a".repeat(32) }),
     }))
+  })
+
+  it("requires paced printing and does not fall back to submitting the entire job to an older agent", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response("", { status: 404 }))
+    vi.stubGlobal("fetch", fetchMock)
+    await expect(printLabelsWithLocalAgent([], DEFAULT_PURCHASE_PRINT_TEMPLATE, {
+      requestId: "a".repeat(32),
+    })).rejects.toThrow("更新 Hede 打印服务至 1.2")
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/print-paced$/), expect.any(Object))
   })
 
   it("tells users to update an older print agent rather than claiming cancellation succeeded", async () => {

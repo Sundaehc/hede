@@ -1,4 +1,4 @@
-"""Read current archive remarks and defaults for old purchase lines in batches."""
+"""Read current archive fields and defaults for old purchase lines in batches."""
 from collections import defaultdict
 
 from sqlalchemy import MetaData, inspect, or_, select
@@ -14,22 +14,27 @@ def enrich_purchase_execution_standards(repository, details):
 
 
 def enrich_purchase_archive_fields(repository, details):
-    _enrich_purchase_archive_fields(repository, details, include_remarks=True)
+    _enrich_purchase_archive_fields(repository, details, include_remarks=True, include_product_name=True)
 
 
 def enrich_purchase_product_remarks(repository, details):
     _enrich_purchase_archive_fields(repository, details, include_remarks=True, include_standards=False)
 
 
-def _enrich_purchase_archive_fields(repository, details, *, include_remarks, include_standards=True):
+def _enrich_purchase_archive_fields(repository, details, *, include_remarks, include_standards=True,
+                                    include_product_name=False):
     # An explicit value, including an intentionally cleared value, belongs to
     # the purchase line. Only older lines without this key need an archive default.
-    pending = [detail for detail in details if include_remarks or "execution_standard" not in (detail.get("extra_fields") or {})]
+    pending = [detail for detail in details if include_remarks or include_product_name
+               or "execution_standard" not in (detail.get("extra_fields") or {})]
     if include_remarks:
         # The archive is authoritative, even when cleared. Never display an old
         # line remark or borrow one from an ambiguous/unmatched product.
         for detail in pending:
             detail["remark"] = ""
+    if include_product_name:
+        for detail in pending:
+            detail["archive_product_name"] = None
     if not pending:
         return
     identity_ids = sorted({int(detail["product_identity_id"]) for detail in pending if detail.get("product_identity_id")})
@@ -69,6 +74,8 @@ def _enrich_purchase_archive_fields(repository, details, *, include_remarks, inc
                     columns.append(table.c.execution_standard)
                 if include_remarks:
                     columns.append(table.c.remark)
+                if include_product_name:
+                    columns.append(table.c.product_name)
                 rows = connection.execute(select(*columns)
                     .where(table.c.deleted_at.is_(None), or_(table.c.id.in_(product_ids[offset:offset + 1000]),
                         table.c.sku.in_(code_batch), table.c.original_sku.in_(code_batch)))).mappings()
@@ -92,3 +99,5 @@ def _enrich_purchase_archive_fields(repository, details, *, include_remarks, inc
                     detail["extra_fields"] = {**(detail.get("extra_fields") or {}), "execution_standard": str(profile["execution_standard"] or "").strip()}
                 if include_remarks:
                     detail["remark"] = str(profile["remark"] or "").strip()
+                if include_product_name:
+                    detail["archive_product_name"] = str(profile["product_name"] or "").strip() or None

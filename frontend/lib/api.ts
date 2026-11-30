@@ -1543,6 +1543,7 @@ export type InventoryDetail = {
   product_identity_id: number | null
   product_code: string | null
   product_name: string | null
+  archive_product_name?: string | null
   color_spec: string | null
   color_barcode: string | null
   color_name: string | null

@@ -334,7 +334,7 @@ def _public_supplier_change(row):
 
 def _record_supplier_update(request: Request, outcome):
     before, record = outcome["before"], outcome["item"]
-    if (before.get("name"), before.get("brand")) != (record.get("name"), record.get("brand")):
+    if any(before.get(field) != record.get(field) for field in ("name", "brand", "factory_code")):
         clear_fine_table_cache()
         clear_product_goods_cache()
     label = record["name"]

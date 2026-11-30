@@ -40,22 +40,25 @@ def _catalog(connection, repository, brand, inspector):
     return ArchiveMatcher(all_products, sizes), all_products
 
 
-def _receipt_references(connection, matcher, keys):
-    codes = matcher.source_codes(keys)
+def _receipt_references(connection, matcher, keys, *, undated_keys=()):
+    dated_codes = set(matcher.source_codes(keys))
+    undated_codes = set(matcher.source_codes(undated_keys))
+    codes = sorted(dated_codes | undated_codes)
     if not codes:
         return
     with connection.execute(text(
-        "SELECT goods_code, style_color_code, original_sku, first_inbound_date FROM mv_jst_purchase_inbound_age_reference "
+        "SELECT goods_code, style_color_code, original_sku, first_inbound_date, "
+        "ARRAY[upper(trim(goods_code)), upper(trim(style_color_code)), upper(trim(original_sku))] AS normalized_codes "
+        "FROM mv_jst_purchase_inbound_age_reference "
         "WHERE upper(trim(goods_code))=ANY(:codes) OR upper(trim(style_color_code))=ANY(:codes) "
         "OR upper(trim(original_sku))=ANY(:codes)"), {"codes": codes}) as rows:
         for row in rows.mappings():
             key = matcher.resolve(row["goods_code"], row["style_color_code"], row["original_sku"])
-            if key in keys:
+            # A row pulled in by the other cohort must still match the codes
+            # each cohort would have used in its own reference lookup.
+            if ((key in keys and dated_codes.intersection(row["normalized_codes"]))
+                    or (key in undated_keys and undated_codes.intersection(row["normalized_codes"]))):
                 yield key, row
-
-
-def _receipt_codes(connection, matcher, keys):
-    return sorted({row["goods_code"] for _, row in _receipt_references(connection, matcher, keys)})
 
 
 def _load(connection, repository, brand, year, today, *, zero_quarter=None):
@@ -166,11 +169,16 @@ def _load(connection, repository, brand, year, today, *, zero_quarter=None):
     # Keep the full matcher to reject cross-brand collisions, but only fetch
     # source candidates for selected cohorts, then resolve every returned row.
     awaiting = {}
-    if result["purchase_ready"] and undated:
+    purchase_codes = set()
+    if result["purchase_ready"]:
         first = {}
         receipt_end = min(today, quarter_bounds(year, 4)[1]-timedelta(days=1))
-        if receipt_end >= quarter_bounds(year, 1)[0]:
-            for key, row in _receipt_references(connection, matcher, undated):
+        dated_keys = products.keys() if result["sales_end"] else set()
+        undated_keys = undated.keys() if receipt_end >= quarter_bounds(year, 1)[0] else set()
+        for key, row in _receipt_references(connection, matcher, dated_keys, undated_keys=undated_keys):
+            if key in dated_keys:
+                purchase_codes.add(row["goods_code"])
+            else:
                 day = row["first_inbound_date"]
                 if day and day <= receipt_end:
                     first[key] = min(first.get(key, day), day)
@@ -204,7 +212,7 @@ def _load(connection, repository, brand, year, today, *, zero_quarter=None):
     result["arrivals"] = [p for p in awaiting.values() if Decimal(p["available_quantity"] or 0) > 0]
     if products and result["purchase_ready"] and result["sales_end"]:
         sales_end = date.fromisoformat(result["sales_end"])
-        codes = _receipt_codes(connection, matcher, products)
+        codes = sorted(purchase_codes)
         parameters = {"end": min(sales_end, quarter_bounds(year, 4)[1]-timedelta(days=1)),
                       "start": quarter_bounds(year, 1)[0],
                       **{f"q{q}": quarter_bounds(year, q)[0] for q in (2,3,4)}}
@@ -296,7 +304,7 @@ def _zero_sales_evidence(connection, inspector, matcher, targets):
     for key in targets:
         product = matcher.products[key]
         for alias in {code(product["sku"]), code(product["original_sku"]), product["barcode_base"]} - {""}:
-            if len(matcher.aliases[alias]) > 1:
+            if len(matcher.aliases.get(alias, ())) > 1:
                 ambiguous_codes[alias].add(key)
     codes = sorted(set(matcher.source_codes(targets)) | ambiguous_codes.keys())
     params = {"start": min(window[0] for window in targets.values()),

@@ -396,6 +396,7 @@ function candidateSubtitle(candidate: InventoryDetailCandidate) {
 function purchaseColumnValue(item: InventoryDetail, key: PurchaseDetailColumnKey) {
   switch (key) {
     case "product_code": return item.product_code || "-"
+    case "archive_product_name": return item.archive_product_name || "-"
     case "remark": return item.remark || "-"
     case "image_code": return getPurchaseDetailExtra(item, "image_code") || item.product_code || "-"
     case "style_code": return getPurchaseDetailExtra(item, "image_code") || getPurchaseDetailExtra(item, "style_code") || "-"
@@ -1160,14 +1161,23 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
     try {
       const result = await cancelLabelsWithLocalAgent(job.requestId)
       if (printJobRef.current !== job) return
+      if (result.status === "queue_pending") {
+        job.cancelling = false
+        job.busy = false
+        setPrintPhase("sent")
+        showMessage("Windows 仍在取消", "已停止发送剩余标签。当前批次仍在 Windows 打印队列中，可重试取消。若打印机仍在出纸，请按机身暂停键。")
+        return
+      }
       printJobRef.current = null
       setPrintPhase("idle")
       if (result.status === "not_received") {
         showMessage("已阻止本次后续提交", "打印服务未查到本次任务，已阻止相同任务继续提交。如果打印服务刚重启或仍在出纸，请在 Windows 打印队列或打印机上核对并取消。")
       } else if (result.status === "not_in_queue") {
         showMessage("任务已离开打印队列", "本次任务已不在 Windows 打印队列中，可能已打印或已传入打印机，无法确认是否停止。若仍在出纸，请在打印机上取消。")
+      } else if (result.status === "remaining_cancelled") {
+        showMessage("已停止发送剩余标签", "当前批次已离开 Windows 打印队列，打印机可能仍会输出已接收的标签。若需要立即停纸，请按机身暂停键。")
       } else {
-        showMessage("已取消本次打印任务", "已请求删除本次待打印任务；已经出纸或传入打印机的标签无法撤回。")
+        showMessage("已取消本次打印任务", "本机打印服务已确认取消。若打印机还在输出已接收的标签，请按机身暂停键。")
       }
     } catch (error) {
       if (printJobRef.current !== job) return

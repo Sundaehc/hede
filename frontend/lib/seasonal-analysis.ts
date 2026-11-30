@@ -1,5 +1,13 @@
 export type SeasonalStatus = "all" | "single" | "pending" | "arrivals" | "zero"
 
+export type SeasonalSortField =
+  | "launch_date"
+  | "inbound_quantity"
+  | "received_quantity"
+  | "net_sales"
+  | "sell_through_rate"
+  | "available_quantity"
+
 export type SeasonalFilters = {
   brand: string
   year: number
@@ -8,6 +16,8 @@ export type SeasonalFilters = {
   query: string
   status: SeasonalStatus
   page: number
+  sort_by?: SeasonalSortField
+  sort_direction?: "asc" | "desc"
 }
 export type SeasonalSummary = {
   quarter: number

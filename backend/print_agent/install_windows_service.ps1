@@ -16,16 +16,22 @@ $installDirectory = Join-Path $env:ProgramFiles "Hede\PrintAgent"
 $dataDirectory = Join-Path $env:ProgramData "HedePrintAgent"
 $packageDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path
 $sourceExecutable = Join-Path $packageDirectory "HedePrintAgent.exe"
+$sourceTray = Join-Path $packageDirectory "HedePrintTray.exe"
 $sourceConfig = Join-Path $packageDirectory "HedePrintAgent.config.json"
 $targetExecutable = Join-Path $installDirectory "HedePrintAgent.exe"
+$targetTray = Join-Path $installDirectory "HedePrintTray.exe"
 $targetConfig = Join-Path $dataDirectory "config.json"
 $binaryPath = '"{0}" --service' -f $targetExecutable
+$trayShortcut = Join-Path ([Environment]::GetFolderPath("CommonStartup")) "Hede Print Tray.lnk"
 
 if (-not (Test-Path -LiteralPath $sourceExecutable)) {
     throw "HedePrintAgent.exe is missing from the installation package."
 }
 if (-not (Test-Path -LiteralPath $sourceConfig)) {
     throw "HedePrintAgent.config.json is missing from the installation package."
+}
+if (-not (Test-Path -LiteralPath $sourceTray)) {
+    throw "HedePrintTray.exe is missing from the installation package."
 }
 
 Write-Host "Installing $displayName..." -ForegroundColor Cyan
@@ -37,7 +43,13 @@ if ($existingService -and $existingService.Status -ne "Stopped") {
 
 New-Item -ItemType Directory -Path $installDirectory -Force | Out-Null
 New-Item -ItemType Directory -Path $dataDirectory -Force | Out-Null
+Get-Process -Name HedePrintTray -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq $targetTray } | ForEach-Object {
+        Stop-Process -Id $_.Id
+        $_.WaitForExit(5000) | Out-Null
+    }
 Copy-Item -LiteralPath $sourceExecutable -Destination $targetExecutable -Force
+Copy-Item -LiteralPath $sourceTray -Destination $targetTray -Force
 if (-not (Test-Path -LiteralPath $targetConfig)) {
     Copy-Item -LiteralPath $sourceConfig -Destination $targetConfig
     Write-Host "Created configuration: $targetConfig"
@@ -64,9 +76,23 @@ if ($existingService) {
 Start-Service -Name $serviceName
 (Get-Service -Name $serviceName).WaitForStatus("Running", [TimeSpan]::FromSeconds(30))
 
+$shell = New-Object -ComObject WScript.Shell
+$shortcut = $shell.CreateShortcut($trayShortcut)
+$shortcut.TargetPath = $targetTray
+$shortcut.WorkingDirectory = $installDirectory
+$shortcut.Description = "Hede Print Queue"
+$shortcut.Save()
+try {
+    # Explorer launches the tray in the interactive user's session, outside the Windows service.
+    Start-Process -FilePath "$env:WINDIR\explorer.exe" -ArgumentList ('"{0}"' -f $trayShortcut) -WindowStyle Hidden
+} catch {
+    Write-Warning "The tray will start the next time you sign in to Windows."
+}
+
 Write-Host ""
 Write-Host "$displayName is installed and running." -ForegroundColor Green
 Write-Host "Startup: Automatic"
 Write-Host "Configuration: $targetConfig"
 Write-Host "Logs: $(Join-Path $dataDirectory 'logs')"
 Write-Host "Health check: http://127.0.0.1:18120/health"
+Write-Host "Tray shortcut: $trayShortcut"

@@ -15,6 +15,7 @@ import re
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlsplit
@@ -41,6 +42,11 @@ SERVICE_DESCRIPTION = "接收 Hede 系统鞋盒标签并发送到本机 TSC 打�
 CONFIG_FILE_NAME = "config.json"
 PRINT_JOB_RETENTION_SECONDS = 3600
 MAX_TRACKED_PRINT_JOBS = 512
+PRINT_BATCH_SIZE = 8
+LABEL_INTERVAL_SECONDS = 0.62
+PRINT_DISPATCH_TIMEOUT_SECONDS = 900
+QUEUE_POLL_INTERVAL_SECONDS = 0.2
+QUEUE_CANCEL_TIMEOUT_SECONDS = 2
 
 
 class PrintCancelled(Exception):
@@ -54,6 +60,7 @@ class PrintJob:
     created_at: float
     cancelled: threading.Event
     registered: bool = False
+    has_unsent_batches: bool = False
     printer_name: str | None = None
     spooler_id: int | None = None
 
@@ -65,7 +72,11 @@ class PrintJob:
 class PrintJobRegistry:
     def __init__(self):
         self.lock = threading.RLock()
+        self.dispatch_lock = threading.Lock()
         self.jobs: dict[tuple[str | None, str], PrintJob] = {}
+        self.current_tray_id: str | None = None
+        self.tray_job: PrintJob | None = None
+        self.tray_jobs: dict[str, tuple[str | None, str]] = {}
 
     def _get_or_create(self, request_id: str, origin: str | None) -> PrintJob:
         key = (origin, request_id)
@@ -73,6 +84,7 @@ class PrintJobRegistry:
             now = time.monotonic()
             self.jobs = {key: job for key, job in self.jobs.items()
                          if now - job.created_at < PRINT_JOB_RETENTION_SECONDS}
+            self.tray_jobs = {token: key for token, key in self.tray_jobs.items() if key in self.jobs}
             if len(self.jobs) >= MAX_TRACKED_PRINT_JOBS:
                 raise ValueError("打印任务过多，请稍后重试")
             self.jobs[key] = PrintJob(request_id, origin, now, threading.Event())
@@ -93,11 +105,44 @@ class PrintJobRegistry:
             known = (origin, request_id) in self.jobs
             job = self._get_or_create(request_id, origin)
             job.cancelled.set()
+        return self._cancel_job(job, known=known)
+
+    def _cancel_job(self, job: PrintJob, *, known: bool = True, from_tray: bool = False) -> str:
+        with self.lock:
+            if from_tray and job is not self.tray_job and not job.cancelled.is_set():
+                return "not_in_queue"
+            job.cancelled.set()
             printer_name, spooler_id = job.printer_name, job.spooler_id
+            has_unsent_batches = job.has_unsent_batches
         # Keep a cancellation record even when /cancel arrives before /print.
         if printer_name is None or spooler_id is None:
             return "cancelled" if known and job.registered else "not_received"
-        return cancel_spooled_print_job(printer_name, spooler_id, job.document_name)
+        status = cancel_spooled_print_job(printer_name, spooler_id, job.document_name)
+        return "remaining_cancelled" if has_unsent_batches and status == "not_in_queue" else status
+
+    @contextmanager
+    def tray_dispatch(self, job: PrintJob):
+        # A separate ID lets an open tray window cancel only the task it displayed.
+        token = os.urandom(16).hex()
+        with self.lock:
+            self.tray_jobs[token] = (job.origin, job.request_id)
+            self.current_tray_id = token
+            self.tray_job = job
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.current_tray_id = None
+                self.tray_job = None
+                job.has_unsent_batches = False
+
+    def cancel_from_tray(self, token: str) -> str:
+        with self.lock:
+            key = self.tray_jobs.get(token)
+            if key is None:
+                return "not_received"
+            job = self.jobs[key]
+        return self._cancel_job(job, from_tray=True)
 
 
 def _request_id(payload: dict[str, Any], *, required: bool = False) -> str | None:
@@ -366,6 +411,11 @@ class PRINTER_INFO_4W(ctypes.Structure):
 PRINTER_ENUM_LOCAL = 0x00000002
 PRINTER_ENUM_CONNECTIONS = 0x00000004
 ERROR_INSUFFICIENT_BUFFER = 122
+JOB_CONTROL_DELETE = 5
+JOB_STATUS_DELETING = 0x0004
+JOB_STATUS_PRINTED = 0x0080
+JOB_STATUS_DELETED = 0x0100
+JOB_STATUS_COMPLETE = 0x1000
 
 
 def _load_winspool():
@@ -503,32 +553,54 @@ def check_printer(printer_name: str) -> str:
     )
 
 
-def cancel_spooled_print_job(printer_name: str, spooler_id: int, document_name: str) -> str:
+def _open_printer(printer_name: str):
     winspool = _load_winspool()
     printer_handle = wintypes.HANDLE()
     if not winspool.OpenPrinterW(printer_name, ctypes.byref(printer_handle), None):
         _raise_last_windows_error(f"打开打印机 {printer_name}")
+    return winspool, printer_handle
+
+
+def _spooled_job_status(winspool, handle, spooler_id: int, document_name: str) -> int | None:
+    needed = wintypes.DWORD()
+    winspool.GetJobW(handle, spooler_id, 1, None, 0, ctypes.byref(needed))
+    if not needed.value:
+        if ctypes.get_last_error() in (2, 87):
+            return None
+        _raise_last_windows_error("查询打印任务")
+    buffer = ctypes.create_string_buffer(needed.value)
+    if not winspool.GetJobW(handle, spooler_id, 1, buffer, needed.value, ctypes.byref(needed)):
+        if ctypes.get_last_error() in (2, 87):
+            return None
+        _raise_last_windows_error("查询打印任务")
+    job = ctypes.cast(buffer, ctypes.POINTER(JOB_INFO_1W)).contents
+    # Windows can reuse job IDs. Only act on this request's document.
+    return job.Status if job.pDocument == document_name else None
+
+
+def cancel_spooled_print_job(printer_name: str, spooler_id: int, document_name: str) -> str:
+    winspool, printer_handle = _open_printer(printer_name)
     try:
-        needed = wintypes.DWORD()
-        winspool.GetJobW(printer_handle, spooler_id, 1, None, 0, ctypes.byref(needed))
-        if not needed.value:
-            if ctypes.get_last_error() in (2, 87):
-                return "not_in_queue"
-            _raise_last_windows_error("查询打印任务")
-        buffer = ctypes.create_string_buffer(needed.value)
-        if not winspool.GetJobW(printer_handle, spooler_id, 1, buffer, needed.value, ctypes.byref(needed)):
-            if ctypes.get_last_error() in (2, 87):
-                return "not_in_queue"
-            _raise_last_windows_error("查询打印任务")
-        job = ctypes.cast(buffer, ctypes.POINTER(JOB_INFO_1W)).contents
-        # Windows can reuse job IDs: never delete a different document.
-        if job.pDocument != document_name:
+        status = _spooled_job_status(winspool, printer_handle, spooler_id, document_name)
+        if status is None:
             return "not_in_queue"
-        if not winspool.SetJobW(printer_handle, spooler_id, 0, None, 5):  # JOB_CONTROL_DELETE
-            if ctypes.get_last_error() in (2, 87):
+        if status & JOB_STATUS_DELETED:
+            return "cancelled"
+        if not status & JOB_STATUS_DELETING:
+            if status & (JOB_STATUS_PRINTED | JOB_STATUS_COMPLETE):
                 return "not_in_queue"
-            _raise_last_windows_error("取消打印任务")
-        return "cancelled"
+            if not winspool.SetJobW(printer_handle, spooler_id, 0, None, JOB_CONTROL_DELETE):
+                if ctypes.get_last_error() in (2, 87):
+                    return "not_in_queue"
+                _raise_last_windows_error("取消打印任务")
+        deadline = time.monotonic() + QUEUE_CANCEL_TIMEOUT_SECONDS
+        while True:
+            status = _spooled_job_status(winspool, printer_handle, spooler_id, document_name)
+            if status is None or status & JOB_STATUS_DELETED:
+                return "cancelled"
+            if time.monotonic() >= deadline:
+                return "queue_pending"
+            time.sleep(QUEUE_POLL_INTERVAL_SECONDS)
     finally:
         winspool.ClosePrinter(printer_handle)
 
@@ -536,35 +608,27 @@ def cancel_spooled_print_job(printer_name: str, spooler_id: int, document_name: 
 def send_raw_to_printer(
     printer_name: str, payload: bytes,
     job: PrintJob | None = None, registry: PrintJobRegistry | None = None,
+    *, more_batches: bool = False,
 ) -> None:
-    winspool = _load_winspool()
-    printer_handle = wintypes.HANDLE()
+    winspool, printer_handle = _open_printer(printer_name)
     document_started = False
-    page_started = False
-    if not winspool.OpenPrinterW(printer_name, ctypes.byref(printer_handle), None):
-        _raise_last_windows_error(f"打开打印机 {printer_name}")
     try:
         document_info = DOC_INFO_1W(job.document_name if job else "Hede 鞋盒标签", None, "RAW")
+        if job is not None and job.cancelled.is_set():
+            raise PrintCancelled()
+        spooler_id = winspool.StartDocPrinterW(printer_handle, 1, ctypes.byref(document_info))
+        if not spooler_id:
+            _raise_last_windows_error("创建打印任务")
+        document_started = True
         if job is not None and registry is not None:
             with registry.lock:
-                if job.cancelled.is_set():
-                    raise PrintCancelled()
-                spooler_id = winspool.StartDocPrinterW(printer_handle, 1, ctypes.byref(document_info))
-                if not spooler_id:
-                    _raise_last_windows_error("创建打印任务")
-                document_started = True
                 job.printer_name = printer_name
                 job.spooler_id = spooler_id
-        else:
-            if not winspool.StartDocPrinterW(printer_handle, 1, ctypes.byref(document_info)):
-                _raise_last_windows_error("创建打印任务")
-            document_started = True
+                job.has_unsent_batches = more_batches
         if job is not None and job.cancelled.is_set():
             raise PrintCancelled()
         if not winspool.StartPagePrinter(printer_handle):
             _raise_last_windows_error("开始打印页面")
-        page_started = True
-
         buffer = ctypes.create_string_buffer(payload)
         bytes_written = wintypes.DWORD()
         if job is not None and job.cancelled.is_set():
@@ -580,18 +644,65 @@ def send_raw_to_printer(
             raise OSError(f"打印数据未完整写入：{bytes_written.value}/{len(payload)} 字节")
         if job is not None and job.cancelled.is_set():
             raise PrintCancelled()
+        if not winspool.EndPagePrinter(printer_handle):
+            _raise_last_windows_error("结束打印页面")
+        if job is not None and job.cancelled.is_set():
+            raise PrintCancelled()
+        if not winspool.EndDocPrinter(printer_handle):
+            _raise_last_windows_error("提交打印任务")
+        document_started = False
     except BaseException:
         if document_started:
-            winspool.AbortPrinter(printer_handle)
-            document_started = False
-            page_started = False
+            if not winspool.AbortPrinter(printer_handle):
+                logging.getLogger(SERVICE_NAME).warning("Windows 未能确认中止当前 RAW 打印作业")
         raise
     finally:
-        if page_started:
-            winspool.EndPagePrinter(printer_handle)
-        if document_started:
-            winspool.EndDocPrinter(printer_handle)
         winspool.ClosePrinter(printer_handle)
+
+
+def _wait_for_batch(printer_name: str, job: PrintJob, earliest_next: float, deadline: float) -> None:
+    winspool, handle = _open_printer(printer_name)
+    try:
+        while not job.cancelled.is_set():
+            status = _spooled_job_status(winspool, handle, job.spooler_id, job.document_name)
+            if status is not None and status & (JOB_STATUS_DELETING | JOB_STATUS_DELETED):
+                raise PrintCancelled()
+            now = time.monotonic()
+            if now >= deadline:
+                raise OSError("Windows 打印队列等待超时，已停止发送剩余标签，请检查打印机和队列")
+            # Some USB drivers release a job as soon as the device buffers it.
+            # Pace the next batch even if Windows reports completion early.
+            if (status is None or status & (JOB_STATUS_PRINTED | JOB_STATUS_COMPLETE)) and now >= earliest_next:
+                return
+            job.cancelled.wait(QUEUE_POLL_INTERVAL_SECONDS)
+        raise PrintCancelled()
+    finally:
+        winspool.ClosePrinter(handle)
+
+
+def dispatch_paced_print(printer_name: str, bitmaps: list[bytes], config: AgentConfig,
+                         job: PrintJob, registry: PrintJobRegistry) -> None:
+    deadline = time.monotonic() + PRINT_DISPATCH_TIMEOUT_SECONDS
+    while not registry.dispatch_lock.acquire(timeout=QUEUE_POLL_INTERVAL_SECONDS):
+        if job.cancelled.is_set():
+            raise PrintCancelled()
+        if time.monotonic() >= deadline:
+            raise OSError("打印服务正忙，本次任务尚未发送")
+    try:
+        with registry.tray_dispatch(job):
+            for offset in range(0, len(bitmaps), PRINT_BATCH_SIZE):
+                if job.cancelled.is_set():
+                    raise PrintCancelled()
+                if time.monotonic() >= deadline:
+                    raise OSError("打印等待超时，已停止发送剩余标签")
+                batch = bitmaps[offset:offset + PRINT_BATCH_SIZE]
+                payload = build_tspl_job(batch, gap_mm=config.gap_mm, direction=config.direction,
+                                         invert_bitmap=config.invert_bitmap)
+                send_raw_to_printer(printer_name, payload, job, registry,
+                                    more_batches=offset + len(batch) < len(bitmaps))
+                _wait_for_batch(printer_name, job, time.monotonic() + len(batch) * LABEL_INTERVAL_SECONDS, deadline)
+    finally:
+        registry.dispatch_lock.release()
 
 
 class PrintAgentServer(ThreadingHTTPServer):
@@ -601,12 +712,22 @@ class PrintAgentServer(ThreadingHTTPServer):
         super().__init__(server_address, PrintAgentHandler)
         self.config = config
         self.print_jobs = PrintJobRegistry()
+        self.tray_lock = threading.Lock()
+        self.active_prints = 0
+        self.tray_printer = config.printer_name
+
+    def tray_status(self) -> dict[str, Any]:
+        with self.tray_lock, self.print_jobs.lock:
+            status = {"printer": self.tray_printer, "active_prints": self.active_prints}
+            if self.print_jobs.current_tray_id:
+                status["current_job"] = self.print_jobs.current_tray_id
+            return status
 
 
 class PrintAgentHandler(BaseHTTPRequestHandler):
     server: PrintAgentServer
     protocol_version = "HTTP/1.1"
-    server_version = "HedePrintAgent/1.1"
+    server_version = "HedePrintAgent/1.4"
 
     def _origin(self) -> str | None:
         return self.headers.get("Origin")
@@ -643,6 +764,10 @@ class PrintAgentHandler(BaseHTTPRequestHandler):
         self._send_json(403, {"ok": False, "error": "当前网页来源不允许使用本机打印服务"})
         return True
 
+    def _is_desktop_request(self) -> bool:
+        return (self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
+                and self._origin() is None and self.headers.get("Sec-Fetch-Site") is None)
+
     def do_OPTIONS(self) -> None:  # noqa: N802
         if self._reject_disallowed_origin():
             return
@@ -653,6 +778,13 @@ class PrintAgentHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:  # noqa: N802
+        if self.path == "/tray-status":
+            # Only the local desktop helper needs the print activity status.
+            if not self._is_desktop_request():
+                self.send_error(403)
+            else:
+                self._send_json(200, self.server.tray_status())
+            return
         if self._reject_disallowed_origin():
             return
         if self.path != "/health":
@@ -681,6 +813,8 @@ class PrintAgentHandler(BaseHTTPRequestHandler):
                 },
             )
             return
+        with self.server.tray_lock:
+            self.server.tray_printer = resolved_printer
         self._send_json(
             200,
             {
@@ -688,15 +822,18 @@ class PrintAgentHandler(BaseHTTPRequestHandler):
                 "printer": resolved_printer,
                 "configured_printer": self.server.config.printer_name,
                 "status": "ready",
-                "capabilities": ["cancel_print_job"],
+                "capabilities": ["cancel_print_job", "paced_print", "tray_status"],
             },
         )
 
     def do_POST(self) -> None:  # noqa: N802
         if self._reject_disallowed_origin():
             return
-        if self.path not in ("/print", "/cancel"):
+        if self.path not in ("/print", "/print-paced", "/cancel", "/tray-cancel"):
             self._send_json(404, {"ok": False, "error": "接口不存在"})
+            return
+        if self.path == "/tray-cancel" and not self._is_desktop_request():
+            self.send_error(403)
             return
         try:
             content_length = int(self.headers.get("Content-Length", "0"))
@@ -706,32 +843,41 @@ class PrintAgentHandler(BaseHTTPRequestHandler):
         if content_length <= 0:
             self._send_json(400, {"ok": False, "error": "请求内容为空"})
             return
-        if content_length > MAX_REQUEST_BYTES:
+        if content_length > (1024 if self.path == "/tray-cancel" else MAX_REQUEST_BYTES):
             self._send_json(413, {"ok": False, "error": "打印数据过大"})
             return
 
+        printing = False
         try:
             payload = json.loads(self.rfile.read(content_length).decode("utf-8"))
             if not isinstance(payload, dict):
                 raise ValueError("打印请求必须是 JSON 对象")
-            request_id = _request_id(payload, required=self.path == "/cancel")
+            request_id = _request_id(payload, required=self.path != "/print")
+            if self.path == "/tray-cancel":
+                status = self.server.print_jobs.cancel_from_tray(request_id)
+                self._send_json(200, {"ok": True, "status": status})
+                return
             if self.path == "/cancel":
                 status = self.server.print_jobs.cancel(request_id, self._origin())
                 self._send_json(200, {"ok": True, "status": status})
                 return
             job = self.server.print_jobs.register(request_id, self._origin()) if request_id else None
             bitmaps = decode_label_bitmaps(payload)
-            raw_job = build_tspl_job(
-                bitmaps,
-                gap_mm=self.server.config.gap_mm,
-                direction=self.server.config.direction,
-                invert_bitmap=self.server.config.invert_bitmap,
-            )
             resolved_printer = check_printer(self.server.config.printer_name)
-            if job is not None:
-                send_raw_to_printer(resolved_printer, raw_job, job, self.server.print_jobs)
+            with self.server.tray_lock:
+                self.server.tray_printer = resolved_printer
+                self.server.active_prints += 1
+                printing = True
+            if self.path == "/print-paced":
+                dispatch_paced_print(resolved_printer, bitmaps, self.server.config, job, self.server.print_jobs)
             else:
-                send_raw_to_printer(resolved_printer, raw_job)
+                raw_job = build_tspl_job(bitmaps, gap_mm=self.server.config.gap_mm,
+                                         direction=self.server.config.direction,
+                                         invert_bitmap=self.server.config.invert_bitmap)
+                if job is not None:
+                    send_raw_to_printer(resolved_printer, raw_job, job, self.server.print_jobs)
+                else:
+                    send_raw_to_printer(resolved_printer, raw_job)
         except PrintCancelled:
             self._send_json(409, {"ok": False, "error": "本次打印已取消"})
             return
@@ -745,6 +891,10 @@ class PrintAgentHandler(BaseHTTPRequestHandler):
             logging.getLogger(SERVICE_NAME).exception("打印任务失败：%s", exc)
             self._send_json(503, {"ok": False, "error": str(exc)})
             return
+        finally:
+            if printing:
+                with self.server.tray_lock:
+                    self.server.active_prints -= 1
 
         self._send_json(
             200,

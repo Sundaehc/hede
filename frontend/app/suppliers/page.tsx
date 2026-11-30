@@ -115,9 +115,8 @@ export default function SuppliersPage() {
     name: "",
     factory_code: "",
   })
-  const [editingId, setEditingId] = useState<number | null>(null)
-  const [editingOriginalName, setEditingOriginalName] = useState("")
-  const [renameConfirmOpen, setRenameConfirmOpen] = useState(false)
+  const [editingSupplier, setEditingSupplier] = useState<SupplierItem | null>(null)
+  const [changeConfirmOpen, setChangeConfirmOpen] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [codeConflict, setCodeConflict] = useState<{ payload: SupplierFormData; description: string } | null>(null)
 
@@ -127,6 +126,18 @@ export default function SuppliersPage() {
   const [reviewOpen, setReviewOpen] = useState(false)
   const [messageOpen, setMessageOpen] = useState(false)
   const [messageContent, setMessageContent] = useState({ title: "", description: "" })
+  const nextName = formData.name.trim()
+  const nextFactoryCode = formData.factory_code.trim()
+  const nameChanged = editingSupplier !== null && nextName !== editingSupplier.name.trim()
+  const originalFactoryCode = editingSupplier?.factory_code?.trim() ?? ""
+  const factoryCodeChanged = editingSupplier !== null && nextFactoryCode !== originalFactoryCode
+  const changedFields = [nameChanged ? "供应商名称" : "", factoryCodeChanged ? "工厂代码" : ""].filter(Boolean)
+  const changeDescription = [
+    nameChanged && `供应商名称将由「${editingSupplier.name}」改为「${nextName}」。`,
+    factoryCodeChanged && `工厂代码将由「${originalFactoryCode || "空"}」改为「${nextFactoryCode || "空"}」。`,
+    editingSupplier?.brand !== formData.brand && `保存品牌为「${brands.find((item) => item.code === formData.brand)?.name ?? formData.brand}」。`,
+    "若已有费用单据，本次修改将在商品组或超级管理员审核通过后生效。",
+  ].filter(Boolean).join("")
 
   const showMessage = useCallback((title: string, description: string) => {
     setMessageContent({ title, description })
@@ -188,16 +199,14 @@ export default function SuppliersPage() {
       name: "",
       factory_code: "",
     })
-    setEditingId(null)
-    setEditingOriginalName("")
+    setEditingSupplier(null)
     setFormOpen(true)
   }
 
   const openEdit = (item: SupplierItem) => {
     setCodeConflict(null)
     setFormMode("edit")
-    setEditingId(item.id)
-    setEditingOriginalName(item.name)
+    setEditingSupplier(item)
     setFormData({
       brand: item.brand,
       name: item.name,
@@ -213,8 +222,8 @@ export default function SuppliersPage() {
     try {
       if (formMode === "create") {
         await createSupplier(payload, confirmCrossBrandCode)
-      } else if (editingId !== null) {
-        const result = await updateSupplier(editingId, payload)
+      } else if (editingSupplier !== null) {
+        const result = await updateSupplier(editingSupplier.id, payload)
         if (result.review) {
           setFormOpen(false)
           showMessage("已提交审核", result.message)
@@ -240,20 +249,19 @@ export default function SuppliersPage() {
   }
 
   const handleSave = () => {
-    const nextName = formData.name.trim()
     if (!nextName) {
       showMessage("保存失败", "供应商名称不能为空")
       return
     }
-    if (formMode === "edit" && formData.name !== editingOriginalName) {
-      setRenameConfirmOpen(true)
+    if (changedFields.length) {
+      setChangeConfirmOpen(true)
       return
     }
     void saveSupplier()
   }
 
-  const handleConfirmRename = () => {
-    setRenameConfirmOpen(false)
+  const handleConfirmChange = () => {
+    setChangeConfirmOpen(false)
     void saveSupplier()
   }
 
@@ -534,7 +542,7 @@ export default function SuppliersPage() {
         </div>
       </div>
 
-      <Dialog open={formOpen && codeConflict === null && !messageOpen && !renameConfirmOpen} onOpenChange={(open) => { if (!isSaving) setFormOpen(open) }}>
+      <Dialog open={formOpen && codeConflict === null && !messageOpen && !changeConfirmOpen} onOpenChange={(open) => { if (!isSaving) setFormOpen(open) }}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>{formMode === "create" ? "新增供应商" : "编辑供应商"}</DialogTitle>
@@ -586,12 +594,12 @@ export default function SuppliersPage() {
       />
 
       <ConfirmDialog
-        open={renameConfirmOpen}
-        title="确认修改供应商名称"
-        description="请确认新名称和品牌。若已有费用单据，本次修改将在商品组或超级管理员审核通过后生效。"
+        open={changeConfirmOpen}
+        title={`确认修改${changedFields.join("和")}`}
+        description={changeDescription}
         confirmLabel={isSaving ? "修改中..." : "确认修改"}
-        onConfirm={handleConfirmRename}
-        onCancel={() => setRenameConfirmOpen(false)}
+        onConfirm={handleConfirmChange}
+        onCancel={() => setChangeConfirmOpen(false)}
       />
 
       <ConfirmDialog

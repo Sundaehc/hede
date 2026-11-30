@@ -28,8 +28,7 @@ def launch_day(value):
 
 class ArchiveMatcher:
     def __init__(self, products, sizes):
-        self.products, self.aliases, self.barcode_bases = {}, defaultdict(set), defaultdict(list)
-        self.exact_skus = defaultdict(set)
+        self.products, self.aliases, self.barcode_bases = {}, {}, defaultdict(list)
         self.sizes = sizes
         self.size_lengths = {len(size) for group in sizes.values() for size in group if size}
         for source in products:
@@ -41,26 +40,35 @@ class ArchiveMatcher:
             base = code(build_product_size_code(sku, item.get("color_code"), "", item.get("barcode_build_rule")))
             item["barcode_base"] = base
             self.products[key] = item
-            self.exact_skus[sku].add(key)
+            single_match = (key,)
             for alias in {sku, base, code(item.get("original_sku"))} - {""}:
-                self.aliases[alias].add(key)
+                matches = self.aliases.setdefault(alias, single_match)
+                if matches is single_match:
+                    continue
+                if isinstance(matches, set):
+                    matches.add(key)
+                elif matches != single_match:
+                    self.aliases[alias] = {matches[0], key}
             self.barcode_bases[base].append((key, str(item.get("size_range") or "")))
 
     def resolve(self, product_code, *styles):
         value = code(product_code)
         matches = self._alias_matches(value)
-        if not matches:
-            # Probe only possible size suffix lengths. Scanning every product
-            # sharing the first four characters grows with the whole catalogue.
-            for length in self.size_lengths:
-                if length > len(value):
-                    continue
-                base, suffix = value[:-length], value[-length:]
-                for key, group in self.barcode_bases.get(base, ()):
-                    if suffix in self.sizes.get(group, ()):
-                        matches.add(key)
         if matches:
             return next(iter(matches)) if len(matches) == 1 else None
+        # Probe only valid suffix lengths, and stop once two products match.
+        matched_size = None
+        for length in self.size_lengths:
+            if length > len(value):
+                continue
+            base, suffix = value[:-length], value[-length:]
+            for key, group in self.barcode_bases.get(base, ()):
+                if suffix in self.sizes.get(group, ()):
+                    if matched_size is not None and matched_size != key:
+                        return None
+                    matched_size = key
+        if matched_size is not None:
+            return matched_size
         for style in styles:
             matches = self._alias_matches(code(style))
             if matches:
@@ -68,22 +76,24 @@ class ArchiveMatcher:
         return None
 
     def _alias_matches(self, value):
-        matches = self.aliases.get(value, set())
-        exact = self.exact_skus.get(value, set())
-        if len(matches) > 1 and len(exact) == 1:
+        matches = self.aliases.get(value, ())
+        if len(matches) > 1:
             # The original code is sometimes still an active child SKU.
             # Prefer its exact match only within a confirmed archive family.
-            families = {(key[0], code(self.products[key].get("original_sku"))) for key in matches}
-            if len(families) == 1 and next(iter(families))[1]:
-                return set(exact)
-        return set(matches)
+            exact = [key for key in matches if code(self.products[key]["sku"]) == value]
+            if len(exact) == 1:
+                families = {(key[0], code(self.products[key].get("original_sku"))) for key in matches}
+                if len(families) == 1 and next(iter(families))[1]:
+                    return exact
+        return matches
 
     def source_codes(self, keys):
         result = set()
         for key in keys:
             item = self.products[key]
             for alias in (code(item["sku"]), item["barcode_base"], code(item.get("original_sku"))):
-                if self._alias_matches(alias) == {key}:
+                matches = self._alias_matches(alias)
+                if len(matches) == 1 and key in matches:
                     result.add(alias)
             result.update(item["barcode_base"] + size for size in self.sizes.get(str(item.get("size_range") or ""), ()))
         return sorted(result)

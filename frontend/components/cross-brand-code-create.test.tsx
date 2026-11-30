@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import SuppliersPage from "@/app/suppliers/page"
 import { ColorBarcodeManagementPage } from "@/components/color-barcodes/color-barcode-management-page"
 
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock("@/components/auth/auth-provider", () => ({
   useAuth: () => ({ user: { role_code: "super_admin" }, hasPermission: () => true }),
 }))
@@ -112,4 +113,44 @@ describe.each(cases)("$kind cross-brand code creation", (scenario) => {
     await user.click(within(warning).getByRole("button", { name: "确定" }))
     expect(screen.getByRole("dialog", { name: scenario.createLabel })).toBeInTheDocument()
   })
+})
+
+it("confirms a factory-code-only edit before submitting it for supplier review", async () => {
+  const user = userEvent.setup()
+  const supplier = { id: 7, brand: "cbanner_mens", name: "测试鞋厂", factory_code: "001" }
+  const updates = vi.fn()
+  vi.spyOn(global, "fetch").mockImplementation(async (input, init) => {
+    const { pathname } = new URL(String(input), "http://localhost")
+    const json = (body: unknown) => new Response(JSON.stringify(body))
+    if (pathname === "/api/supplier-brands") {
+      return json({ items: [{ id: 1, code: supplier.brand, name: "千百度男鞋" }] })
+    }
+    if (pathname === "/api/suppliers") return json({ items: [supplier], total: 1 })
+    if (pathname === "/api/suppliers/7" && init?.method === "PUT") {
+      updates(JSON.parse(String(init.body)))
+      return json({ review: { id: 9, status: "pending" }, message: "申请 #9 已提交，审核通过后生效" })
+    }
+    throw new Error(`Unexpected request: ${pathname}`)
+  })
+
+  render(<SuppliersPage />)
+  await user.click(await screen.findByRole("button", { name: "编辑 测试鞋厂" }))
+  const form = () => within(screen.getByRole("dialog", { name: "编辑供应商" }))
+  const codeInput = form().getByLabelText("工厂代码")
+  await user.clear(codeInput)
+  await user.type(codeInput, "002")
+  await user.click(form().getByRole("button", { name: "保存" }))
+  const confirmation = await screen.findByRole("alertdialog", { name: "确认修改工厂代码" })
+  expect(confirmation).toHaveTextContent("工厂代码将由「001」改为「002」")
+  expect(updates).not.toHaveBeenCalled()
+
+  await user.click(within(confirmation).getByRole("button", { name: "取消" }))
+  expect(form().getByLabelText("工厂代码")).toHaveValue("002")
+  expect(updates).not.toHaveBeenCalled()
+  await user.click(form().getByRole("button", { name: "保存" }))
+  await user.click(screen.getByRole("button", { name: "确认修改" }))
+  expect(await screen.findByRole("alertdialog", { name: "已提交审核" })).toHaveTextContent("审核通过后生效")
+  expect(updates).toHaveBeenCalledExactlyOnceWith({ brand: supplier.brand, name: supplier.name, factory_code: "002" })
+  await user.click(screen.getByRole("button", { name: "确定" }))
+  expect(screen.getByRole("cell", { name: "001" })).toBeVisible()
 })

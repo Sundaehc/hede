@@ -139,6 +139,22 @@ test("purchase remarks display the archive value read-only, including long remar
   expect(screen.getByText("来自商品信息档案，请在商品档案中修改。")).toBeInTheDocument()
 })
 
+test("shows the archive product name in the purchase detail table", async () => {
+  detailsMock.mockResolvedValue({
+    items: [{ ...details[0], product_name: "旧单据商品全名", archive_product_name: "女休闲鞋" }, details[1]],
+    total: 2,
+    page: 1,
+    page_size: 100,
+  })
+  render(panel())
+  await loaded()
+  const table = screen.getByRole("table") as HTMLTableElement
+  const column = (screen.getByRole("columnheader", { name: "品名" }) as HTMLTableCellElement).cellIndex
+  expect(table.tBodies[0].rows[0].cells[column]).toHaveTextContent("女休闲鞋")
+  expect(table.tBodies[0].rows[1].cells[column]).toHaveTextContent("-")
+  expect(within(table).queryByText("旧单据商品全名")).not.toBeInTheDocument()
+})
+
 test("page presentation keeps the top tabs visible and returns through the detail close button", async () => {
   const onClose = vi.fn()
   const view = render(
@@ -252,15 +268,17 @@ test("cancels field changes, applies keyboard moves, and restores the default or
   render(panel())
   await loaded()
   const dialog = await settings()
+  expect(within(dialog).getByRole("button", { name: "应用顺序" })).toBeDisabled()
+  expect(within(dialog).getByRole("button", { name: "恢复默认" })).toBeDisabled()
   await userEvent.click(
     within(dialog).getByRole("button", { name: "上移商品备注" })
   )
   await userEvent.click(within(dialog).getByRole("button", { name: "取消" }))
   expect(columnNames()[1]).toBe("商品货号")
   const reopened = await settings()
-  await userEvent.click(
-    within(reopened).getByRole("button", { name: "上移商品备注" })
-  )
+  within(reopened).getByRole("button", { name: "上移商品备注" }).focus()
+  await userEvent.keyboard("{Enter}")
+  expect(within(reopened).getByRole("button", { name: "下移商品备注" })).toHaveFocus()
   await userEvent.click(
     within(reopened).getByRole("button", { name: "应用顺序" })
   )

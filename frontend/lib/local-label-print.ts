@@ -21,6 +21,7 @@ const MIN_FONT_SIZE_PT = 5
 const PRINT_AGENT_URL = (
   process.env.NEXT_PUBLIC_TSC_PRINT_AGENT_URL || "http://127.0.0.1:18120"
 ).replace(/\/+$/, "")
+const PACED_PRINT_TIMEOUT_MS = 16 * 60_000
 
 const FONT_FAMILY = '"Microsoft YaHei", "SimSun", sans-serif'
 
@@ -47,7 +48,7 @@ export type LocalLabelPrintResult = {
 
 export type LocalLabelPrintCancelResult = {
   ok: boolean
-  status: "cancelled" | "not_in_queue" | "not_received"
+  status: "cancelled" | "not_in_queue" | "not_received" | "remaining_cancelled" | "queue_pending"
 }
 
 type LocalLabelPrintOptions = {
@@ -365,11 +366,11 @@ export async function printLabelsWithLocalAgent(
   const controller = new AbortController()
   const abort = () => controller.abort()
   signal?.addEventListener("abort", abort, { once: true })
-  const timeout = window.setTimeout(() => controller.abort(), 120_000)
+  const timeout = window.setTimeout(() => controller.abort(), requestId ? PACED_PRINT_TIMEOUT_MS : 120_000)
   try {
     onSending?.()
     signal?.throwIfAborted()
-    const response = await fetch(`${PRINT_AGENT_URL}/print`, {
+    const response = await fetch(`${PRINT_AGENT_URL}${requestId ? "/print-paced" : "/print"}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -380,12 +381,17 @@ export async function printLabelsWithLocalAgent(
       }),
       signal: controller.signal,
     })
+    if (requestId && response.status === 404) {
+      throw new LocalLabelPrintError("请先在打印电脑更新 Hede 打印服务至 1.2，再重新打印。")
+    }
     if (!response.ok) throw new LocalLabelPrintError(await readPrintAgentError(response))
     return await response.json() as LocalLabelPrintResult
   } catch (error) {
     signal?.throwIfAborted()
     if (error instanceof LocalLabelPrintError) throw error
-    throw new LocalLabelPrintError(LOCAL_PRINT_AGENT_UNAVAILABLE_MESSAGE)
+    throw new LocalLabelPrintError(controller.signal.aborted
+      ? "等待打印服务超时，请先取消本次任务并核对 Windows 队列，再重新打印。"
+      : LOCAL_PRINT_AGENT_UNAVAILABLE_MESSAGE)
   } finally {
     window.clearTimeout(timeout)
     signal?.removeEventListener("abort", abort)
@@ -407,7 +413,7 @@ export async function cancelLabelsWithLocalAgent(requestId: string): Promise<Loc
     }
     if (!response.ok) throw new LocalLabelPrintError(await readPrintAgentError(response))
     const result = await response.json() as LocalLabelPrintCancelResult
-    if (!result.ok || !["cancelled", "not_in_queue", "not_received"].includes(result.status)) {
+    if (!result.ok || !["cancelled", "not_in_queue", "not_received", "remaining_cancelled", "queue_pending"].includes(result.status)) {
       throw new LocalLabelPrintError("未能确认取消结果，请在 Windows 打印队列中核对本次任务。")
     }
     return result

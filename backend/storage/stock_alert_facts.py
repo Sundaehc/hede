@@ -67,8 +67,10 @@ def _load(connection, repository, brand, today, *, shared=None, verify_zero=Fals
         for key in repository.product_archive_brands():
             table = repository._table_for_brand(key)
             if inspector.has_table(table.name):
-                fields = ("id", "sku", "original_sku", "product_name", "color", "color_code", "barcode_build_rule", "size_range", "launch_date", "season_category", "year")
-                products.extend({**dict(row), "brand": key} for row in connection.execute(
+                fields = ("id", "sku", "original_sku", "color_code", "barcode_build_rule", "size_range")
+                if key == brand:
+                    fields += ("product_name", "color", "launch_date", "season_category", "year")
+                products.extend(dict(row) | {"brand": key} for row in connection.execute(
                     select(*(table.c[field] for field in fields)).where(table.c.deleted_at.is_(None))).mappings())
         sizes = defaultdict(set)
         for group, barcode in connection.execute(select(SIZE_GROUPS_TABLE.c.name, SIZE_GROUP_ITEMS_TABLE.c.barcode)
@@ -83,12 +85,12 @@ def _load(connection, repository, brand, today, *, shared=None, verify_zero=Fals
         rows = connection.execute(text("""SELECT product_code, style_code,
             sum(available_qty) AS quantity FROM jst_full_stock WHERE sync_date = :day AND available_qty <> 0
             GROUP BY product_code, style_code""").execution_options(yield_per=5000), {"day": stock_date})
-        for row in rows.mappings():
-            identity = matcher.resolve(row["product_code"], row["style_code"])
+        for product_code, style_code, quantity in rows:
+            identity = matcher.resolve(product_code, style_code)
             if identity is None:
                 unmatched += 1
             elif identity[0] == brand:
-                stock[identity] += Decimal(row["quantity"])
+                stock[identity] += Decimal(quantity)
         rows.close()
     selected = {key: matcher.products[key] for key, quantity in stock.items() if quantity > 0}
     inbounds = defaultdict(lambda: {"first": None, "last": None, "quantity": Decimal(0)})

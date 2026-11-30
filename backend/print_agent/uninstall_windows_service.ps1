@@ -11,6 +11,8 @@ if (-not $isAdmin) {
 
 $serviceName = "HedePrintAgent"
 $installDirectory = Join-Path $env:ProgramFiles "Hede\PrintAgent"
+$targetTray = Join-Path $installDirectory "HedePrintTray.exe"
+$trayShortcut = Join-Path ([Environment]::GetFolderPath("CommonStartup")) "Hede Print Tray.lnk"
 $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 
 if ($service) {
@@ -22,6 +24,14 @@ if ($service) {
     if ($LASTEXITCODE -ne 0) { throw "Failed to delete the Windows service." }
 }
 
+if (Test-Path -LiteralPath $trayShortcut) {
+    Remove-Item -LiteralPath $trayShortcut -Force
+}
+Get-Process -Name HedePrintTray -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq $targetTray } | ForEach-Object {
+        Stop-Process -Id $_.Id
+        $_.WaitForExit(5000) | Out-Null
+    }
 if (Test-Path -LiteralPath $installDirectory) {
     Remove-Item -LiteralPath $installDirectory -Recurse -Force
 }

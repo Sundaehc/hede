@@ -36,7 +36,43 @@ def _summary(products, quarter, cutoff, coverage, brand_gross, purchase_ready):
     }
 
 
-def analyze_quarter(facts, *, year, quarter, season="", query="", status="all", page=1, page_size=25):
+def _detail_item(product, quarter, purchase_ready, status):
+    if status == "arrivals":
+        return {
+            **product, "launch_date": None, "listed_days": None, "order_state": "unknown",
+            "pending_reasons": ["上市日期无效" if product["invalid_launch"] else "档案未填上市日期"],
+            "inbound_dates": [product["first_inbound_date"]],
+            "gross_sales": None, "net_sales": None, "received_quantity": None,
+            "inbound_quantity": None, "sell_through_rate": None,
+        }
+
+    received = Decimal(product["received"][quarter - 1])
+    sales_complete = product["sales_complete"]
+    return {key: product.get(key) for key in (
+        "id", "sku", "original_sku", "product_name", "color", "season", "launch_date",
+        "listed_days", "available_quantity", "order_state", "pending_reasons",
+    )} | {
+        "gross_sales": product["gross"] if sales_complete else None,
+        "net_sales": product["net"] if sales_complete else None,
+        "received_quantity": str(received) if purchase_ready else None,
+        "inbound_quantity": product["inbound"][quarter - 1] if purchase_ready else None,
+        "inbound_dates": product.get("inbound_dates", [[], [], [], []])[quarter - 1] if purchase_ready else [],
+        "sell_through_rate": _ratio(product["net"], received) if sales_complete and purchase_ready else None,
+    }
+
+
+def _sort_detail_items(items, field, direction):
+    def sort_value(item):
+        value = item[field]
+        return Decimal(value) if isinstance(value, str) and field != "launch_date" else value
+
+    known = [item for item in items if item[field] is not None]
+    known.sort(key=sort_value, reverse=direction == "desc")
+    return known + [item for item in items if item[field] is None]
+
+
+def analyze_quarter(facts, *, year, quarter, season="", query="", status="all", page=1, page_size=25,
+                    sort_by=None, sort_direction="desc"):
     end_source = date.fromisoformat(facts["sales_end"]) if facts["sales_end"] else None
     business_day = date.fromisoformat(facts["business_date"])
     observation_end = business_day - timedelta(days=1)
@@ -145,25 +181,12 @@ def analyze_quarter(facts, *, year, quarter, season="", query="", status="all", 
     rows = lists[status]
     total = len(rows)
     page = min(page, max(1, (total + page_size - 1) // page_size))
-    items = []
-    for p in rows[(page-1)*page_size:page*page_size]:
-        if status == "arrivals":
-            items.append({**p, "launch_date": None, "listed_days": None, "order_state": "unknown",
-                          "pending_reasons": ["上市日期无效" if p["invalid_launch"] else "档案未填上市日期"],
-                          "inbound_dates": [p["first_inbound_date"]],
-                          "gross_sales": None, "net_sales": None, "received_quantity": None,
-                          "inbound_quantity": None, "sell_through_rate": None})
-            continue
-        received = Decimal(p["received"][quarter-1])
-        items.append({key: p.get(key) for key in ("id", "sku", "original_sku", "product_name", "color", "season", "launch_date",
-                      "listed_days", "available_quantity", "order_state", "pending_reasons")} | {
-            "gross_sales": p["gross"] if p["sales_complete"] else None,
-            "net_sales": p["net"] if p["sales_complete"] else None,
-            "received_quantity": str(received) if facts["purchase_ready"] else None,
-            "inbound_quantity": p["inbound"][quarter-1] if facts["purchase_ready"] else None,
-            "inbound_dates": p.get("inbound_dates", [[], [], [], []])[quarter-1] if facts["purchase_ready"] else [],
-            "sell_through_rate": _ratio(p["net"], received) if p["sales_complete"] and facts["purchase_ready"] else None,
-        })
+    page_slice = slice((page - 1) * page_size, page * page_size)
+    if sort_by is None:
+        items = [_detail_item(p, quarter, facts["purchase_ready"], status) for p in rows[page_slice]]
+    else:
+        details = [_detail_item(p, quarter, facts["purchase_ready"], status) for p in rows]
+        items = _sort_detail_items(details, sort_by, sort_direction)[page_slice]
     return {
         "year": year, "quarter": quarter, "summary": summaries[quarter-1], "quarters": summaries, "activity": activity,
         "followup_ready": {"arrivals": bool(facts["stock_date"] and facts["purchase_ready"]),

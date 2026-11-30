@@ -12,6 +12,7 @@ import {
   Search,
   Sparkles,
 } from "lucide-react"
+import { SortableColumnLabel } from "@/components/inventory-admin/sortable-column-label"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select } from "@/components/ui/select"
@@ -23,7 +24,11 @@ import {
   useStockModuleOptions,
   useStockModuleQuery,
 } from "@/lib/stock-module-query"
-import type { SeasonalFilters, SeasonalResponse } from "@/lib/seasonal-analysis"
+import type {
+  SeasonalFilters,
+  SeasonalResponse,
+  SeasonalSortField,
+} from "@/lib/seasonal-analysis"
 import { cn } from "@/lib/utils"
 import { StockListState } from "./workspace-ui"
 import { SeasonalItemReviewDialog } from "./seasonal-item-review"
@@ -36,6 +41,30 @@ const percent = (value: number | null | undefined) =>
   value == null ? "—" : number(value) + "%"
 const panel =
   "rounded-2xl border border-border/80 bg-card/75 shadow-xs backdrop-blur-xl"
+
+const detailColumns: {
+  label: string
+  sortBy?: SeasonalSortField
+  accessibleLabel?: string
+}[] = [
+  { label: "商品" },
+  {
+    label: "季节 / 上市日期",
+    sortBy: "launch_date",
+    accessibleLabel: "上市日期",
+  },
+  { label: "本季进货", sortBy: "inbound_quantity" },
+  { label: "累计入库参考", sortBy: "received_quantity" },
+  {
+    label: "销售 / 净销",
+    sortBy: "net_sales",
+    accessibleLabel: "销售 / 净销（按净销排序）",
+  },
+  { label: "参考售罄率", sortBy: "sell_through_rate" },
+  { label: "当前可售库存", sortBy: "available_quantity" },
+  { label: "入库日期" },
+  { label: "核对事项" },
+]
 
 function Skeleton({ className }: { className?: string }) {
   return (
@@ -239,6 +268,17 @@ export function SeasonalAnalysisPage() {
     force.current = true
     setRevision((value) => value + 1)
   }
+  const sortDetails = (sortBy: SeasonalSortField) => {
+    setFilters((current) => ({
+      ...current,
+      sort_by: sortBy,
+      sort_direction:
+        current.sort_by === sortBy && current.sort_direction !== "asc"
+          ? "asc"
+          : "desc",
+      page: 1,
+    }))
+  }
   const shown = data ?? previousData
   const overviewLoading = !shown && loading
   const overviewBusy = refreshing && (!shown || !!data)
@@ -315,12 +355,16 @@ export function SeasonalAnalysisPage() {
         onSubmit={(event) => {
           event.preventDefault()
           if (refreshing) return
-          setFilters({
-            ...draft,
+          setFilters((current) => ({
+            ...current,
+            brand: draft.brand,
+            year: draft.year,
+            quarter: draft.quarter,
+            season: draft.season,
             query: draft.query.trim(),
             page: 1,
             status: "all",
-          })
+          }))
         }}
       >
         <label className="w-40 text-xs text-muted-foreground">
@@ -933,24 +977,42 @@ export function SeasonalAnalysisPage() {
             <table className="w-full text-left text-xs">
               <thead className="border-y bg-muted/35 text-muted-foreground">
                 <tr>
-                  {[
-                    "商品",
-                    "季节 / 上市日期",
-                    "本季进货",
-                    "累计入库参考",
-                    "销售 / 净销",
-                    "参考售罄率",
-                    "当前可售库存",
-                    "入库日期",
-                    "核对事项",
-                  ].map((label) => (
-                    <th
-                      key={label}
-                      className="px-4 py-3 font-medium whitespace-nowrap"
-                    >
-                      {label}
-                    </th>
-                  ))}
+                  {detailColumns.map(({ label, sortBy, accessibleLabel }) => {
+                    const direction =
+                      sortBy && filters.sort_by === sortBy
+                        ? (filters.sort_direction ?? "desc")
+                        : undefined
+                    return (
+                      <th
+                        key={label}
+                        scope="col"
+                        aria-sort={
+                          direction === "asc"
+                            ? "ascending"
+                            : direction === "desc"
+                              ? "descending"
+                              : undefined
+                        }
+                        className="px-4 py-3 font-medium whitespace-nowrap"
+                      >
+                        {sortBy ? (
+                          <SortableColumnLabel
+                            label={label}
+                            accessibleLabel={accessibleLabel}
+                            toggleOnly
+                            sortRule={
+                              direction
+                                ? { direction, index: 1, total: 1 }
+                                : undefined
+                            }
+                            onClick={() => sortDetails(sortBy)}
+                          />
+                        ) : (
+                          label
+                        )}
+                      </th>
+                    )
+                  })}
                 </tr>
               </thead>
               <tbody>

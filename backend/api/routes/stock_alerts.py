@@ -75,7 +75,10 @@ def seasonal_analysis(request: Request, brand: str = Query(min_length=1, max_len
     year: int = Query(ge=2000, le=2100), quarter: int = Query(ge=1, le=4),
     season: str = Query(default="", max_length=100), query: str = Query(default="", max_length=200),
     status: Literal["all", "single", "pending", "arrivals", "zero"] = "all",
-    page: int = Query(default=1, ge=1), page_size: int = Query(default=25, ge=1, le=100), refresh: bool = False):
+    page: int = Query(default=1, ge=1), page_size: int = Query(default=25, ge=1, le=100), refresh: bool = False,
+    sort_by: Literal["launch_date", "inbound_quantity", "received_quantity", "net_sales",
+                     "sell_through_rate", "available_quantity"] | None = None,
+    sort_direction: Literal["asc", "desc"] = "desc"):
     from domain.seasonal_analysis import analyze_quarter
     from storage.seasonal_analysis_facts import load_seasonal_analysis_facts
 
@@ -83,7 +86,8 @@ def seasonal_analysis(request: Request, brand: str = Query(min_length=1, max_len
     facts = load_seasonal_analysis_facts(request.app.state.repository, brand, year, refresh=refresh,
                                         zero_quarter=quarter if status == "zero" else None)
     result = analyze_quarter(facts, year=year, quarter=quarter,
-        season=season, query=query, status=status, page=page, page_size=page_size)
+        season=season, query=query, status=status, page=page, page_size=page_size,
+        sort_by=sort_by, sort_direction=sort_direction)
     add_stock_product_images(request, result["items"], brand=brand)
     return JSONResponse(jsonable_encoder(result), headers={"Cache-Control": "no-store"})
 

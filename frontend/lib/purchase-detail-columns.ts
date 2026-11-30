@@ -1,6 +1,7 @@
 export const PURCHASE_DETAIL_COLUMNS = [
   { key: "product_code", label: "商品货号", width: 130 },
   { key: "remark", label: "商品备注", width: 120 },
+  { key: "archive_product_name", label: "品名", width: 128 },
   { key: "image_code", label: "图片", width: 130 },
   { key: "factory_code", label: "工厂货号", width: 96 },
   { key: "style_code", label: "款号（鞋内丝印）", width: 140 },

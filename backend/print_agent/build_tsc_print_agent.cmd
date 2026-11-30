@@ -21,6 +21,15 @@ if errorlevel 1 (
   exit /b 1
 )
 
+set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if not exist "%CSC%" set "CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+"%CSC%" /nologo /target:winexe /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /out:"%PACKAGE_DIR%\HedePrintTray.exe" print_agent\HedePrintTray.cs
+if errorlevel 1 (
+  echo Failed to build HedePrintTray.exe. Check that .NET Framework 4.x is enabled.
+  pause
+  exit /b 1
+)
+
 copy /y "print_agent\HedePrintAgent.config.json" "%PACKAGE_DIR%\HedePrintAgent.config.json" >nul
 copy /y "print_agent\install_windows_service.cmd" "%PACKAGE_DIR%\Install-Service.cmd" >nul
 copy /y "print_agent\install_windows_service.ps1" "%PACKAGE_DIR%\install_windows_service.ps1" >nul

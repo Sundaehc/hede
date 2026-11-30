@@ -158,6 +158,39 @@ test("submits draft filters, preserves summary on pagination, and refreshes fact
   await waitFor(() => expect(load.mock.calls.at(-1)?.[1]?.refresh).toBe(true))
 })
 
+test("sorts from the first page and preserves the selected order when searching", async () => {
+  render(<SeasonalAnalysisPage />)
+  await screen.findByText("SYNTHETIC-1")
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }))
+  await screen.findByText("SYNTHETIC-2")
+
+  const sorter = () => screen.getByRole("button", { name: /按净销排序/ })
+  fireEvent.click(sorter())
+  await screen.findByText("SYNTHETIC-1")
+  expect(load.mock.lastCall?.[0]).toMatchObject({
+    page: 1,
+    sort_by: "net_sales",
+    sort_direction: "desc",
+  })
+  expect(sorter().closest("th")).toHaveAttribute("aria-sort", "descending")
+
+  fireEvent.click(sorter())
+  await screen.findByText("SYNTHETIC-1")
+  expect(sorter().closest("th")).toHaveAttribute("aria-sort", "ascending")
+
+  fireEvent.change(screen.getByLabelText("商品搜索"), {
+    target: { value: "SYNTHETIC" },
+  })
+  fireEvent.click(screen.getByRole("button", { name: "查询" }))
+  await screen.findByText("SYNTHETIC-1")
+  expect(load.mock.lastCall?.[0]).toMatchObject({
+    page: 1,
+    query: "SYNTHETIC",
+    sort_by: "net_sales",
+    sort_direction: "asc",
+  })
+})
+
 test("switches cohorts and order filters without changing committed search", async () => {
   render(<SeasonalAnalysisPage />)
   await screen.findByText("SYNTHETIC-1")

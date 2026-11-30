@@ -129,6 +129,22 @@ test("keeps a failed cancellation available for retry", async () => {
   expect(cancelMock).toHaveBeenCalledTimes(2)
 })
 
+test("keeps retry available while Windows is still cancelling the current batch", async () => {
+  printMock.mockImplementation((_labels, _config, options) => {
+    options.onSending()
+    return deferred<typeof result>().promise
+  })
+  cancelMock.mockResolvedValueOnce({ ok: true, status: "queue_pending" })
+  render(panel())
+  const user = await startPrint()
+  await user.click(screen.getByRole("button", { name: "取消打印" }))
+  expect(await screen.findByText("Windows 仍在取消")).toBeInTheDocument()
+  expect(screen.queryByText("已取消本次打印任务")).not.toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "确定" }))
+  await user.click(screen.getByRole("button", { name: "取消打印" }))
+  expect(await screen.findByText("已取消本次打印任务")).toBeInTheDocument()
+})
+
 test("switching documents prevents an old preparation from printing or changing the new controls", async () => {
   const labels = deferred<{ items: InventoryPrintLabel[]; label_count: number }>()
   labelsMock.mockReturnValue(labels.promise)
