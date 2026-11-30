@@ -6,8 +6,11 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import and_, create_engine, delete, func, insert, select, text, update
+from sqlalchemy.exc import IntegrityError
 from domain.auth_schema import (
     AUTH_DEPARTMENT_TABLE,
+    AUTH_FEISHU_ATTEMPTS,
+    AUTH_FEISHU_BINDINGS,
     AUTH_PINNED_PAGE_TAB_TABLE,
     AUTH_ROLE_TABLE,
     AUTH_SESSION_TABLE,
@@ -171,6 +174,10 @@ class AuthRepository:
 
     def create_tables(self) -> None:
         METADATA.create_all(self.engine)
+        if self.engine.dialect.name == "postgresql":
+            with self.engine.begin() as connection:
+                connection.exec_driver_sql("SET LOCAL lock_timeout = '5s'")
+                connection.exec_driver_sql("ALTER TABLE auth_feishu_bindings ADD COLUMN IF NOT EXISTS avatar_url TEXT")
         self.seed_defaults()
         self.ensure_constraints()
 
@@ -394,19 +401,139 @@ class AuthRepository:
         return self._user_with_permissions(item)
 
     def create_session(self, user_id: int, *, ip_address: str | None = None, user_agent: str | None = None) -> tuple[str, datetime]:
+        with self.engine.begin() as connection:
+            return self._create_session_on(connection, user_id, ip_address=ip_address, user_agent=user_agent)
+
+    @staticmethod
+    def _create_session_on(connection, user_id: int, *, ip_address: str | None, user_agent: str | None) -> tuple[str, datetime]:
         token = secrets.token_urlsafe(32)
         expires_at = datetime.now(timezone.utc) + timedelta(seconds=SESSION_MAX_AGE_SECONDS)
-        with self.engine.begin() as connection:
-            connection.execute(
-                insert(AUTH_SESSION_TABLE).values(
-                    user_id=user_id,
-                    token_hash=hash_session_token(token),
-                    expires_at=expires_at,
-                    ip_address=ip_address,
-                    user_agent=user_agent,
-                )
+        connection.execute(
+            insert(AUTH_SESSION_TABLE).values(
+                user_id=user_id,
+                token_hash=hash_session_token(token),
+                expires_at=expires_at,
+                ip_address=ip_address,
+                user_agent=user_agent,
             )
+        )
         return token, expires_at
+
+    def confirm_password(self, user_id: int, password: str) -> bool:
+        users = AUTH_USER_TABLE.c
+        with self.engine.connect() as connection:
+            stored = connection.execute(select(users.password_hash).where(
+                users.id == user_id, users.status == "active",
+            )).scalar_one_or_none()
+        return stored is not None and secrets.compare_digest(stored, hash_password_md5(password.strip()))
+
+    def create_feishu_attempt(self, state, browser_secret, app_id, mode, user_id, session_token):
+        attempts = AUTH_FEISHU_ATTEMPTS
+        now = datetime.now(timezone.utc)
+        with self.engine.begin() as connection:
+            connection.execute(delete(attempts).where(attempts.c.expires_at <= now))
+            connection.execute(insert(attempts).values(
+                state_hash=hash_session_token(state), browser_hash=hash_session_token(browser_secret),
+                app_id=app_id, mode=mode, user_id=user_id,
+                session_hash=hash_session_token(session_token) if session_token else None,
+                expires_at=now + timedelta(minutes=10),
+            ))
+
+    def take_feishu_attempt(self, state, browser_secret, app_id):
+        attempts = AUTH_FEISHU_ATTEMPTS
+        with self.engine.begin() as connection:
+            return connection.execute(delete(attempts).where(
+                attempts.c.state_hash == hash_session_token(state),
+                attempts.c.browser_hash == hash_session_token(browser_secret),
+                attempts.c.app_id == app_id,
+                attempts.c.expires_at > datetime.now(timezone.utc),
+            ).returning(attempts.c.mode, attempts.c.user_id, attempts.c.session_hash)).mappings().one_or_none()
+
+    def feishu_open_id(self, app_id: str, tenant_key: str, user_id: int) -> str | None:
+        binding = AUTH_FEISHU_BINDINGS.c
+        with self.engine.connect() as connection:
+            return connection.execute(select(binding.open_id).where(
+                binding.app_id == app_id, binding.tenant_key == tenant_key, binding.user_id == user_id,
+            )).scalar_one_or_none()
+
+    def feishu_avatar_url(self, app_id: str, tenant_key: str, user_id: int) -> str | None:
+        binding = AUTH_FEISHU_BINDINGS.c
+        with self.engine.connect() as connection:
+            return connection.execute(select(binding.avatar_url).where(
+                binding.app_id == app_id, binding.tenant_key == tenant_key, binding.user_id == user_id,
+            )).scalar_one_or_none()
+
+    def bind_feishu(self, app_id: str, tenant_key: str, open_id: str, user_id: int, session_token: str,
+                    *, avatar_url: str | None = None) -> bool:
+        users, sessions = AUTH_USER_TABLE.c, AUTH_SESSION_TABLE.c
+        binding = AUTH_FEISHU_BINDINGS
+        try:
+            with self.engine.begin() as connection:
+                if connection.execute(select(users.id).where(
+                    users.id == user_id, users.status == "active",
+                ).with_for_update()).scalar_one_or_none() is None:
+                    return False
+                valid_session = connection.execute(select(sessions.id).where(
+                    sessions.user_id == user_id, sessions.revoked_at.is_(None),
+                    sessions.token_hash == hash_session_token(session_token),
+                    sessions.expires_at > datetime.now(timezone.utc),
+                ).with_for_update()).scalar_one_or_none()
+                if valid_session is None:
+                    return False
+                connection.execute(insert(binding).values(
+                    app_id=app_id, tenant_key=tenant_key, open_id=open_id, user_id=user_id, avatar_url=avatar_url,
+                ))
+        except IntegrityError:
+            # Only an identical existing binding counts as a successful retry.
+            return self.feishu_open_id(app_id, tenant_key, user_id) == open_id
+        return True
+
+    def create_feishu_session(self, app_id: str, tenant_key: str, open_id: str, *, ip_address, user_agent,
+                              avatar_url: str | None = None):
+        table = AUTH_FEISHU_BINDINGS
+        binding = table.c
+        users = AUTH_USER_TABLE.c
+        identity = (binding.app_id == app_id, binding.tenant_key == tenant_key, binding.open_id == open_id)
+        with self.engine.begin() as connection:
+            user_id = connection.execute(select(binding.user_id).where(*identity)).scalar_one_or_none()
+            if user_id is None or not connection.execute(select(users.id).where(
+                users.id == user_id, users.status == "active",
+            ).with_for_update()).scalar_one_or_none():
+                return None
+            # Recheck after taking the same account lock as the admin unlink.
+            matched = connection.execute(select(binding.user_id, binding.avatar_url).where(
+                *identity, binding.user_id == user_id,
+            )).one_or_none()
+            if matched is None:
+                return None
+            if avatar_url and matched.avatar_url != avatar_url:
+                connection.execute(update(table).where(*identity, binding.user_id == user_id).values(avatar_url=avatar_url))
+            connection.execute(update(AUTH_USER_TABLE).where(users.id == user_id).values(last_login_at=datetime.now(timezone.utc)))
+            return self._create_session_on(connection, user_id, ip_address=ip_address, user_agent=user_agent)
+
+    def feishu_bound_user_ids(self, app_id: str, tenant_key: str, user_ids: list[int]) -> set[int]:
+        if not user_ids:
+            return set()
+        binding = AUTH_FEISHU_BINDINGS.c
+        with self.engine.connect() as connection:
+            return set(connection.execute(select(binding.user_id).where(
+                binding.app_id == app_id, binding.tenant_key == tenant_key, binding.user_id.in_(user_ids),
+            )).scalars())
+
+    def unbind_feishu(self, app_id: str, tenant_key: str, user_id: int) -> bool:
+        users, binding = AUTH_USER_TABLE.c, AUTH_FEISHU_BINDINGS.c
+        sessions, attempts = AUTH_SESSION_TABLE.c, AUTH_FEISHU_ATTEMPTS.c
+        with self.engine.begin() as connection:
+            connection.execute(select(users.id).where(users.id == user_id).with_for_update()).scalar_one_or_none()
+            removed = connection.execute(delete(AUTH_FEISHU_BINDINGS).where(
+                binding.app_id == app_id, binding.tenant_key == tenant_key, binding.user_id == user_id,
+            )).rowcount
+            if removed:
+                connection.execute(delete(AUTH_FEISHU_ATTEMPTS).where(attempts.user_id == user_id))
+                connection.execute(update(AUTH_SESSION_TABLE).where(
+                    sessions.user_id == user_id, sessions.revoked_at.is_(None),
+                ).values(revoked_at=datetime.now(timezone.utc)))
+        return bool(removed)
 
     def get_user_by_session(self, token: str | None) -> dict[str, object] | None:
         if not token:

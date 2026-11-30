@@ -14,6 +14,8 @@ export type AuthUser = {
   role_name: string
   status: string
   permissions: string[]
+  feishu_bound?: boolean
+  avatar_url?: string | null
   created_at?: string | null
   updated_at?: string | null
   last_login_at?: string | null

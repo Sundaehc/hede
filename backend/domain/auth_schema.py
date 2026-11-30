@@ -95,6 +95,32 @@ AUTH_PINNED_PAGE_TAB_TABLE = Table(
 )
 
 
+AUTH_FEISHU_BINDINGS = Table(
+    "auth_feishu_bindings",
+    METADATA,
+    Column("app_id", Text, primary_key=True),
+    Column("tenant_key", Text, primary_key=True),
+    Column("open_id", Text, primary_key=True),
+    Column("user_id", Integer, ForeignKey("auth_users.id", ondelete="CASCADE"), nullable=False),
+    Column("avatar_url", Text),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint("app_id", "tenant_key", "user_id", name="uq_auth_feishu_bindings_user"),
+)
+
+
+AUTH_FEISHU_ATTEMPTS = Table(
+    "auth_feishu_attempts",
+    METADATA,
+    Column("state_hash", Text, primary_key=True),
+    Column("browser_hash", Text, nullable=False),
+    Column("app_id", Text, nullable=False),
+    Column("mode", Text, nullable=False),
+    Column("user_id", Integer, ForeignKey("auth_users.id", ondelete="CASCADE")),
+    Column("session_hash", Text),
+    Column("expires_at", DateTime(timezone=True), nullable=False, index=True),
+)
+
+
 PRODUCT_IMAGE_TOKEN_TABLE = Table(
     "product_image_service_tokens",
     METADATA,

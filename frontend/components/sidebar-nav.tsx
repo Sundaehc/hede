@@ -6,9 +6,10 @@ import { cn } from "@/lib/utils"
 import { listProductGoods } from "@/lib/api"
 import { getVisibleNavigation } from "@/lib/navigation"
 import { useAuth } from "@/components/auth/auth-provider"
+import { UserAvatar } from "@/components/auth/user-avatar"
 import { Button } from "@/components/ui/button"
 import { ThemeToggle } from "@/components/theme-toggle"
-import { Box, LogOut } from "lucide-react"
+import { Box, LogOut, Settings } from "lucide-react"
 
 let productGoodsPrefetchStarted = false
 
@@ -106,8 +107,8 @@ export function SidebarNav() {
 
       <div className="border-t border-sidebar-border/80 bg-sidebar/80 px-2 py-3 md:px-3">
         <div className="flex min-w-0 flex-col items-center gap-2 md:flex-row md:px-1">
-          <div className="relative flex size-8 shrink-0 items-center justify-center rounded-lg border border-sidebar-border bg-sidebar-accent text-xs font-semibold text-sidebar-foreground shadow-sm">
-            {userInitial}
+          <div className="relative flex size-8 shrink-0 items-center justify-center rounded-full border border-sidebar-border bg-sidebar-accent text-xs font-semibold text-sidebar-foreground shadow-sm">
+            <UserAvatar url={user?.avatar_url} fallback={userInitial} />
             <span className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full border-2 border-sidebar bg-emerald-400" />
           </div>
           <div className="hidden min-w-0 flex-1 md:block">
@@ -118,6 +119,9 @@ export function SidebarNav() {
               {user?.department_name || "未分配部门"}
             </p>
           </div>
+          {user && <Button asChild variant="ghost" size="icon-sm" className="text-sidebar-foreground/55">
+            <Link href="/account-settings" title="个人设置" aria-label="个人设置"><Settings className="size-3.5" /></Link>
+          </Button>}
           <Button
             type="button"
             variant="ghost"

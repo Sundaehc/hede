@@ -95,6 +95,10 @@ class Settings:
     doubao_text_model: str = "doubao-seed-2-1-pro-260915"
     doubao_timeout_seconds: int = 90
     stock_quality_report_root: Path = DEFAULT_STOCK_QUALITY_REPORT_ROOT
+    feishu_app_id: str = ""
+    feishu_app_secret: str = field(default="", repr=False)
+    feishu_tenant_key: str = ""
+    feishu_redirect_uri: str = ""
 
     @property
     def frontend_origins(self) -> tuple[str, ...]:
@@ -270,6 +274,10 @@ def load_settings(require_database: bool = True) -> Settings:
 
     return Settings(
         database_url=database_url,
+        feishu_app_id=os.getenv("FEISHU_APP_ID", "").strip(),
+        feishu_app_secret=os.getenv("FEISHU_APP_SECRET", "").strip(),
+        feishu_tenant_key=os.getenv("FEISHU_TENANT_KEY", "").strip(),
+        feishu_redirect_uri=os.getenv("FEISHU_REDIRECT_URI", "").strip(),
         frontend_origin=os.getenv("FRONTEND_ORIGIN", DEFAULT_FRONTEND_ORIGIN),
         excel_root=_path_from_env("EXCEL_ROOT"),
         cbanner_image_root=_path_from_env("CBANNER_IMAGE_ROOT"),

@@ -103,6 +103,17 @@ def sanitize_user(user: dict[str, object]) -> dict[str, object]:
     return {key: value for key, value in user.items() if key not in {"password", "password_hash"}}
 
 
+def current_user_profile(request: Request, user: dict[str, object]) -> dict[str, object]:
+    profile = sanitize_user(user)
+    settings = getattr(request.app.state, "settings", None)
+    app_id = getattr(settings, "feishu_app_id", "")
+    tenant = getattr(settings, "feishu_tenant_key", "")
+    if app_id and tenant:
+        repository = request.app.state.auth_repository
+        profile["avatar_url"] = repository.feishu_avatar_url(app_id, tenant, int(user["id"]))
+    return profile
+
+
 USER_STATUS_LABELS = {
     "active": "启用",
     "disabled": "禁用",
@@ -169,6 +180,18 @@ def require_permission(request: Request, permission: str) -> dict[str, object]:
     return user
 
 
+def set_session_cookie(response: Response, token: str, *, secure: bool) -> None:
+    response.set_cookie(
+        SESSION_COOKIE_NAME,
+        token,
+        httponly=True,
+        max_age=SESSION_MAX_AGE_SECONDS,
+        samesite="lax",
+        secure=secure,
+        path="/",
+    )
+
+
 @router.post("/login")
 def login(request: Request, response: Response, body: LoginRequest):
     repository = request.app.state.auth_repository
@@ -176,22 +199,12 @@ def login(request: Request, response: Response, body: LoginRequest):
     if user is None:
         raise HTTPException(status_code=401, detail="用户名或密码错误")
 
-    client_host = request.client.host if request.client else None
     token, _expires_at = repository.create_session(
-        int(user["id"]),
-        ip_address=client_host,
+        int(user["id"]), ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )
-    response.set_cookie(
-        SESSION_COOKIE_NAME,
-        token,
-        httponly=True,
-        max_age=SESSION_MAX_AGE_SECONDS,
-        samesite="lax",
-        secure=session_cookie_is_secure(request),
-        path="/",
-    )
-    return {"user": sanitize_user(user), "message": "登录成功"}
+    set_session_cookie(response, token, secure=session_cookie_is_secure(request))
+    return {"user": current_user_profile(request, user), "message": "登录成功"}
 
 
 @router.post("/register")
@@ -218,7 +231,7 @@ def me(request: Request):
     user = get_current_user_from_request(request)
     if user is None:
         raise HTTPException(status_code=401, detail="未登录")
-    return {"user": sanitize_user(user)}
+    return {"user": current_user_profile(request, user)}
 
 
 @router.get("/options")
@@ -265,9 +278,17 @@ def admin_list_users(
     require_permission(request, "system.admin")
     repository = request.app.state.auth_repository
     payload = repository.list_users_page(page=page, page_size=page_size, name_query=name_query)
+    settings = getattr(request.app.state, "settings", None)
+    app_id = getattr(settings, "feishu_app_id", "")
+    tenant = getattr(settings, "feishu_tenant_key", "")
+    items = [sanitize_user(user) for user in payload["items"]]
+    if app_id and tenant:
+        bound_ids = repository.feishu_bound_user_ids(app_id, tenant, [int(user["id"]) for user in items])
+        for user in items:
+            user["feishu_bound"] = user["id"] in bound_ids
     return {
         **payload,
-        "items": [sanitize_user(user) for user in payload["items"]],
+        "items": items,
     }
 
 

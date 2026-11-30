@@ -47,6 +47,7 @@ import type {
 } from "@/lib/types"
 import { INVENTORY_IMPORT_MAX_FILE_BYTES } from "@/lib/upload-limits.mjs"
 import { notifyBusinessMutation, publishBusinessDataChange } from "@/lib/business-data-sync"
+import { requestSessionCheck } from "@/lib/auth-session-events"
 import { isProductImportValidation, type ProductImportValidation } from "@/lib/product-import-validation"
 import { isPostedProductChangeWarning, type PostedProductChangeWarning } from "@/lib/posted-product-change"
 import type { StockAlertFilters, StockAlertKind, StockAlertResponse, StockAlertRuleWrite } from "@/lib/stock-alerts"
@@ -64,6 +65,7 @@ import type {
 } from "@/lib/seasonal-analysis"
 
 const API_PREFIX = "/api"
+const SESSION_CHECK_EXCLUDED_PATHS = new Set(["/auth/login", "/auth/logout", "/auth/register", "/auth/me"])
 
 export function getStockAlertTasks(filters: TaskFilters, signal?: AbortSignal) {
   const search = new URLSearchParams()
@@ -280,6 +282,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   })
 
   if (!response.ok) {
+    if (response.status === 401 && !SESSION_CHECK_EXCLUDED_PATHS.has(path)) requestSessionCheck()
     throw new ApiError(response.status, await readApiError(response))
   }
 
@@ -313,8 +316,19 @@ export function logout() {
   })
 }
 
-export function getCurrentUser() {
-  return request<{ user: AuthUser }>("/auth/me")
+export function getCurrentUser(signal?: AbortSignal) {
+  return request<{ user: AuthUser }>("/auth/me", { signal, cache: "no-store" })
+}
+
+export function getFeishuStatus(signal?: AbortSignal) {
+  return request<{ enabled: boolean; bound: boolean }>("/auth/feishu/status", { signal, cache: "no-store" })
+}
+
+export function startFeishuAuthorization(payload: { mode: "login" } | { mode: "bind"; password: string }) {
+  return request<{ authorize_url: string }>("/auth/feishu/start", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
 }
 
 export function getPinnedPageTabs() {
@@ -378,6 +392,12 @@ export function updateAdminUser(
       body: JSON.stringify(payload),
     }
   )
+}
+
+export async function unbindAdminUserFeishu(id: number) {
+  const result = await request<{ bound: boolean; message: string }>(`/auth/admin/users/${id}/feishu`, { method: "DELETE" })
+  requestSessionCheck(id)
+  return result
 }
 
 export function listOperationLogs(params: {

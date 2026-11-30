@@ -8,6 +8,7 @@ import { AlertCircle, Ban, Building2, Check, CheckCircle2, Eye, EyeOff, History,
 import { Popover } from "radix-ui"
 
 import { useAuth } from "@/components/auth/auth-provider"
+import { ConfirmDialog } from "@/components/confirm-dialog"
 import { OperationLogDialog } from "@/components/operation-log-dialog"
 import { Button } from "@/components/ui/button"
 import {
@@ -29,7 +30,7 @@ import {
   PaginationPrevious,
 } from "@/components/ui/pagination"
 import { Select } from "@/components/ui/select"
-import { createAdminUser, getAuthOptions, listAdminUsers, updateAdminUser } from "@/lib/api"
+import { createAdminUser, getAuthOptions, listAdminUsers, unbindAdminUserFeishu, updateAdminUser } from "@/lib/api"
 import type { AuthDepartment, AuthRole, AuthUser } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -232,6 +233,8 @@ export function UserAdminPage() {
   const [userStats, setUserStats] = useState({ active: 0, disabled: 0, departmentCount: 0 })
   const [loading, setLoading] = useState(true)
   const [savingId, setSavingId] = useState<number | null>(null)
+  const [unbindTarget, setUnbindTarget] = useState<AuthUser | null>(null)
+  const [unbinding, setUnbinding] = useState(false)
   const [message, setMessage] = useState("")
   const [operationLogOpen, setOperationLogOpen] = useState(false)
   const [createOpen, setCreateOpen] = useState(false)
@@ -321,7 +324,7 @@ export function UserAdminPage() {
         status: draft.status,
         ...(draft.password ? { password: draft.password } : {}),
       })
-      setUsers((current) => current.map((item) => item.id === user.id ? response.item : item))
+      setUsers((current) => current.map((item) => item.id === user.id ? { ...item, ...response.item } : item))
       setDrafts((current) => ({ ...current, [user.id]: draftFromUser(response.item) }))
       await load(true)
       setMessage("用户已更新")
@@ -423,6 +426,28 @@ export function UserAdminPage() {
     } finally {
       setCreating(false)
     }
+  }
+
+  async function unbindFeishu(user: AuthUser) {
+    if (unbinding) return
+    setUnbinding(true)
+    setMessage("")
+    try {
+      const result = await unbindAdminUserFeishu(user.id)
+      setUsers((current) => current.map((item) => item.id === user.id ? { ...item, feishu_bound: result.bound } : item))
+      setMessage(result.message)
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "解除飞书绑定失败")
+    } finally {
+      setUnbinding(false)
+    }
+  }
+
+  const renderFeishuBinding = (user: AuthUser) => {
+    if (user.feishu_bound === undefined) return null
+    return user.feishu_bound ? <Button type="button" size="sm" variant="ghost" className="h-7 px-1 text-xs"
+      disabled={unbinding} onClick={() => setUnbindTarget(user)}>解除飞书绑定</Button>
+      : <span className="text-xs text-muted-foreground">未绑定飞书</span>
   }
 
   const renderUserForm = (user: AuthUser, layout: "table" | "card") => {
@@ -779,6 +804,7 @@ export function UserAdminPage() {
                     <tr key={user.id} data-dirty={changed || undefined} className={cn("transition-colors hover:bg-muted/25", changed ? "bg-amber-50/60 dark:bg-amber-500/5" : "bg-card/40")}>
                       <td className={cn("relative px-3 py-2.5 align-middle", changed && "before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-r before:bg-amber-500")}>
                         <UserIdentity user={user} />
+                        {renderFeishuBinding(user)}
                       </td>
                       {renderUserForm(user, "table")}
                     </tr>
@@ -803,6 +829,7 @@ export function UserAdminPage() {
                 <div key={user.id} className={cn("min-w-0 rounded-xl border bg-card p-3.5 shadow-xs", changed ? "border-amber-300 dark:border-amber-500/40" : "border-border")}>
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
                     <UserIdentity user={user} />
+                    {renderFeishuBinding(user)}
                     {changed ? <span className="rounded-md bg-amber-50 px-2 py-0.5 text-[11px] text-amber-700 dark:bg-amber-500/10 dark:text-amber-300">待保存</span> : null}
                   </div>
                   <div className="space-y-3">
@@ -1016,6 +1043,18 @@ export function UserAdminPage() {
           title="用户管理操作日志"
           open={operationLogOpen}
           onOpenChange={setOperationLogOpen}
+        />
+        <ConfirmDialog
+          open={unbindTarget !== null}
+          title="解除飞书绑定"
+          description={`解除 ${unbindTarget?.display_name || unbindTarget?.username || "该账号"} 的飞书绑定并退出该账号的所有中台会话。用户可用中台密码重新登录并绑定。`}
+          confirmLabel="解除绑定"
+          variant="destructive"
+          onCancel={() => setUnbindTarget(null)}
+          onConfirm={() => {
+            if (unbindTarget) void unbindFeishu(unbindTarget)
+            setUnbindTarget(null)
+          }}
         />
       </div>
     </div>

@@ -14,6 +14,7 @@ import {
 } from "lucide-react"
 
 import { AuthPageShell } from "@/components/auth/auth-page-shell"
+import { FeishuAuthorization } from "@/components/auth/feishu-authorization"
 import { useAuth } from "@/components/auth/auth-provider"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -108,6 +109,7 @@ export default function LoginPage() {
           {submitting ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-4" />}
         </Button>
       </form>
+      <FeishuAuthorization mode="login" />
     </AuthPageShell>
   )
 }

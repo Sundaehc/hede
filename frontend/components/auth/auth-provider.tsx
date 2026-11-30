@@ -2,7 +2,8 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
 
-import { getCurrentUser, logout as logoutRequest } from "@/lib/api"
+import { ApiError, getCurrentUser, logout as logoutRequest } from "@/lib/api"
+import { subscribeSessionChecks } from "@/lib/auth-session-events"
 import type { AuthUser } from "@/lib/types"
 import { clearSessionQueryStates } from "@/lib/session-query-state"
 import { clearSessionScrollPositions } from "@/lib/session-scroll-restoration"
@@ -19,6 +20,7 @@ type AuthContextValue = {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
+const SESSION_CHECK_INTERVAL_MS = 30_000
 
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -47,6 +49,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const setAuthenticatedUser = useCallback((nextUser: AuthUser | null) => {
+    if (!nextUser) {
+      clearSessionQueryStates()
+      clearSessionScrollPositions()
+    }
     clearStockModuleQueries()
     refreshTokenRef.current += 1
     setUser(nextUser)
@@ -57,12 +63,57 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void refresh()
   }, [refresh])
 
+  const userId = user?.id
+  useEffect(() => {
+    if (userId === undefined) return
+    let pending: AbortController | null = null
+    let recheck = false
+
+    async function checkSession() {
+      if (pending) return
+      const controller = new AbortController()
+      pending = controller
+      const generation = refreshTokenRef.current
+      try {
+        await getCurrentUser(controller.signal)
+      } catch (error) {
+        if (!controller.signal.aborted && refreshTokenRef.current === generation
+          && error instanceof ApiError && error.status === 401) {
+          setAuthenticatedUser(null)
+        }
+      } finally {
+        pending = null
+        if (recheck && !controller.signal.aborted && refreshTokenRef.current === generation) {
+          recheck = false
+          void checkSession()
+        }
+      }
+    }
+
+    function checkVisibleSession() {
+      if (document.visibilityState === "visible") void checkSession()
+    }
+
+    const unsubscribe = subscribeSessionChecks(userId, () => {
+      if (pending) recheck = true
+      else void checkSession()
+    })
+    const interval = window.setInterval(checkVisibleSession, SESSION_CHECK_INTERVAL_MS)
+    document.addEventListener("visibilitychange", checkVisibleSession)
+    window.addEventListener("focus", checkVisibleSession)
+    return () => {
+      unsubscribe()
+      pending?.abort()
+      window.clearInterval(interval)
+      document.removeEventListener("visibilitychange", checkVisibleSession)
+      window.removeEventListener("focus", checkVisibleSession)
+    }
+  }, [setAuthenticatedUser, userId])
+
   const logout = useCallback(async () => {
     try {
       await logoutRequest()
     } finally {
-      clearSessionQueryStates()
-      clearSessionScrollPositions()
       setAuthenticatedUser(null)
     }
   }, [setAuthenticatedUser])
