@@ -265,7 +265,7 @@ function StockPortfolioResults({
                       <td className="p-2.5">
                         <button
                           type="button"
-                          className="rounded font-mono font-semibold text-primary underline-offset-4 focus-visible:outline-2 enabled:hover:underline"
+                          className="rounded font-mono font-semibold text-primary underline-offset-4 focus-visible:outline-2 enabled:cursor-pointer enabled:hover:underline"
                           disabled={!data}
                           onFocus={() => void detail()}
                           onClick={() => onOpen(brand, item.product_id)}

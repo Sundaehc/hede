@@ -91,7 +91,7 @@ export function SeasonalItemReviewDialog({
           </div>
         </DialogHeader>
         <DialogClose
-          className="absolute top-4 right-4 inline-flex size-8 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+          className="absolute top-4 right-4 inline-flex size-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
           aria-label="关闭复盘"
         >
           <X className="size-4" aria-hidden="true" />

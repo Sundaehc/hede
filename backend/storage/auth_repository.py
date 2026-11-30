@@ -520,6 +520,17 @@ class AuthRepository:
                 binding.app_id == app_id, binding.tenant_key == tenant_key, binding.user_id.in_(user_ids),
             )).scalars())
 
+    def get_feishu_recipient(self, app_id: str, tenant_key: str, user_id: int):
+        bindings, users, roles = AUTH_FEISHU_BINDINGS.c, AUTH_USER_TABLE.c, AUTH_ROLE_TABLE.c
+        with self.engine.connect() as connection:
+            row = connection.execute(select(
+                users.id, users.status, users.role_code, users.department_code, roles.permissions, bindings.open_id,
+            ).select_from(AUTH_USER_TABLE.outerjoin(AUTH_FEISHU_BINDINGS, and_(
+                bindings.user_id == users.id, bindings.app_id == app_id, bindings.tenant_key == tenant_key,
+            )).outerjoin(AUTH_ROLE_TABLE, roles.code == users.role_code))
+              .where(users.id == user_id)).mappings().one_or_none()
+        return {**row, "permissions": _split_permissions(row["permissions"])} if row else None
+
     def unbind_feishu(self, app_id: str, tenant_key: str, user_id: int) -> bool:
         users, binding = AUTH_USER_TABLE.c, AUTH_FEISHU_BINDINGS.c
         sessions, attempts = AUTH_SESSION_TABLE.c, AUTH_FEISHU_ATTEMPTS.c

@@ -22,7 +22,7 @@ from domain.gj_schema import GJ_MERGED_PRODUCT_INFO_TABLE
 from domain.inventory_schema import GENERAL_CUSTOMER_BRAND_TABLE, GENERAL_CUSTOMER_SHOP_TABLE, GENERAL_CUSTOMER_SORT_PREFERENCE_TABLE, GENERAL_CUSTOMER_UNIT_TABLE, INVENTORY_ACCOUNT_SUBJECT_TABLE, INVENTORY_DETAIL_TABLE, INVENTORY_TABLE, JST_STOCK_TABLE, PURCHASE_ORDER_REQUIREMENT_TABLE, PURCHASE_PRINT_TEMPLATE_TABLE, SUPPLIER_BRAND_TABLE, SUPPLIER_TABLE, WAREHOUSE_BRAND_TABLE, WAREHOUSE_TABLE
 from domain.inventory_sources import ACCOUNTING_DOCUMENT_TYPES, ACCOUNT_SUBJECT_CATEGORIES
 from domain.inventory_template_import import validate_template_document_numbers
-from domain.supplier_change_schema import SUPPLIER_CHANGE_TABLE, SupplierChangeConflict, SupplierNameExists
+from domain.supplier_change_schema import SUPPLIER_CHANGE_TABLE, SUPPLIER_REVIEW_NOTICE_TABLE, SupplierChangeConflict, SupplierNameExists
 from domain.inventory_brands import inventory_brand_filter_aliases, inventory_brand_options
 from domain.gj_brand import CBANNER_MENS_BRAND, EBLAN_BRAND, EBLAN_WOMENS_SUPPLIER_BRAND, GJ_FINE_TABLE_BRANDS, SUPPLIER_BRANDS, infer_supplier_brand_from_name
 from domain import jst_stock_snapshot_schema  # noqa: F401 - register JST stock snapshot tables on METADATA
@@ -1826,7 +1826,7 @@ class InventoryRepository:
     def _supplier_change_actor(actor):
         return int(actor["id"]), str(actor.get("display_name") or actor.get("username") or actor["id"])
 
-    def update_supplier(self, supplier_id: int, data: Mapping[str, object], *, actor=None):
+    def update_supplier(self, supplier_id: int, data: Mapping[str, object], *, actor=None, review_recipient_id: int | None = None):
         with self.engine.begin() as connection:
             self.lock_supplier_changes(connection)
             before = self._supplier_for_update(connection, supplier_id)
@@ -1856,6 +1856,10 @@ class InventoryRepository:
                     supplier_id=supplier_id, before=snapshot, proposed=proposed,
                     expense_document_count=expense_count, requester_id=requester_id, requester_name=requester_name,
                 ).returning(requests)).mappings().one()
+                if review_recipient_id is not None:
+                    connection.execute(insert(SUPPLIER_REVIEW_NOTICE_TABLE).values(
+                        request_id=review["id"], recipient_user_id=review_recipient_id,
+                    ))
                 return {"before": dict(before), "review": dict(review)}
             return self._apply_supplier_change(connection, before, proposed)
 
@@ -4953,6 +4957,7 @@ class InventoryRepository:
             INVENTORY_TABLE.create(connection, checkfirst=True)
             INVENTORY_IMPORT_TASK_TABLE.create(connection, checkfirst=True)
             SUPPLIER_CHANGE_TABLE.create(connection, checkfirst=True)
+            SUPPLIER_REVIEW_NOTICE_TABLE.create(connection, checkfirst=True)
             PRODUCT_ARCHIVE_IDENTITY_TABLE.create(connection, checkfirst=True)
             INVENTORY_DETAIL_TABLE.create(connection, checkfirst=True)
             JST_STOCK_TABLE.create(connection, checkfirst=True)

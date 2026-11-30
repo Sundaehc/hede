@@ -16,7 +16,8 @@ from api.auth_middleware import auth_middleware
 from api.inventory_import_tasks import configure_inventory_import_tasks
 from api.request_rate_limit import RequestRateLimitMiddleware
 from api.routes.auth import router as auth_router
-from api.routes.auth_feishu import admin_router as feishu_admin_router, router as feishu_auth_router
+from api.routes.auth_feishu import admin_router as feishu_admin_router, feishu_config, router as feishu_auth_router
+from api.supplier_review_notifications import SupplierReviewNotifier
 from api.routes.mcp_tokens import router as mcp_tokens_router
 from api.routes.images import router as images_router
 from api.routes.fine_table import router as fine_table_router
@@ -54,6 +55,7 @@ from storage.inventory_repository import InventoryRepository
 from storage.operation_log_repository import OperationLogRepository
 from storage.product_repository import ProductRepository
 from storage.product_copywriting_repository import ProductCopywritingRepository
+from storage.supplier_review_notices import SupplierReviewNotices
 from storage.us3_image_storage import UCloudUS3ImageStorage
 
 
@@ -95,8 +97,11 @@ def _warm_default_product_goods_page(app: FastAPI) -> None:
 @asynccontextmanager
 async def _app_lifespan(app: FastAPI):
     inventory_monitor = getattr(app.state, "inventory_import_monitor", None)
+    supplier_review_notifier = getattr(app.state, "supplier_review_notifier", None)
     if inventory_monitor is not None:
         inventory_monitor.start()
+    if supplier_review_notifier is not None:
+        supplier_review_notifier.start()
     Thread(
         target=_warm_default_product_goods_page,
         args=(app,),
@@ -106,6 +111,8 @@ async def _app_lifespan(app: FastAPI):
     try:
         yield
     finally:
+        if supplier_review_notifier is not None:
+            supplier_review_notifier.stop()
         executor = getattr(app.state, "product_copywriting_executor", None)
         if executor is not None:
             executor.shutdown(wait=False, cancel_futures=True)
@@ -241,6 +248,15 @@ def create_app(*, settings, repository=None, image_matchers=None, inventory_repo
             app, inventory_engine, max_workers=getattr(settings, "inventory_import_max_workers", 2),
         )
     app.state.auth_repository = resolved_auth_repository
+    review_recipient_user_id = getattr(settings, "feishu_supplier_review_recipient_user_id", 0)
+    if review_recipient_user_id:
+        config = feishu_config(settings)
+        if config is not None and config.secure and inventory_engine is not None:
+            app.state.supplier_review_notifier = SupplierReviewNotifier(
+                config, resolved_auth_repository, SupplierReviewNotices(inventory_engine), review_recipient_user_id,
+            )
+        else:
+            logger.warning("供应商变更飞书通知未启动：请检查飞书应用及 HTTPS 回调配置")
     app.state.operation_log_repository = resolved_operation_log_repository
     resolved_auth_repository.create_tables()
     resolved_operation_log_repository.create_tables()

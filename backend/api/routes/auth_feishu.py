@@ -1,8 +1,6 @@
 """Feishu OAuth for existing Hede accounts."""
 
 from dataclasses import dataclass, field
-from http.client import HTTPSConnection, HTTPException as HTTPClientError
-import json
 import logging
 import secrets
 from typing import Literal
@@ -12,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from api.feishu_client import FeishuAPIError as FeishuOAuthError, feishu_request as _feishu_request
 from api.operation_log_utils import write_operation_log
 from api.routes.auth import AuthRoute, get_current_user_from_request, require_permission, set_session_cookie
 from storage.auth_repository import SESSION_COOKIE_NAME, hash_session_token
@@ -21,7 +20,6 @@ router = APIRouter(prefix="/auth/feishu", route_class=AuthRoute)
 admin_router = APIRouter(prefix="/auth/admin", route_class=AuthRoute)
 CALLBACK_PATH = "/api/auth/feishu/callback"
 OAUTH_COOKIE = "hede_feishu_flow"
-OAUTH_HOST = "open.feishu.cn"
 OAUTH_REDIRECT_HEADERS = {"Referrer-Policy": "no-referrer"}
 logger = logging.getLogger(__name__)
 
@@ -37,7 +35,10 @@ class FeishuConfig:
 
 
 def _config(request: Request) -> FeishuConfig | None:
-    settings = getattr(request.app.state, "settings", None)
+    return feishu_config(getattr(request.app.state, "settings", None))
+
+
+def feishu_config(settings) -> FeishuConfig | None:
     app_id = getattr(settings, "feishu_app_id", "")
     secret = getattr(settings, "feishu_app_secret", "")
     tenant = getattr(settings, "feishu_tenant_key", "")
@@ -66,32 +67,6 @@ class FeishuStart(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: Literal["login", "bind"]
     password: str = Field(default="", max_length=1024, repr=False)
-
-
-class FeishuOAuthError(RuntimeError):
-    pass
-
-
-def _feishu_request(method: str, path: str, *, payload=None, access_token=None):
-    headers = {"Accept": "application/json"}
-    if payload is not None:
-        headers["Content-Type"] = "application/json; charset=utf-8"
-    if access_token:
-        headers["Authorization"] = f"Bearer {access_token}"
-    connection = HTTPSConnection(OAUTH_HOST, timeout=8)
-    try:
-        connection.request(method, path, body=json.dumps(payload) if payload is not None else None, headers=headers)
-        response = connection.getresponse()
-        if response.status != 200:
-            raise FeishuOAuthError()
-        parsed = json.loads(response.read(64 * 1024))
-    except (OSError, HTTPClientError, ValueError) as error:
-        raise FeishuOAuthError() from error
-    finally:
-        connection.close()
-    if not isinstance(parsed, dict) or parsed.get("code", 0) != 0 or parsed.get("error"):
-        raise FeishuOAuthError()
-    return parsed
 
 
 def _avatar_url(user: dict) -> str | None:

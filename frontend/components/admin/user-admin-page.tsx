@@ -4,7 +4,7 @@ import { useSessionQueryState } from "@/lib/session-query-state"
 
 import Link from "next/link"
 import { useEffect, useMemo, useState, type ReactNode } from "react"
-import { AlertCircle, Ban, Building2, Check, CheckCircle2, Eye, EyeOff, History, Info, Loader2, Plus, RefreshCw, Save, Search, ShieldCheck, Undo2, Users, type LucideIcon } from "lucide-react"
+import { AlertCircle, Ban, Building2, Check, CheckCircle2, Eye, EyeOff, History, Info, Loader2, Plus, RefreshCw, Save, Search, ShieldCheck, Undo2, Unlink2, Users, type LucideIcon } from "lucide-react"
 import { Popover } from "radix-ui"
 
 import { useAuth } from "@/components/auth/auth-provider"
@@ -445,9 +445,20 @@ export function UserAdminPage() {
 
   const renderFeishuBinding = (user: AuthUser) => {
     if (user.feishu_bound === undefined) return null
-    return user.feishu_bound ? <Button type="button" size="sm" variant="ghost" className="h-7 px-1 text-xs"
-      disabled={unbinding} onClick={() => setUnbindTarget(user)}>解除飞书绑定</Button>
-      : <span className="text-xs text-muted-foreground">未绑定飞书</span>
+    if (!user.feishu_bound) return <span className="text-xs text-muted-foreground">未绑定飞书</span>
+    return (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="my-1.5 h-8 cursor-pointer gap-1.5 border-destructive/35 bg-destructive/5 px-2.5 text-xs font-semibold text-destructive hover:border-destructive/60 hover:bg-destructive/10 hover:text-destructive dark:border-destructive/45 dark:bg-destructive/10 dark:hover:bg-destructive/20"
+        disabled={unbinding}
+        onClick={() => setUnbindTarget(user)}
+      >
+        <Unlink2 className="size-3.5" aria-hidden="true" />
+        解除飞书绑定
+      </Button>
+    )
   }
 
   const renderUserForm = (user: AuthUser, layout: "table" | "card") => {

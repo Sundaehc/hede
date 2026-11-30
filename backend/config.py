@@ -99,6 +99,7 @@ class Settings:
     feishu_app_secret: str = field(default="", repr=False)
     feishu_tenant_key: str = ""
     feishu_redirect_uri: str = ""
+    feishu_supplier_review_recipient_user_id: int = 0
 
     @property
     def frontend_origins(self) -> tuple[str, ...]:
@@ -278,6 +279,9 @@ def load_settings(require_database: bool = True) -> Settings:
         feishu_app_secret=os.getenv("FEISHU_APP_SECRET", "").strip(),
         feishu_tenant_key=os.getenv("FEISHU_TENANT_KEY", "").strip(),
         feishu_redirect_uri=os.getenv("FEISHU_REDIRECT_URI", "").strip(),
+        feishu_supplier_review_recipient_user_id=_int_from_env(
+            "FEISHU_SUPPLIER_REVIEW_RECIPIENT_USER_ID", 0, minimum=0, maximum=2_147_483_647
+        ),
         frontend_origin=os.getenv("FRONTEND_ORIGIN", DEFAULT_FRONTEND_ORIGIN),
         excel_root=_path_from_env("EXCEL_ROOT"),
         cbanner_image_root=_path_from_env("CBANNER_IMAGE_ROOT"),

@@ -22,11 +22,10 @@ from api.operation_log_utils import (
     write_operation_log,
 )
 from api.product_goods_cache import clear_product_goods_cache
-from api.routes.auth import user_has_permission
+from api.supplier_review_permissions import may_manage_suppliers, may_review_supplier_changes
 from domain.gj_brand import CBANNER_MENS_BRAND, EBLAN_BRAND, EBLAN_WOMENS_SUPPLIER_BRAND, infer_supplier_brand_from_name
 from domain.schema import PRODUCT_ARCHIVE_TABLES
 from domain.supplier_change_schema import SupplierChangeConflict, SupplierNameExists
-from storage.auth_repository import normalize_department_code
 from storage.date_normalization import parse_date
 
 router = APIRouter()
@@ -318,16 +317,9 @@ def _supplier_change_user(request: Request):
     actor = actor_from_request(request)
     if not actor or not actor.get("id"):
         raise HTTPException(401, "请先登录")
-    if not any(user_has_permission(actor, permission) for permission in ("supplier.manage", "inventory.manage")):
+    if not may_manage_suppliers(actor):
         raise HTTPException(403, "没有供应商管理权限")
     return actor
-
-
-def _can_review_supplier_changes(actor):
-    return (
-        actor.get("role_code") == "super_admin"
-        or normalize_department_code(actor.get("department_code")) == "商品部"
-    )
 
 
 def _public_supplier_change(row):
@@ -362,7 +354,7 @@ def _record_supplier_update(request: Request, outcome):
 def list_supplier_changes(request: Request, page: int = Query(1, ge=1),
                           status: Literal["pending", "approved", "rejected", "all"] = "pending"):
     actor = _supplier_change_user(request)
-    can_review = _can_review_supplier_changes(actor)
+    can_review = may_review_supplier_changes(actor)
     response = request.app.state.inventory_repository.list_supplier_changes(
         page=page, status=status, requester_id=None if can_review else actor["id"],
     )
@@ -378,7 +370,7 @@ class SupplierReviewDecision(BaseModel):
 @router.put("/suppliers/change-requests/{request_id}")
 def review_supplier_change(request: Request, request_id: int, body: SupplierReviewDecision):
     actor = _supplier_change_user(request)
-    if not _can_review_supplier_changes(actor):
+    if not may_review_supplier_changes(actor):
         raise HTTPException(403, "仅商品组和超级管理员可审核供应商变更")
     approved = body.decision == "approve"
     note = body.note.strip()
@@ -425,8 +417,10 @@ def update_supplier(request: Request, supplier_id: int, payload: dict):
     if not name or not normalized_brand:
         raise HTTPException(status_code=400, detail="请填写供应商名称并选择品牌")
     payload.update(name=name, brand=normalized_brand)
+    notifier = getattr(request.app.state, "supplier_review_notifier", None)
     try:
-        outcome = repository.update_supplier(supplier_id, payload, actor=actor_from_request(request))
+        outcome = repository.update_supplier(supplier_id, payload, actor=actor_from_request(request),
+                                             **({"review_recipient_id": notifier.recipient_user_id} if notifier else {}))
     except SupplierChangeConflict as error:
         raise HTTPException(409, str(error)) from error
     except IntegrityError as error:
@@ -437,6 +431,8 @@ def update_supplier(request: Request, supplier_id: int, payload: dict):
         raise HTTPException(404, "Supplier not found")
     if "review" in outcome:
         review = _public_supplier_change(outcome["review"])
+        if notifier is not None and review["status"] == "pending":
+            notifier.wake()
         write_operation_log(
             request, module="supplier", action="request_change", entity_type="supplier_change_request",
             entity_id=review["id"], entity_label=review["supplier_name"],
