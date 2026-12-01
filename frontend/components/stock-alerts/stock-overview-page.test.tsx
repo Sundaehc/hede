@@ -328,8 +328,6 @@ const response: OverviewResponse = {
     scope_complete: true,
     unmatched_stock_rows: 10,
   },
-  scopes: [{ year: "2024", season: "冬" }],
-  policies: [],
   counts: { zero: 0, slow: 0, clearance: 1, replenish: 0, review: 0 },
   assignable: 1,
   in_progress: 0,
@@ -352,7 +350,6 @@ const response: OverviewResponse = {
       launch_date: "2024-10-01",
       first_inbound_date: null,
       last_inbound_date: null,
-      exit_date: "2099-01-09",
       sell_through_rate: "90.00",
       regular_7: 72,
       regular_30: 300,
@@ -445,6 +442,7 @@ test("loads arrival and clearance tabs on demand and preserves decimal input whe
   expect(getArrivals).not.toHaveBeenCalled()
   const user = userEvent.setup()
   await user.click(screen.getByRole("button", { name: "更多操作" }))
+  expect(screen.queryByRole("menuitem", { name: "退出规则" })).not.toBeInTheDocument()
   await user.click(screen.getByRole("menuitem", { name: "到货清单" }))
   let dialog = await screen.findByRole("dialog", { name: "到货清单" })
   expect(
@@ -566,13 +564,13 @@ test("an operator can inspect sizes and confirm the exact decision snapshot in t
   expect(await screen.findByText(/已分配待办 #55/)).toBeInTheDocument()
 })
 
-test("view-only users can inspect the same evidence but cannot assign or edit rules", async () => {
+test("view-only users can inspect the same evidence but cannot assign tasks or edit auto-assignment", async () => {
   auth.manager = false
   render(<StockOverviewPage />)
   const user = userEvent.setup()
   await user.click(screen.getByRole("button", { name: "更多操作" }))
   expect(
-    screen.queryByRole("menuitem", { name: "退出规则" })
+    screen.queryByRole("menuitem", { name: "自动派办" })
   ).not.toBeInTheDocument()
   await user.keyboard("{Escape}")
   fireEvent.click(screen.getByRole("tab", { name: "处理建议" }))
@@ -583,9 +581,6 @@ test("view-only users can inspect the same evidence but cannot assign or edit ru
   ).not.toBeInTheDocument()
   expect(
     screen.queryByRole("button", { name: "分配待办" })
-  ).not.toBeInTheDocument()
-  expect(
-    screen.queryByRole("menuitem", { name: "退出规则" })
   ).not.toBeInTheDocument()
 })
 

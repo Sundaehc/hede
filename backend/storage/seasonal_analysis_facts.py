@@ -291,15 +291,15 @@ def _verify_zero_sales(connection, inspector, matcher, products, facts, year, qu
         facts["zero_sales_evidence"][str(candidate[1])] = True
 
 
-def _zero_sales_evidence(connection, inspector, matcher, targets):
-    """Shared positive raw sales check for a bounded set of matched products."""
+def _zero_sales_evidence(connection, inspector, matcher, targets, *, include_details=False):
+    """Return candidates with positive raw sales, keeping at most one matched example each."""
     jst_columns = {column["name"] for column in inspector.get_columns("jst_daily_sales")}
     vip_columns = {column["name"] for column in inspector.get_columns("vip_daily_sales")}
     if (not {"product_code", "style_code", "channel", "sales_quantity"} <= jst_columns
             or not {"goods_code", "style_code", "sales_quantity"} <= vip_columns):
         return None
     if not targets:
-        return set()
+        return {}
     ambiguous_codes = defaultdict(set)
     for key in targets:
         product = matcher.products[key]
@@ -313,32 +313,49 @@ def _zero_sales_evidence(connection, inspector, matcher, targets):
     # catalogue case variants while leaving the source columns indexable.
     params["codes"] = _indexed_sales_codes(matcher, targets, codes)
     if not params["codes"]:
-        return set()
+        return {}
     # Small candidate lists are selective by code, even across many months.
     # Keep each lookup correlated so PostgreSQL can use the code (or style/date)
     # index without building a bitmap for the entire date range. For bigger
     # cohorts retain the set-based plan rather than forcing many index probes.
     indexed = connection.dialect.name == "postgresql" and len(params["codes"]) <= 2048
-    found = set()
+    found = {}
     for table, goods, extra in (("jst_daily_sales", "product_code", """
             AND coalesce(channel, '') NOT ILIKE '%采购%' AND coalesce(channel, '') NOT ILIKE '%-公司'
             AND coalesce(channel, '') NOT ILIKE '%VMI%'"""), ("vip_daily_sales", "goods_code", "")):
+        jst = table == "jst_daily_sales"
+        columns = jst_columns if jst else vip_columns
+        detail_columns = ("channel", "color_spec", "return_quantity", "net_sales_quantity") if jst else (
+            "channel", "size_name", "return_quantity", "net_sales_quantity")
+        details = ""
+        if include_details:
+            details = ", sales_quantity, " + ", ".join(
+                name if name in columns else "NULL" for name in detail_columns
+            )
         for field in (goods, "style_code"):
             match = "codes.code" if indexed else "ANY(:codes)"
-            sql = f"""SELECT DISTINCT sales_date, {goods}, style_code FROM {table}
+            sql = f"""SELECT DISTINCT sales_date, {goods}, style_code{details} FROM {table}
                 WHERE sales_date BETWEEN :start AND :end AND sales_quantity > 0
                 AND {field} = {match} {extra}"""
             if indexed:
                 sql = f"""SELECT hit.* FROM unnest(CAST(:codes AS text[])) AS codes(code)
                     CROSS JOIN LATERAL ({sql} OFFSET 0) AS hit"""
             with connection.execute(text(sql).execution_options(yield_per=5000), params) as rows:
-                for day, goods_code, style in rows:
+                for day, goods_code, style, *detail in rows:
                     key = matcher.resolve(goods_code, style)
                     possible = ((key,) if key is not None else
                                 ambiguous_codes.get(code(goods_code), set()) | ambiguous_codes.get(code(style), set()))
                     for candidate in possible:
-                        if candidate in targets and targets[candidate][0] <= day <= targets[candidate][1]:
-                            found.add(candidate)
+                        if candidate not in targets or not targets[candidate][0] <= day <= targets[candidate][1]:
+                            continue
+                        example = found.setdefault(candidate, None)
+                        if detail and key == candidate:
+                            gross, channel, spec, returns, net = detail
+                            if example is None or day.isoformat() > example["date"]:
+                                if not jst and returns is not None:
+                                    net = gross - returns
+                                found[candidate] = {"date": day.isoformat(), "source": "聚水潭" if jst else "唯品",
+                                    "channel": channel, "spec": spec, "gross": gross, "returns": returns, "net": net}
     return found
 
 

@@ -64,6 +64,23 @@ def supplier_catalog(repository, brand):
             for supplier, names in sorted(suppliers.items())}
 
 
+def _stock_size_issues(group, mismatches):
+    archive = f"档案尺码组「{group}」" if group else "商品档案未填写尺码组"
+    issues = []
+    for reason, details in sorted(mismatches.items()):
+        observations = sorted(details)
+        shown = "、".join(observations[:8])
+        if len(observations) > 8:
+            shown += f"等 {len(observations)} 项"
+        available = sum(values[0] for values in details.values())
+        transit = sum(values[1] for values in details.values())
+        affected = f"涉及可售 {available} 双"
+        if transit:
+            affected += f"、采购在途 {transit} 双"
+        issues.append(f"{archive}，{reason}：{shown}（{affected}）")
+    return issues
+
+
 def _load(connection, repository, brand, today, window_days, *, overview=False, shared=None):
     inspector = inspect(connection)
     products, groups = _catalog(connection, repository, overview=overview, inspector=inspector, display_brand=brand)
@@ -91,8 +108,8 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
     )
     start = end - timedelta(days=window_days - 1) if end else None
     stocks, stock_sizes, transits, transit_sizes = (defaultdict(Decimal) for _ in range(4))
-    seen, size_issues, unmatched = set(), defaultdict(set), 0
-    explicit_sizes, negative_sizes = defaultdict(set), set()
+    seen, size_mismatches, unmatched = set(), defaultdict(lambda: defaultdict(dict)), 0
+    explicit_sizes, unexplained_negative_stock = defaultdict(set), set()
     size_names, size_barcodes = defaultdict(set), defaultdict(set)
     for group, sizes in groups.items():
         for size in sizes:
@@ -100,10 +117,16 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
             if size["barcode"]:
                 size_names[group, size["barcode"]].add(size["name"])
                 size_barcodes[group, size["barcode"]].add(size["name"])
-    rows = connection.execute(text("""SELECT product_code, style_code, size,
-        sum(available_qty) AS available, sum(purchase_in_transit_qty) AS transit
+    # Check each negative warehouse row so another warehouse's orders cannot explain it.
+    negative_stock_check = """max(CASE WHEN available_qty < 0 AND (
+        actual_stock_qty >= 0 AND order_occupy_qty > actual_stock_qty
+        AND available_qty = actual_stock_qty - order_occupy_qty
+    ) IS NOT TRUE THEN 1 ELSE 0 END)""" if overview else "0"
+    rows = connection.execute(text(f"""SELECT product_code, style_code, size,
+        sum(available_qty) AS available, sum(purchase_in_transit_qty) AS transit,
+        {negative_stock_check} AS unexplained_negative
         FROM jst_full_stock WHERE sync_date = :day GROUP BY product_code, style_code, size""").execution_options(yield_per=5000), {"day": stock_date})
-    for product_code, style_code, size, available, transit in rows:
+    for product_code, style_code, size, available, transit, unexplained_negative in rows:
         identity = matcher.resolve(product_code, style_code)
         if identity is None:
             unmatched += 1
@@ -115,6 +138,8 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
         available, transit = Decimal(str(available or 0)), Decimal(str(transit or 0))
         stocks[identity] += available
         transits[identity] += transit
+        if available < 0 and unexplained_negative:
+            unexplained_negative_stock.add(identity)
         group = str(item.get("size_range") or "")
         raw_size = code(size)
         named = size_names.get((group, raw_size)) if raw_size else None
@@ -125,13 +150,24 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
         matches = named & encoded if named and encoded else named or encoded
         if not matches or len(matches) != 1:
             if available or transit:
-                size_issues[identity].add("库存明细的尺码无法唯一匹配，请核对尺码组与条码规则")
+                observation = raw_size or f"无尺码（商品编码 {raw_code or '为空'}）"
+                if not groups.get(group):
+                    reason = "未配置可用尺码，聚水潭尺码无法匹配"
+                elif named and encoded and not matches:
+                    reason = "库存尺码与编码解析结果冲突"
+                    observation = f"尺码 {raw_size}，编码 {raw_code} 对应 {'、'.join(sorted(encoded))}"
+                elif matches:
+                    reason = "聚水潭尺码或编码对应多个档案尺码"
+                    observation = f"{observation} 对应 {'、'.join(sorted(matches))}"
+                else:
+                    reason = "聚水潭尺码在该组中无法匹配"
+                quantities = size_mismatches[identity][reason].setdefault(observation, [Decimal(0), Decimal(0)])
+                quantities[0] += available
+                quantities[1] += transit
         else:
             size_name = next(iter(matches))
             if overview:
                 explicit_sizes[identity].add(size_name)
-                if available < 0:
-                    negative_sizes.add(identity)
             stock_sizes[identity, size_name] += available
             transit_sizes[identity, size_name] += transit
     rows.close()
@@ -237,12 +273,13 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
                       "transit_by_size": {size["name"]: str(transit_sizes[identity, size["name"]]) for size in sizes},
                       "net_sales": str(sales[identity]), "sales_returns": str(returns[identity]),
                       "season": item.get("season_category"), "year": item.get("year"), "category": item.get("category"),
-                      "observation_days": observation_days, "issues": issues, "size_issues": sorted(size_issues[identity])})
+                      "observation_days": observation_days, "issues": issues,
+                      "size_issues": _stock_size_issues(group, size_mismatches.get(identity, {}))})
         if overview:
             items[-1].update(launch_date=launch.isoformat() if launch else None,
                 season=item.get("season_category"), year=item.get("year"), upper_material=item.get("upper_material"),
                 seen=identity in seen, explicit_sizes=sorted(explicit_sizes[identity]),
-                negative_sizes=identity in negative_sizes, ambiguous_sales=identity in ambiguous,
+                unexplained_negative_stock=identity in unexplained_negative_stock, ambiguous_sales=identity in ambiguous,
                 **{key: recent[identity][key] for key in ("regular_7", "clearance_7", "regular_30", "clearance_30")})
     notices = ["近 7/15/30 天净销量来自聚水潭、唯品日销生成的渠道日汇总，沿用唯品同商品同日去重；唯品日销未单列退货。",
                "分码日需求按使用者填写的尺码配比估算，并非实际尺码销量；近期无正净销量时不生成补货量。",

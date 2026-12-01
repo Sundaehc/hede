@@ -131,12 +131,6 @@ function ChannelSales({ sales }: { sales: SeasonalItemReview["sales"] }) {
           </div>
         </details>
       )}
-      <p className="border-t px-4 py-2 text-xs text-muted-foreground">
-        近 N 天从日销截止日往前算，含截止日。日明细只显示日销齐备且有销售或退回的日期。
-      </p>
-      <p className="px-4 pb-2 text-xs text-muted-foreground">
-        按原始日销和现有渠道映射统计，同款同日唯品与聚水潭去重。售出后同日全退的记录仍计入销售，可能与季度汇总有差异；唯品未单列退货。
-      </p>
     </section>
   )
 }

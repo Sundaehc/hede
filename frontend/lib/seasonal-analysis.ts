@@ -115,6 +115,7 @@ export type SeasonalItemReview = {
     first_sale_date: string | null
     missing_days: number | null
     channels: SeasonalChannelSales[]
+    vip_returns_incomplete?: boolean
     windows?: Array<{
       days: number
       start: string
@@ -122,6 +123,7 @@ export type SeasonalItemReview = {
       elapsed_days: number
       missing_days: number
       channels: SeasonalChannelSales[]
+      vip_returns_incomplete?: boolean
     }>
     daily?: Array<SeasonalChannelSales & { date: string }>
   }

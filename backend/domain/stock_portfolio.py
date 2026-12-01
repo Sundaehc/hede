@@ -3,7 +3,7 @@ from collections import defaultdict
 from math import ceil
 import re
 
-from domain.stock_alerts import code, launch_day
+from domain.stock_alerts import code
 
 SEASONS = ("春", "夏", "秋", "冬")
 UNKNOWN = "__unknown__"
@@ -48,25 +48,9 @@ def group_key(item):
     return f"original:{original}" if original else f"product:{item['id']}"
 
 
-def exit_window(plan, today):
-    if not plan:
-        return False, False
-    exit_date = launch_day(plan["exit_date"])
-    sale_start = launch_day(plan.get("sale_start"))
-    next_season = bool(sale_start and today < sale_start <= exit_date)
-    return next_season, not next_season and (exit_date - today).days <= plan["lead_days"]
-
-
-def replenishment_block(item, policies, decisions, today):
-    if decisions.get(item["id"], {}).get("confirmed"):
+def replenishment_block(product_id, decisions):
+    if decisions.get(product_id, {}).get("confirmed"):
         return "商品组已确认清仓"
-    season = str(item.get("season") or "").strip()
-    plan = policies.get((style_year(item.get("year")), season))
-    next_season, exiting = exit_window(plan, today)
-    if exiting:
-        return "已进入库存退出期"
-    if next_season:
-        return "未到再次开售日"
     return None
 
 

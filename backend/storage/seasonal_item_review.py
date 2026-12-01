@@ -66,7 +66,7 @@ def _channel_totals(daily, start):
 
 def _channel_sales(connection, inspector, matcher, key, start, end):
     result = {"start": start, "end": end, "first_sale_date": None, "missing_days": None,
-              "channels": [], "windows": [], "daily": []}
+              "channels": [], "windows": [], "daily": [], "vip_returns_incomplete": False}
     if not start or not end or start > end:
         return result
     codes = matcher.source_codes((key,))
@@ -84,6 +84,7 @@ def _channel_sales(connection, inspector, matcher, key, start, end):
     params = {"start": start, "end": end, "codes": _indexed_sales_codes(matcher, (key,), codes)}
     daily = defaultdict(lambda: [0, 0])
     vip_dates = set()
+    vip_incomplete_dates = set()
     positive_dates = set()
     def add(channel, day, gross, net):
         if not gross and not net:
@@ -93,15 +94,21 @@ def _channel_sales(connection, inspector, matcher, key, start, end):
         if gross > 0:
             positive_dates.add(day)
 
-    with connection.execution_options(stream_results=True, yield_per=1000).execute(text("""SELECT
-        sales_date, goods_code, style_code, sum(coalesce(sales_quantity,0)) AS quantity FROM vip_daily_sales
-        WHERE sales_date BETWEEN :start AND :end AND coalesce(sales_quantity,0) <> 0
+    vip_columns = {column["name"] for column in inspector.get_columns("vip_daily_sales")}
+    vip_returns = "return_quantity" if "return_quantity" in vip_columns else "NULL"
+    with connection.execution_options(stream_results=True, yield_per=1000).execute(text(f"""SELECT
+        sales_date, goods_code, style_code, sum(coalesce(sales_quantity,0)) AS quantity,
+        sum(coalesce({vip_returns},0)) AS returns, bool_or({vip_returns} IS NULL) AS returns_incomplete
+        FROM vip_daily_sales WHERE sales_date BETWEEN :start AND :end
+        AND (coalesce(sales_quantity,0) <> 0 OR coalesce({vip_returns},0) <> 0)
         AND (goods_code=ANY(:codes) OR style_code=ANY(:codes))
         GROUP BY sales_date, goods_code, style_code"""), params) as rows:
-        for day, goods, style, quantity in rows:
+        for day, goods, style, quantity, returns, returns_incomplete in rows:
             if matcher.resolve(goods, style) == key:
                 vip_dates.add(day)
-                add("唯品", day, max(0, int(quantity)), int(quantity))
+                if returns_incomplete:
+                    vip_incomplete_dates.add(day)
+                add("唯品", day, max(0, int(quantity)), int(quantity) - int(returns))
     with connection.execution_options(stream_results=True, yield_per=1000).execute(text("""SELECT
         sales_date, product_code, style_code, channel,
         sum(greatest(coalesce(sales_quantity,0),0)) AS gross, sum(coalesce(net_sales_quantity,0)) AS net
@@ -121,6 +128,7 @@ def _channel_sales(connection, inspector, matcher, key, start, end):
                      for n in range((first-start).days+1)):
         result["first_sale_date"] = first
     result["channels"] = _channel_totals(daily, start)
+    result["vip_returns_incomplete"] = bool(vip_incomplete_dates)
     for days in SALES_WINDOW_DAYS:
         window_start = max(start, end - timedelta(days=days - 1))
         elapsed_days = (end - window_start).days + 1
@@ -128,6 +136,7 @@ def _channel_sales(connection, inspector, matcher, key, start, end):
         result["windows"].append({
             "days": days, "start": window_start, "end": end, "elapsed_days": elapsed_days,
             "missing_days": missing_days, "channels": [] if missing_days else _channel_totals(daily, window_start),
+            "vip_returns_incomplete": any(day >= window_start for day in vip_incomplete_dates),
         })
     result["daily"] = [
         {"date": day, "channel": channel, "gross_sales": gross, "net_sales": net}

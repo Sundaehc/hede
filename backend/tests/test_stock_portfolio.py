@@ -46,14 +46,13 @@ def test_matching_keeps_exact_old_code_inside_one_family_but_blocks_cross_brand(
 def test_confirmed_clearance_blocks_replenishment_and_does_not_add_to_moq():
     item = SNAPSHOT | {"supplier": "supplier", "year": "2026", "season": "冬"}
     decisions = {16: {"confirmed": True}}
-    reason = replenishment_block(item, {}, decisions, TODAY)
+    reason = replenishment_block(item["id"], decisions)
     rules = {"supplier": {"min_order_qty": 30}}
     result = select_replenishment({"items": [item]}, rules, status="all", blocked={16: reason})
     assert result["items"][0]["suggested_quantity"] is None
     assert result["items"][0]["blocked_reason"] == reason
     assert result["supplier_summaries"][0]["moq_gap"] == 30
-    assert replenishment_block(item, {("2026", "冬"): {
-        "exit_date": "2026-12-01", "sale_start": None, "lead_days": 8}}, {}, TODAY) == "已进入库存退出期"
+    assert replenishment_block(item["id"], {}) is None
 
 
 def test_auto_assignment_reuses_active_and_completed_while_issue_persists():

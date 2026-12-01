@@ -62,8 +62,7 @@ def _load(connection, state, brand, product_id, today, **kwargs):
 def _planning_result(conn, state, brand, product_id, today, need_by, total, campaign_id, user, **references):
     facts = _load(conn, state, brand, product_id, today, show_orders=user_has_permission(user, "purchase.view"), **references)
     sizes = facts["sizes"]
-    block = replenishment_block({"id": product_id, **facts}, state.stock_overview_policies.list_rules(brand),
-                                state.stock_operating.decisions(brand), today)
+    block = replenishment_block(product_id, state.stock_operating.decisions(brand))
     sales_ok = facts["sales_complete"]
     # Coverage compares absolute known movement with all movement so returns cannot hide missing sizes.
     weights, basis = choose_weights(sizes, facts["sales"], facts["known_volume"], facts["sales_volume"],

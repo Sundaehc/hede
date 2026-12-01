@@ -1,4 +1,4 @@
-import type { ExitPolicy, OverviewBatchTaskCreate, OverviewFilters, OverviewResponse, OverviewTaskCreate, OverviewWeek } from "@/lib/stock-overview"
+import type { OverviewBatchTaskCreate, OverviewFilters, OverviewResponse, OverviewTaskCreate, OverviewWeek } from "@/lib/stock-overview"
 import {
   getProductArchiveBrandLabel,
   type BrandKey,
@@ -180,10 +180,6 @@ export function saveStockClearanceRecovery(brand: string, first: string, product
 
 export function getStockOverviewWeek(brand: string, signal?: AbortSignal) {
   return request<OverviewWeek>(`/stock-alerts/overview/week?${new URLSearchParams({ brand })}`, { signal, cache: "no-store" })
-}
-
-export function saveStockOverviewPolicy(payload: ExitPolicy & { brand: string }) {
-  return request<{ message: string }>("/stock-alerts/overview/rules", { method: "PUT", body: JSON.stringify(payload) })
 }
 
 export function createOverviewTasks(payload: OverviewBatchTaskCreate) {

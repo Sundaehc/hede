@@ -226,7 +226,7 @@ function StockPortfolioResults({
               )}{" "}
               双
             </Button>
-            {(Object.keys(portfolioStatusLabels) as PortfolioStatus[]).map(
+            {(["selling", "size_imbalance", "watch", "review", "confirmed"] as const).map(
               (status) => (
                 <Button
                   key={status}

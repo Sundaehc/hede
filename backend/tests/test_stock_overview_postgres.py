@@ -63,20 +63,23 @@ def test_overview_postgres_sources_and_old_task_constraint():
                 dict(id=2, sku="TEST02", launch_date=launch.isoformat(), year="2024", season_category="WINTER"),
                 dict(id=3, sku="TEST03", launch_date=launch.isoformat(), year="2024", season_category="WINTER")])
             for sql in (
-                "CREATE TABLE jst_full_stock (sync_date date, product_code text, style_code text, size text, available_qty int, purchase_in_transit_qty int)",
-                "CREATE TABLE jst_daily_sales (sales_date date, product_code text, style_code text, channel text, sales_quantity int)",
+                "CREATE TABLE jst_full_stock (sync_date date, product_code text, style_code text, size text, available_qty int, purchase_in_transit_qty int, actual_stock_qty int, order_occupy_qty int)",
+                "CREATE TABLE jst_daily_sales (sales_date date, product_code text, style_code text, channel text, sales_quantity int, return_quantity int, net_sales_quantity int, color_spec text)",
                 "CREATE TABLE vip_daily_sales (sales_date date, goods_code text, style_code text, sales_quantity int)",
                 "CREATE TABLE factory_channel_sales_daily_summaries (sales_date date, brand text, product_code text, channel_group text, match_status text, quantity int, gross_quantity int, return_quantity int)",
                 "CREATE TABLE jst_size_stock_snapshots (snapshot_date date, product_code text, size text, stock_qty int)",
             ):
                 conn.exec_driver_sql(sql)
-            conn.execute(text("INSERT INTO jst_full_stock VALUES (:day,'TEST01','TEST01','37',100,0),(:day,'TEST02','TEST02','37',10,0),(:day,'TEST03','TEST03','37',21,0)"), {"day": today})
+            conn.execute(text("""INSERT INTO jst_full_stock VALUES
+                (:day,'TEST01','TEST01','37',100,0,100,0),(:day,'TEST02','TEST02','37',10,0,10,0),
+                (:day,'TEST03','TEST03','37',21,0,21,0)"""), {"day": today})
             for source in ("jst_daily_sales", "vip_daily_sales"):
                 conn.execute(text(f"INSERT INTO {source} (sales_date) SELECT CAST(d AS date) FROM generate_series(CAST(:first AS date), CAST(:last AS date), interval '1 day') d"), {"first": today - timedelta(days=31), "last": end})
             # A raw sale identified only by its style still disproves zero sales.
             # A purchase-channel row and a pre-launch VIP sale do not.
             conn.execute(text("""INSERT INTO jst_daily_sales VALUES
-                (:day,'unmapped','TEST02','shop',1),(:day,'TEST03','TEST03','采购',1)"""), {"day": first})
+                (:day,'unmapped','TEST02','京东旗舰店',1,1,0,'米/蓝;235'),
+                (:day,'TEST03','TEST03','采购',1,0,1,'235')"""), {"day": first})
             conn.execute(text("INSERT INTO vip_daily_sales VALUES (:day,'TEST03','TEST03',1)"),
                          {"day": launch - timedelta(days=1)})
             conn.execute(text("INSERT INTO factory_channel_sales_daily_summaries (sales_date,brand,match_status) SELECT CAST(d as date), :brand, 'date_marker' FROM generate_series(CAST(:first AS date), CAST(:last AS date), interval '1 day') d"), {"first": today-timedelta(days=30), "last": end, "brand": brand})
@@ -89,7 +92,10 @@ def test_overview_postgres_sources_and_old_task_constraint():
         assert len(recent["items"]) == 3
         assert load_replenishment_facts(adapter, brand, today=today, overview=True) == recent
         assert historic["items"] and all(item.get("zero_confirmed") == (item["id"] == 3) for item in historic["items"] if item["id"] != 1)
-        result = build_overview(recent, historic, {}, {}, {}, today)
+        result = build_overview(recent, historic, {}, {}, today)
+        review = next(row for row in result["recommendations"] if row["id"] == 2 and row["kind"] == "review")
+        assert (f"原始日销有销售记录，该笔已全退：{first} · 聚水潭 · 京东旗舰店 · 235 码，"
+                "销售 1 双、退货 1 双、净销 0 双") in review["reason"]
         assert result["inventory"]["available"] == 131
         assert result["inventory"]["total_30"] == 13
         assert result["inventory"]["clearance_30"] == 3
@@ -101,19 +107,19 @@ def test_overview_postgres_sources_and_old_task_constraint():
             statements.append(" ".join(statement.lower().split()))
 
         def read_rules():
-            return {}, {}, {}
+            return {}, {}
 
-        actual, _ = load_stock_overview(adapter, brand, today, refresh=False, read_rules=read_rules)
+        actual = load_stock_overview(adapter, brand, today, refresh=False, read_rules=read_rules)
         assert actual == result
         cold_queries = len(statements)
         assert sum("from test_archive" in query for query in statements) == 1
         assert sum("from jst_full_stock where sync_date" in query for query in statements) == 1
         assert sum("group by product_code" in query and "as net30" in query for query in statements) == 1
         statements.clear()
-        again, _ = load_stock_overview(adapter, brand, today, refresh=False, read_rules=read_rules)
+        again = load_stock_overview(adapter, brand, today, refresh=False, read_rules=read_rules)
         assert again == actual
         assert not statements
-        _, _ = load_stock_overview(adapter, brand, today, refresh=True, read_rules=read_rules)
+        load_stock_overview(adapter, brand, today, refresh=True, read_rules=read_rules)
         assert len(statements) == cold_queries
 
         # A late inventory snapshot preserves the historical sales cutoff instead
@@ -122,8 +128,8 @@ def test_overview_postgres_sources_and_old_task_constraint():
             conn.execute(text("UPDATE jst_full_stock SET sync_date = :day"), {"day": today - timedelta(days=1)})
         stale_recent = load_replenishment_facts(adapter, brand, today=today, overview=True, refresh=True)
         stale_history = load_stock_alert_facts(adapter, brand, today=today, verify_zero=True, refresh=True)
-        stale, _ = load_stock_overview(adapter, brand, today, refresh=True, read_rules=read_rules)
-        assert stale == build_overview(stale_recent, stale_history, {}, {}, {}, today)
+        stale = load_stock_overview(adapter, brand, today, refresh=True, read_rules=read_rules)
+        assert stale == build_overview(stale_recent, stale_history, {}, {}, today)
         assert not stale["sources"]["history_aligned"]
         assert weekly_observations(adapter, brand, first, last, {1}, {1}) == {
             "net_sales": 13, "clearance_net_sales": 3, "stock_change": -9}

@@ -55,7 +55,6 @@ def phase_two(monkeypatch):
     app.state.repository = repo
     decisions = {}
     app.state.stock_operating = SimpleNamespace(decisions=lambda _: decisions)
-    app.state.stock_overview_policies = SimpleNamespace(list_rules=lambda _: {})
     app.state.stock_alert_tasks = SimpleNamespace(overview_week=lambda *args: ({}, {1, 3, 99}, {1, 99}))
     monkeypatch.setattr(api, "business_today", lambda: TODAY)
     monkeypatch.setattr(api, "write_operation_log", lambda *args, **kwargs: None)

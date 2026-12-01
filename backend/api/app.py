@@ -32,7 +32,6 @@ from storage.stock_alert_rules import StockAlertRuleRepository
 from api.routes.stock_alert_tasks import router as stock_alert_tasks_router
 from api.routes.stock_overview import router as stock_overview_router
 from api.routes.stock_phase_two import router as stock_phase_two_router
-from storage.stock_overview import StockOverviewPolicyRepository
 from storage.stock_alert_tasks import StockAlertTaskRepository
 from storage.stock_quality_reports import StockQualityReports
 from storage.stock_operating_rules import StockOperatingRepository
@@ -227,9 +226,6 @@ def create_app(*, settings, repository=None, image_matchers=None, inventory_repo
     if app.state.stock_alert_tasks is not None:
         app.state.stock_alert_tasks.create_tables()
     app.state.stock_operating = StockOperatingRepository(product_engine) if product_engine is not None else None
-    app.state.stock_overview_policies = StockOverviewPolicyRepository(product_engine) if product_engine is not None else None
-    if app.state.stock_overview_policies is not None:
-        app.state.stock_overview_policies.create_tables()
     app.state.stock_replenishment_rules = StockReplenishmentRuleRepository(product_engine) if product_engine is not None else None
     if app.state.stock_replenishment_rules is not None:
         app.state.stock_replenishment_rules.create_tables()

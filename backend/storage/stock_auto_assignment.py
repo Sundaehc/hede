@@ -1,6 +1,6 @@
 """Generate and assign stock candidates after source refreshes."""
 from collections import Counter, defaultdict
-from datetime import date, timedelta
+from datetime import timedelta
 import logging
 
 from fastapi.encoders import jsonable_encoder
@@ -12,7 +12,7 @@ from storage.product_repository import ProductRepository
 from storage.stock_alert_rules import StockAlertRuleRepository
 from storage.stock_alert_tasks import StockAlertTaskRepository, business_today
 from storage.stock_operating_rules import ASSIGNMENT, StockOperatingRepository
-from storage.stock_overview import StockOverviewPolicyRepository, load_stock_overview
+from storage.stock_overview import load_stock_overview
 from storage.stock_replenishment_rules import StockReplenishmentRuleRepository
 
 logger = logging.getLogger(__name__)
@@ -27,8 +27,6 @@ def collect_candidates(data, rules, today):
             continue
         rule = enabled[kind]
         due = today + timedelta(days=rule["due_days"])
-        if row["due_date"] and kind == "clearance":
-            due = min(due, date.fromisoformat(row["due_date"]))
         selected[kind, row["id"]] = (jsonable_encoder(row), due)
     return selected
 
@@ -45,14 +43,13 @@ def run_stock_auto_assignment(database_url, today=None):
         operating = StockOperatingRepository(engine)
         configured = defaultdict(list)
         for rule in operating.assignments():
-            if rule["enabled"]:
+            if rule["enabled"] and rule["kind"] != "clearance":
                 configured[rule["brand"]].append(rule)
         if not configured:
             return {}
         tasks = StockAlertTaskRepository(engine)
         alert = StockAlertRuleRepository(engine)
         supplier = StockReplenishmentRuleRepository(engine)
-        policy = StockOverviewPolicyRepository(engine)
         auth = AuthRepository(database_url)
         available_brands = set(repository.product_archive_brands())
         users = {}
@@ -60,8 +57,8 @@ def run_stock_auto_assignment(database_url, today=None):
         for brand, rules in configured.items():
             if brand not in available_brands:
                 continue
-            data, _ = load_stock_overview(repository, brand, today, refresh=True,
-                read_rules=lambda: (alert.list_rules(brand), supplier.list_rules(brand), policy.list_rules(brand)),
+            data = load_stock_overview(repository, brand, today, refresh=True,
+                read_rules=lambda: (alert.list_rules(brand), supplier.list_rules(brand)),
                 read_decisions=lambda: operating.decisions(brand))
             sources = data["sources"]
             if not sources["aligned"] or not sources["history_aligned"] or data["inventory"]["total_30"] is None:

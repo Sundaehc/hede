@@ -15,7 +15,6 @@ import {
   Ellipsis,
   RefreshCw,
   Search,
-  SlidersHorizontal,
   X,
 } from "lucide-react"
 import { useAuth } from "@/components/auth/auth-provider"
@@ -55,7 +54,6 @@ import {
   useBatchSelection,
 } from "./batch-selection"
 import type { OverviewBatchItem } from "./batch-task-dialog"
-import { StockOverviewPolicyDialog } from "./stock-overview-policy-dialog"
 import {
   CreateStockAlertTaskDialog,
   StockAlertTaskDialog,
@@ -122,6 +120,8 @@ const menuItemClass =
 
 const labels = { ...alertKindLabels, review: "数据待核对" }
 const kinds = ["clearance", "zero", "replenish", "slow", "review"] as const
+const visibleKinds = (data?: OverviewResponse | null) =>
+  kinds.filter((kind) => kind !== "clearance" || Boolean(data?.counts.clearance))
 
 const decisionTone: Record<OverviewItem["kind"], string> = {
   zero: "border-amber-600/25 bg-amber-500/10 text-amber-900 dark:text-amber-200",
@@ -154,7 +154,6 @@ function DecisionDetail({
     ["年份 / 季节", [item.year, item.season].filter(Boolean).join(" / ")],
     ["鞋面材质", item.upper_material],
     ["档案上市日", item.launch_date],
-    ["计划退出日", item.exit_date],
     ["采购首入", item.first_inbound_date],
     ["最近入库", item.last_inbound_date],
     ["拟用清货渠道", item.channel],
@@ -493,8 +492,8 @@ function PendingOverview({
             </dd>
           </div>
         </dl>
-        <ul className="grid grid-cols-2 gap-1 p-2 @min-[34rem]/pending:grid-cols-5">
-          {kinds.map((kind) => (
+        <ul className="grid grid-cols-2 gap-1 p-2 @min-[34rem]/pending:flex [&>li]:flex-1">
+          {visibleKinds(data).map((kind) => (
             <li key={kind} className="min-w-0">
               <Button
                 variant="ghost"
@@ -578,7 +577,6 @@ export function StockOverviewPage() {
   const [revision, setRevision] = useState(0)
   const [weekRevision, setWeekRevision] = useState(0)
   const [portfolioRefresh, setPortfolioRefresh] = useState(0)
-  const [policyOpen, setPolicyOpen] = useState(false)
   const [autoOpen, setAutoOpen] = useState(false)
   const [campaignOpen, setCampaignOpen] = useState(false)
   const [arrivalsOpen, setArrivalsOpen] = useState(false)
@@ -746,13 +744,6 @@ export function StockOverviewPage() {
                     <DropdownMenu.Separator className="my-1 border-t" />
                     <DropdownMenu.Item
                       className={menuItemClass}
-                      disabled={!data || refreshing}
-                      onSelect={() => setPolicyOpen(true)}
-                    >
-                      <SlidersHorizontal aria-hidden="true" /> 退出规则
-                    </DropdownMenu.Item>
-                    <DropdownMenu.Item
-                      className={menuItemClass}
                       onSelect={() => setAutoOpen(true)}
                     >
                       <ListPlus aria-hidden="true" /> 自动派办
@@ -876,6 +867,7 @@ export function StockOverviewPage() {
                 className="flex flex-wrap gap-1.5"
               >
                 {(["all", ...kinds] as const).map((kind) => {
+                  if (kind === "clearance" && !summary?.counts.clearance && filters.kind !== kind) return null
                   const active = filters.kind === kind
                   const count =
                     kind === "all" ? totalSuggestions : summary?.counts[kind]
@@ -1276,19 +1268,6 @@ export function StockOverviewPage() {
           onChanged={() => {
             selection.clear()
             setRevision((value) => value + 1)
-          }}
-        />
-      )}
-      {policyOpen && data && (
-        <StockOverviewPolicyDialog
-          brand={filters.brand}
-          brandLabel={brandLabel}
-          scopes={data.scopes}
-          policies={data.policies}
-          close={() => setPolicyOpen(false)}
-          saved={() => {
-            setPolicyOpen(false)
-            setNotice("退出规则已保存，正在更新处理建议。")
           }}
         />
       )}

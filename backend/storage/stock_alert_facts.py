@@ -44,12 +44,14 @@ def _stock_sales_dates(connection):
 
 
 def confirm_recent_zero_candidates(connection, brand, candidates, matcher, inspector):
-    """Return keys verified against both raw sales feeds, including same-day returns."""
+    """Return confirmed zero sales and raw sale examples for cases to review."""
     from storage.seasonal_analysis_facts import _zero_sales_evidence
     targets = {(brand, product): dates for product, dates in candidates.items()
                if (brand, product) in matcher.products and matcher.source_codes(((brand, product),))}
-    verified = _zero_sales_evidence(connection, inspector, matcher, targets)
-    return {key[1] for key in targets.keys() - verified} if verified is not None else set()
+    evidence = _zero_sales_evidence(connection, inspector, matcher, targets, include_details=True)
+    if evidence is None:
+        return set(), {}
+    return {key[1] for key in targets.keys() - evidence.keys()}, {key[1]: row for key, row in evidence.items()}
 
 
 def _load(connection, repository, brand, today, *, shared=None, verify_zero=False):
@@ -165,14 +167,16 @@ def _load(connection, repository, brand, today, *, shared=None, verify_zero=Fals
         if candidates:
             try:
                 with connection.begin_nested():
-                    confirmed = confirm_recent_zero_candidates(connection, brand, candidates, matcher, inspector)
+                    confirmed, evidence = confirm_recent_zero_candidates(connection, brand, candidates, matcher, inspector)
             except DBAPIError as error:
                 if getattr(getattr(error, "orig", None), "sqlstate", None) != "57014":
                     raise
-                confirmed = set()
+                confirmed, evidence = set(), {}
             for item in result:
                 if item["id"] in candidates:
                     item["zero_confirmed"] = item["id"] in confirmed
+                    if item["id"] in evidence:
+                        item["zero_sales_evidence"] = evidence[item["id"]]
     notices = ["上市时间取商品档案，平台上架时间尚未接入；上市天数算至日销截止日。采购首入、末入单独展示，不代表现存商品的准确实物库龄。",
                "采购退货数量目前缺失，售罄率以历史正向采购入库量（含补货）为分母，仅供参考，需核对后处理。",
                "销量复用聚水潭、唯品日销生成的渠道日汇总，唯品同商品同日去重；唯品日销未单列退货。",

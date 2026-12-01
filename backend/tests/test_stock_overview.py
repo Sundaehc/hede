@@ -3,14 +3,14 @@ from datetime import date, timedelta
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 
 from api.routes import stock_overview as routes
 from domain.stock_overview import build_overview
-from storage.stock_alert_rules import RuleConflict
 from storage.stock_alert_tasks import StockAlertTaskRepository, TaskConflict
-from storage.stock_overview import StockOverviewPolicyRepository, load_stock_overview
+from storage.stock_overview import load_stock_overview
 from storage import stock_overview as overview_store
+from storage import stock_replenishment_facts as replenishment_store
 
 TODAY = date(2026, 11, 20)
 BRAND = "cbanner_womens"
@@ -21,7 +21,7 @@ def facts(*, regular_7=70, regular_30=300, clearance_30=0, complete=True, stock=
            "supplier": "Maker", "size_group": "G", "sizes": [{"name": "37"}, {"name": "40"}],
            "available_quantity": str(sum(stock)), "stock_by_size": dict(zip(("37", "40"), stock)), "transit_by_size": {},
            "explicit_sizes": ["37", "40"], "size_issues": [], "issues": [], "ambiguous_sales": False, "seen": True,
-           "negative_sizes": False, "regular_7": regular_7, "regular_30": regular_30,
+           "unexplained_negative_stock": False, "regular_7": regular_7, "regular_30": regular_30,
            "clearance_7": 0, "clearance_30": clearance_30}
     return {"items": [row], "stock_date": stock_date.isoformat(), "sales_end": (TODAY - timedelta(days=1)).isoformat(),
             "window_complete": {"7": complete, "30": complete}}
@@ -33,80 +33,126 @@ def history(recent, *, gross=9300, net=9000, confirmed=False, issues=None):
                  "sales_issues": issues or [], "inbound_issues": [], "zero_confirmed": confirmed}]}
 
 
-def policies(**overrides):
-    return {("2024", "winter"): {"sale_start": None, "exit_date": TODAY + timedelta(days=30),
-            "lead_days": 40, "target_rate": 95, "channel": "outlet", "version": 1, **overrides}}
-
-
 SUPPLIERS = {"Maker": {"size_ratios": {"G": {"37": 4, "40": 1}}, "lead_days": 15, "cover_days": 14}}
 
 
-def build(recent, prior=None, rules=None):
-    return build_overview(recent, prior or history(recent), {}, SUPPLIERS, rules or {}, TODAY)
+def build(recent, prior=None, *, decisions=None):
+    return build_overview(recent, prior or history(recent), {}, SUPPLIERS, TODAY, decisions=decisions)
 
 
-def test_exit_uses_target_gap_and_regular_demand_and_protects_core_size():
+def test_regular_demand_generates_replenishment_and_keeps_clearance_sales_in_totals():
     recent = facts(stock=(0, 1000), clearance_30=2000)
-    result = build(recent, rules=policies())
+    result = build(recent)
     rows = result["recommendations"]
-    clearance = next(row for row in rows if row["kind"] == "clearance")
-    assert clearance["quantity"] == 200
-    assert clearance["sizes"] == [{"name": "40", "available": 1000, "quantity": 200}]
-    assert {row["kind"] for row in rows} == {"clearance", "review"}
+    assert {row["kind"] for row in rows} == {"replenish"}
+    assert rows[0]["sizes"] == [{"name": "37", "available": 0, "quantity": 232}]
     assert result["inventory"]["total_30"] == 2300
     assert sum(bucket["units"] for bucket in result["inventory"]["buckets"]) == 1000
 
 
-def test_future_season_does_not_clear_even_inside_exit_lead_time():
+def test_low_sell_through_remains_actionable_without_an_exit_rule():
     recent = facts(regular_7=0, regular_30=0)
-    result = build(recent, rules=policies(sale_start=TODAY + timedelta(days=5), target_rate=100))
-    assert not result["recommendations"]
-    assert next(bucket for bucket in result["inventory"]["buckets"] if bucket["key"] == "next_season")["units"] == 1000
-
-
-def test_archive_style_years_share_the_same_exit_rule_and_option():
-    recent = facts(regular_7=0, regular_30=0)
-    source = recent["items"][0]
-    years = ["26年冬季款", "2026冬季款", "2026年", "2026"]
-    recent["items"] = [
-        {**source, "id": i, "sku": f"SHOE-{i}", "year": year, "season": "冬季"}
-        for i, year in enumerate(years, 1)
-    ] + [
-        {**source, "id": 5, "sku": "SHOE-5", "year": "2026", "season": "0"},
-        {**source, "id": 6, "sku": "SHOE-6", "year": "X2026", "season": "冬季"},
-    ]
-    without_rules = build(recent)
-    assert without_rules["scopes"] == [{"year": "2026", "season": "冬季"}]
-    rule = next(iter(policies(target_rate=100).values()))
-    result = build(recent, rules={("2026", "冬季"): rule})
-    cleared = [row for row in result["recommendations"] if row["kind"] == "clearance"]
-    assert {row["id"]: row["year"] for row in cleared} == dict(enumerate(years, 1))
-    assert all(row["exit_date"] == rule["exit_date"].isoformat() for row in cleared)
+    result = build(recent, history(recent, gross=1100, net=1000))
+    assert {row["kind"] for row in result["recommendations"]} == {"slow"}
 
 
 def test_clearance_sales_do_not_cause_replenishment_and_missing_sales_is_unknown():
     recent = facts(regular_7=0, regular_30=0, clearance_30=1000)
     assert "replenish" not in {row["kind"] for row in build(recent)["recommendations"]}
-    result = build(facts(complete=False), rules=policies(target_rate=100))
+    result = build(facts(complete=False))
     assert {row["kind"] for row in result["recommendations"]} == {"review"}
     assert result["inventory"]["regular_30"] is None
     assert result["inventory"]["coverage_days"] is None
 
 
-def test_exiting_zero_stock_cannot_create_replenishment_and_missing_size_is_not_zero():
+def test_confirmed_clearance_blocks_replenishment_and_missing_size_is_not_zero():
     recent = facts(stock=(0, 0))
     assert {row["kind"] for row in build(recent)["recommendations"]} == {"replenish"}
-    assert {row["kind"] for row in build(recent, rules=policies(target_rate=100))["recommendations"]} == {"review"}
+    assert not build(recent, decisions={1: {"confirmed": True}})["recommendations"]
     recent["items"][0]["explicit_sizes"] = ["40"]
     assert not build(recent)["recommendations"]
 
 
+def test_overview_explains_negative_stock_and_size_mismatches(monkeypatch):
+    engine = create_engine("sqlite://")
+    end = TODAY - timedelta(days=1)
+    sizes = {
+        "G": [{"name": "37", "barcode": "37"}, {"name": "40", "barcode": "40"}],
+        "女鞋尺码组220-250": [{"name": str(size), "barcode": str(size)} for size in range(220, 251, 5)],
+    }
+    products = [
+        {"id": product_id, "brand": BRAND, "sku": f"SHOE{product_id}", "size_range": "G",
+         "supplier_name": "Maker", "launch_date": "2024-10-01", "year": "2024", "season_category": "winter"}
+        for product_id in range(1, 8)
+    ]
+    products[4].update(size_range="女鞋尺码组220-250", color_code="02")
+    products[6].update(size_range="")
+    monkeypatch.setattr(replenishment_store, "_catalog", lambda *args, **kwargs: (products, sizes))
+
+    with engine.connect() as conn:
+        conn.exec_driver_sql("""CREATE TABLE jst_full_stock (
+            sync_date date, product_code text, style_code text, size text,
+            available_qty int, purchase_in_transit_qty int, actual_stock_qty int, order_occupy_qty int
+        )""")
+        conn.exec_driver_sql("CREATE TABLE jst_daily_sales (sales_date date)")
+        conn.exec_driver_sql("CREATE TABLE vip_daily_sales (sales_date date)")
+        conn.exec_driver_sql("""CREATE TABLE factory_channel_sales_daily_summaries (
+            sales_date date, brand text, match_status text, channel_group text, product_code text, quantity int
+        )""")
+        conn.execute(text("""INSERT INTO jst_full_stock VALUES
+            (:day,'ITEM1-37','SHOE1','37',-2,0,0,2), (:day,'ITEM1-40','SHOE1','40',344,0,344,0),
+            (:day,'ITEM2-37','SHOE2','37',-2,0,0,0), (:day,'ITEM2-37','SHOE2','37',0,0,2,2),
+            (:day,'ITEM2-40','SHOE2','40',344,0,344,0),
+            (:day,'ITEM3-37','SHOE3','37',-2,0,0,2), (:day,'ITEM3-40','SHOE3','40',0,0,0,0),
+            (:day,'ITEM4-37','SHOE4','37',-2,0,0,NULL), (:day,'ITEM4-40','SHOE4','40',344,0,344,0),
+            (:day,'SHOE640','SHOE6','37',2,3,2,0), (:day,'SHOE7-37','SHOE7','37',2,0,2,0)
+        """), {"day": TODAY})
+        conn.execute(text("INSERT INTO jst_full_stock VALUES (:day,:code,'SHOE5',:size,:qty,0,:qty,0)"), [
+            {"day": TODAY, "code": f"SHOE502{size}", "size": str(size), "qty": qty}
+            for size, qty in zip(range(34, 41), (6, 8, 9, 11, 10, 8, 5))
+        ])
+        coverage = [{"day": end - timedelta(days=i), "brand": BRAND} for i in range(30)]
+        conn.execute(text("INSERT INTO jst_daily_sales VALUES (:day)"), coverage)
+        conn.execute(text("INSERT INTO vip_daily_sales VALUES (:day)"), coverage)
+        conn.execute(text("""INSERT INTO factory_channel_sales_daily_summaries (sales_date,brand,match_status)
+            VALUES (:day,:brand,'date_marker')"""), coverage)
+        conn.execute(text("""INSERT INTO factory_channel_sales_daily_summaries VALUES
+            (:day,:brand,'matched','traditional','SHOE3',30)"""), {"day": end, "brand": BRAND})
+        recent = replenishment_store._load(conn, None, BRAND, TODAY, 30, overview=True)
+    engine.dispose()
+
+    result = build(recent, {**recent, "items": []})
+    reviews = {row["id"]: row for row in result["recommendations"] if row["kind"] == "review"}
+    assert set(reviews) == {2, 4, 5, 6, 7}
+    assert all("负可售库存与订单占用不符" in reviews[product_id]["reason"] for product_id in (2, 4))
+    assert reviews[5]["reason"] == "档案尺码组「女鞋尺码组220-250」，聚水潭尺码在该组中无法匹配：34、35、36、37、38、39、40（涉及可售 57 双）"
+    assert reviews[5]["available_quantity"] == 57
+    assert reviews[6]["reason"] == "档案尺码组「G」，库存尺码与编码解析结果冲突：尺码 37，编码 SHOE640 对应 40（涉及可售 2 双、采购在途 3 双）"
+    assert reviews[7]["reason"] == "商品档案未填写尺码组，未配置可用尺码，聚水潭尺码无法匹配：37（涉及可售 2 双）"
+    assert next(row for row in result["portfolio"] if row["id"] == 1)["available_quantity"] == 342
+    replenishment = next(row for row in result["recommendations"] if row["id"] == 3 and row["kind"] == "replenish")
+    assert replenishment["available_quantity"] == -2
+    assert replenishment["sizes"][0]["available"] == 0
+    assert result["sources"]["scope_complete"] is True
+
+
 def test_zero_requires_raw_confirmation_and_stale_snapshot_blocks_actions():
     recent = facts(regular_7=0, regular_30=0)
-    assert {row["kind"] for row in build(recent, history(recent, net=0, gross=0))["recommendations"]} == {"review"}
+    prior = history(recent, net=0, gross=0)
+    pending, = build(recent, prior)["recommendations"]
+    assert pending["kind"] == "review"
+    assert "原始日销核对未完成" in pending["reason"]
+    prior["items"][0]["zero_sales_evidence"] = {
+        "date": "2026-07-15", "source": "聚水潭", "channel": "京东旗舰店", "spec": "米/蓝;235",
+        "gross": 1, "returns": 1, "net": 0,
+    }
+    review, = build(recent, prior)["recommendations"]
+    assert review["kind"] == "review"
+    assert review["reason"] == ("渠道汇总无销量，原始日销有销售记录，该笔已全退："
+                                "2026-07-15 · 聚水潭 · 京东旗舰店 · 235 码，销售 1 双、退货 1 双、净销 0 双")
     assert {row["kind"] for row in build(recent, history(recent, net=0, gross=0, confirmed=True))["recommendations"]} == {"zero"}
     old = facts(stock_date=TODAY - timedelta(days=1))
-    assert {row["kind"] for row in build(old, rules=policies(target_rate=100))["recommendations"]} == {"review"}
+    assert {row["kind"] for row in build(old)["recommendations"]} == {"review"}
 
 
 def test_workflow_reuses_tasks_history_and_rejects_duplicate_or_opposite_action():
@@ -130,25 +176,13 @@ def test_workflow_reuses_tasks_history_and_rejects_duplicate_or_opposite_action(
     assert assign("replenish")["kind"] == "replenish"
 
 
-def test_rule_versions_preserve_the_saved_policy():
-    repo = StockOverviewPolicyRepository(create_engine("sqlite://"))
-    repo.create_tables()
-    values = {**policies()[("2024", "winter")], "brand": BRAND, "year": "2024", "season": "winter", "user_id": 1}
-    repo.save(**{**values, "version": 0})
-    repo.save(**{**values, "target_rate": 80})
-    with pytest.raises(RuleConflict):
-        repo.save(**values)
-    saved = repo.list_rules(BRAND)["2024", "winter"]
-    assert (saved["version"], saved["target_rate"]) == (2, 80)
-
-
 def test_assignment_route_rejects_stale_snapshot_and_revalidates_permissions(monkeypatch):
     app = FastAPI()
     app.include_router(routes.router)
     app.state.repository = type("Catalog", (), {"product_archive_brands": lambda self: [BRAND]})()
     app.state.auth_repository = type("Accounts", (), {"get_user": lambda self, _: {"status": "active", "id": 1, "permissions": ["product.view"]}})()
-    candidate = next(row for row in build(facts(), rules=policies())["recommendations"] if row["kind"] == "clearance")
-    monkeypatch.setattr(routes, "_overview", lambda *_: ({"recommendations": [candidate]}, {}))
+    candidate = {"id": 1, "kind": "clearance", "due_date": (TODAY + timedelta(days=30)).isoformat()}
+    monkeypatch.setattr(routes, "_overview", lambda *_: {"recommendations": [candidate]})
     monkeypatch.setattr(routes, "business_today", lambda: TODAY)
 
     @app.middleware("http")
@@ -193,7 +227,7 @@ def test_batch_assigns_by_kind_and_keeps_successes_when_other_rows_fail(monkeypa
               "signature": signed[(number, kind)] if number not in (2, 7) else "0" * 64}
              for number, kind in selections]
     calls = []
-    monkeypatch.setattr(routes, "_overview", lambda *_: (calls.append(1) or {"recommendations": rows}, {}))
+    monkeypatch.setattr(routes, "_overview", lambda *_: calls.append(1) or {"recommendations": rows})
     monkeypatch.setattr(routes, "business_today", lambda: TODAY)
     monkeypatch.setattr("api.routes.stock_alert_tasks.write_operation_log", lambda *_, **__: None)
 
@@ -238,19 +272,23 @@ def test_overview_cache_reuses_recommendations_but_reads_new_rules(monkeypatch):
     calls = []
     monkeypatch.setattr(overview_store, "_overview_facts", lambda *args: (calls.append(args) or recent, history(recent)))
     repository = Repository()
-    rule_values = {}
+    decisions = {}
 
     def read_rules():
-        return {}, SUPPLIERS, dict(rule_values)
+        return {}, SUPPLIERS
 
-    original, _ = load_stock_overview(repository, BRAND, TODAY, refresh=False, read_rules=read_rules)
-    again, _ = load_stock_overview(repository, BRAND, TODAY, refresh=False, read_rules=read_rules)
+    def read_decisions():
+        return dict(decisions)
+
+    original = load_stock_overview(repository, BRAND, TODAY, refresh=False, read_rules=read_rules, read_decisions=read_decisions)
+    again = load_stock_overview(repository, BRAND, TODAY, refresh=False, read_rules=read_rules, read_decisions=read_decisions)
     assert again == original and len(calls) == 1
     assert any(row["kind"] == "replenish" for row in original["recommendations"])
-    rule_values.update(policies())
-    edited, _ = load_stock_overview(repository, BRAND, TODAY, refresh=False, read_rules=read_rules)
+    decisions[1] = {"confirmed": True}
+    edited = load_stock_overview(repository, BRAND, TODAY, refresh=False, read_rules=read_rules, read_decisions=read_decisions)
     assert len(calls) == 1
-    assert any(row["kind"] == "clearance" for row in edited["recommendations"])
+    assert not edited["recommendations"]
+    assert edited["portfolio"][0]["status"] == "confirmed"
     load_stock_overview(repository, BRAND, TODAY + timedelta(days=1), refresh=False, read_rules=read_rules)
     assert len(calls) == 2
 
@@ -282,7 +320,7 @@ def test_overview_pages_keep_priority_when_crossing_live_task_and_review_groups(
     payload = {"recommendations": rows, "inventory": {}}
     monkeypatch.setattr(routes, "_actor", lambda _: None)
     monkeypatch.setattr(routes, "_validate_brand", lambda *_: None)
-    monkeypatch.setattr(routes, "_overview", lambda *_: (payload, {}))
+    monkeypatch.setattr(routes, "_overview", lambda *_: payload)
     first = json.loads(routes.stock_overview(request, BRAND, "all", "", 1).body)
     second = json.loads(routes.stock_overview(request, BRAND, "all", "", 2).body)
     assert first["total"] == second["total"] == len(rows)

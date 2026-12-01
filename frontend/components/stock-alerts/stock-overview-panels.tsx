@@ -66,7 +66,6 @@ const buckets: Record<
     definition: "库存、日销或档案资料需要核实。此处只统计可售合计为正的款色。",
   },
 }
-const statuses = Object.values(buckets)
 const sectionTitle = "flex min-w-0 items-center gap-2 text-sm font-semibold"
 const muted = "text-xs text-muted-foreground"
 const numeric = "text-right tabular-nums"
@@ -179,10 +178,10 @@ function InventoryDistribution({
               />
             </summary>
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              每个款色只归入一类。负库存可在待核对建议中查看。
+              每个款色只归入一类。与订单占用不符的负库存可在待核对建议中查看。
             </p>
             <dl className="mt-2 grid gap-3 rounded-lg bg-muted/45 p-3 text-xs sm:grid-cols-2">
-              {statuses.map(({ name, definition }) => (
+              {inventory.buckets.map(({ key }) => buckets[key]).map(({ name, definition }) => (
                 <div key={name}>
                   <dt className="font-medium">{name}</dt>
                   <dd className="mt-1 leading-relaxed text-muted-foreground">

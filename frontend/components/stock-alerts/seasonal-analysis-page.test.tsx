@@ -339,20 +339,23 @@ test("loads one product review on demand and opens the purchase receipt detail",
       end: "2026-10-20",
       first_sale_date: "2026-10-03",
       missing_days: 1,
-      channels: [{ channel: "唯品", gross_sales: 10, net_sales: 9 }],
+      vip_returns_incomplete: true,
+      channels: [{ channel: "唯品", gross_sales: 10, net_sales: 7 }],
       windows: [1, 3, 5, 7, 15, 30].map((days) => ({
         days,
         start: `2026-10-${String(Math.max(1, 21 - days)).padStart(2, "0")}`,
         end: "2026-10-20",
         elapsed_days: Math.min(days, 20),
         missing_days: days >= 7 ? 1 : 0,
+        vip_returns_incomplete: days >= 5,
         channels: days === 1 || days >= 7 ? [] : [
-          { channel: "唯品", gross_sales: days === 3 ? 4 : 10, net_sales: days === 3 ? 3 : 9 },
+          { channel: "唯品", gross_sales: days === 3 ? 4 : 10, net_sales: days === 3 ? 1 : 7 },
         ],
       })),
       daily: [
         { date: "2026-10-17", channel: "唯品", gross_sales: 6, net_sales: 6 },
         { date: "2026-10-18", channel: "唯品", gross_sales: 4, net_sales: 3 },
+        { date: "2026-10-19", channel: "唯品", gross_sales: 0, net_sales: -2 },
       ],
     },
     receipts: {
@@ -398,11 +401,14 @@ test("loads one product review on demand and opens the purchase receipt detail",
   fireEvent.click(sales.getByRole("button", { name: "近3天" }))
   expect(sales.getByRole("button", { name: "近3天" })).toHaveAttribute("aria-pressed", "true")
   expect(sales.getByText("2026-10-18 至 2026-10-20")).toBeVisible()
-  expect(within(sales.getByRole("table", { name: "渠道合计" })).getByRole("row", { name: "唯品 4 3" })).toBeVisible()
+  expect(within(sales.getByRole("table", { name: "渠道合计" })).getByRole("row", { name: "唯品 4 1" })).toBeVisible()
   const dailyDetails = sales.getByText("按日明细").closest("details")!
   dailyDetails.open = true
   expect(within(dailyDetails).getByText("2026-10-18")).toBeVisible()
   expect(within(dailyDetails).queryByText("2026-10-17")).not.toBeInTheDocument()
+  expect(within(dailyDetails).getByRole("row", { name: "2026-10-19 唯品 0 -2" })).toBeVisible()
+  fireEvent.click(sales.getByRole("button", { name: "近5天" }))
+  expect(within(sales.getByRole("table", { name: "渠道合计" })).getByRole("row", { name: "唯品 10 7" })).toBeVisible()
   fireEvent.click(sales.getByRole("button", { name: "近7天" }))
   expect(sales.getByText("日销缺少 1 天，渠道合计暂不可核实。")).toBeVisible()
   fireEvent.click(sales.getByRole("button", { name: "近30天" }))

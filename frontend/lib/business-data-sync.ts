@@ -124,7 +124,7 @@ export function notifyBusinessMutation(path: string, method = "GET") {
     publishBusinessDataChange(["stock-clearance-recovery"])
     return
   }
-  if (pathname === "/stock-alerts/rules" || pathname === "/stock-alerts/replenishment/rules" || pathname === "/stock-alerts/overview/rules" || pathname === "/stock-alerts/overview/clearance" || pathname === "/stock-alerts/overview/auto-assignment") {
+  if (pathname === "/stock-alerts/rules" || pathname === "/stock-alerts/replenishment/rules" || pathname === "/stock-alerts/overview/clearance" || pathname === "/stock-alerts/overview/auto-assignment") {
     publishBusinessDataChange(["stock-alert-rules"])
     return
   }

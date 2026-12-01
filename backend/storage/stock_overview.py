@@ -1,57 +1,18 @@
-"""Shared exit policies and weekly inventory observations."""
+"""Inventory overview and weekly observations."""
 from collections import OrderedDict, defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from threading import Lock
 from time import monotonic
 from zlib import compress, decompress
 
 import orjson
 
-from sqlalchemy import (CheckConstraint, Column, Date, DateTime, Integer, MetaData, Table, Text, insert,
-                        inspect, select, text, update)
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import inspect, text
 
 from domain.stock_alerts import ArchiveMatcher
 from domain.stock_overview import build_overview
 from storage.stock_alert_facts import _load as _load_history, _sales_dates
-from storage.stock_alert_rules import RuleConflict
 from storage.stock_replenishment_facts import _catalog, _load as _load_recent
-
-POLICIES = Table("stock_overview_exit_policies", MetaData(),
-    Column("brand", Text, primary_key=True), Column("year", Text, primary_key=True), Column("season", Text, primary_key=True),
-    Column("sale_start", Date), Column("exit_date", Date, nullable=False), Column("lead_days", Integer, nullable=False),
-    Column("target_rate", Integer, nullable=False), Column("channel", Text, nullable=False),
-    Column("version", Integer, nullable=False), Column("updated_by", Integer, nullable=False),
-    Column("updated_at", DateTime(timezone=True), nullable=False),
-    CheckConstraint("sale_start IS NULL OR sale_start <= exit_date"),
-    CheckConstraint("lead_days BETWEEN 1 AND 365"), CheckConstraint("target_rate BETWEEN 1 AND 100"))
-
-
-class StockOverviewPolicyRepository:
-    def __init__(self, engine):
-        self.engine = engine
-
-    def create_tables(self):
-        POLICIES.create(self.engine, checkfirst=True)
-
-    def list_rules(self, brand):
-        columns = [POLICIES.c[key] for key in ("year", "season", "sale_start", "exit_date", "lead_days", "target_rate", "channel", "version")]
-        with self.engine.connect() as connection:
-            return {(row["year"], row["season"]): dict(row) for row in connection.execute(
-                select(*columns).where(POLICIES.c.brand == brand)).mappings()}
-
-    def save(self, *, brand, year, season, version, user_id, **fields):
-        scope = (POLICIES.c.brand == brand, POLICIES.c.year == year, POLICIES.c.season == season)
-        values = dict(**fields, version=version + 1, updated_by=user_id, updated_at=datetime.now(timezone.utc))
-        try:
-            with self.engine.begin() as connection:
-                if version == 0:
-                    connection.execute(insert(POLICIES).values(brand=brand, year=year, season=season, **values))
-                elif connection.execute(update(POLICIES).where(*scope, POLICIES.c.version == version).values(**values)).rowcount != 1:
-                    raise RuleConflict("规则版本已变化，请重新打开设置后保存")
-        except IntegrityError:
-            raise RuleConflict("该范围已有规则，请重新打开设置后保存") from None
-
 
 # Calculations are never returned before permissions are checked by the route.
 # Keep facts and rule-dependent results separate so changing a rule does not scan sources again.
@@ -88,18 +49,18 @@ def load_stock_overview(repository, brand, today, *, refresh, read_rules, read_d
                     _cache.move_to_end(key)
             fresh = entry and monotonic() - entry[0] < _TTL and (not refresh or entry[0] >= started)
             loaded_at, sources, old_rules, output, _ = entry if fresh else (0, None, None, None, 0)
-            alert_rules, supplier_rules, policies = read_rules()
+            alert_rules, supplier_rules = read_rules()
             decisions = read_decisions() if read_decisions else {}
-            rules = (alert_rules, supplier_rules, policies, decisions)
+            rules = (alert_rules, supplier_rules, decisions)
             if rules == old_rules:
-                return orjson.loads(decompress(output)), policies
+                return orjson.loads(decompress(output))
             if sources is None:
                 facts = _overview_facts(repository, brand, today)
                 loaded_at = monotonic()
                 sources = compress(orjson.dumps(facts), level=1)
             else:
                 facts = orjson.loads(decompress(sources))
-            result = build_overview(*facts, alert_rules, supplier_rules, policies, today, decisions=decisions)
+            result = build_overview(*facts, alert_rules, supplier_rules, today, decisions=decisions)
             output = compress(orjson.dumps(result), level=1)
             footprint = len(sources) + len(output)
             with _lock:
@@ -108,7 +69,7 @@ def load_stock_overview(repository, brand, today, *, refresh, read_rules, read_d
                     _cache[key] = (loaded_at, sources, rules, output, footprint)
                 while len(_cache) > _MAX_ENTRIES or sum(item[-1] for item in _cache.values()) > _MAX_BYTES:
                     _cache.popitem(last=False)
-            return result, policies
+            return result
     finally:
         with _lock:
             _, users = _builders[key]

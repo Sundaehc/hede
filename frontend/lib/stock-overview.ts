@@ -11,16 +11,6 @@ export type OverviewFilters = {
   query: string
   page: number
 }
-export type ExitPolicy = {
-  year: string
-  season: string
-  sale_start: string | null
-  exit_date: string
-  lead_days: number
-  target_rate: number
-  channel: string
-  version: number
-}
 export type InventoryBucket = {
   key:
     | "selling"
@@ -47,7 +37,6 @@ export type OverviewItem = {
   first_inbound_date: string | null
   last_inbound_date: string | null
   sell_through_rate: string | null
-  exit_date: string | null
   available_quantity: number
   regular_7: number | null
   regular_30: number | null
@@ -87,8 +76,6 @@ export type OverviewResponse = {
     scope_complete: boolean
     unmatched_stock_rows: number
   }
-  scopes: Array<Pick<ExitPolicy, "year" | "season">>
-  policies: ExitPolicy[]
   items: OverviewItem[]
   counts: Record<OverviewKind, number>
   assignable: number

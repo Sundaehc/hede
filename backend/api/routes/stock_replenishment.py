@@ -11,7 +11,6 @@ from api.routes.stock_alerts import _validate_brand
 from api.stock_product_images import add_stock_product_images
 from domain.stock_replenishment import select_replenishment
 from domain.stock_portfolio import replenishment_block
-from storage.stock_alert_tasks import business_today
 from storage.stock_alert_rules import RuleConflict
 from storage.stock_replenishment_facts import load_replenishment_facts, supplier_catalog
 
@@ -31,12 +30,9 @@ def list_replenishment(request: Request, brand: str = Query(min_length=1, max_le
     facts = load_replenishment_facts(request.app.state.repository, brand, window_days=window_days, refresh=refresh)
     state = request.app.state
     operating = getattr(state, "stock_operating", None)
-    overview_policy = getattr(state, "stock_overview_policies", None)
     decisions = operating.decisions(brand) if operating else {}
-    policies = overview_policy.list_rules(brand) if overview_policy else {}
-    today = business_today()
     blocked = {item["id"]: reason for item in facts["items"]
-               if (reason := replenishment_block(item, policies, decisions, today))}
+               if (reason := replenishment_block(item["id"], decisions))}
     result = select_replenishment(facts, state.stock_replenishment_rules.list_rules(brand), blocked=blocked,
         supplier=supplier, query=query, status=status, page=page, page_size=page_size, deduct_transit=deduct_transit)
     add_stock_product_images(request, result["items"], brand=brand)

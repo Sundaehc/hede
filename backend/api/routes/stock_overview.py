@@ -1,4 +1,4 @@
-"""Daily inventory decisions, approved exit policies and weekly follow-up."""
+"""Daily inventory decisions and weekly follow-up."""
 from datetime import date, timedelta
 from hashlib import sha256
 import json
@@ -30,8 +30,7 @@ logger = logging.getLogger(__name__)
 
 def _overview(state, brand, today, refresh=False):
     def read_rules():
-        return (state.stock_alert_rules.list_rules(brand), state.stock_replenishment_rules.list_rules(brand),
-                state.stock_overview_policies.list_rules(brand))
+        return state.stock_alert_rules.list_rules(brand), state.stock_replenishment_rules.list_rules(brand)
 
     operating = getattr(state, "stock_operating", None)
     return load_stock_overview(state.repository, brand, today, refresh=refresh, read_rules=read_rules,
@@ -50,7 +49,7 @@ def stock_overview(request: Request, brand: str = Query(min_length=1, max_length
     _validate_brand(request, brand)
     today = business_today()
     state = request.app.state
-    data, policies = _overview(state, brand, today, refresh)
+    data = _overview(state, brand, today, refresh)
     active = state.stock_alert_tasks.overview_active(brand)
     rows = data["recommendations"]
     filters = query.strip().casefold()
@@ -88,7 +87,7 @@ def stock_overview(request: Request, brand: str = Query(min_length=1, max_length
     items = [{**row, "task": task, "signature": _signature(row) if row["kind"] != "review" and not task else None}
              for task, row in page_rows]
     add_stock_product_images(request, items, brand=brand)
-    return _response({**{key: value for key, value in data.items() if key not in {"recommendations", "portfolio", "unobservable"}}, "policies": list(policies.values()), "items": items, "counts": counts,
+    return _response({**{key: value for key, value in data.items() if key not in {"recommendations", "portfolio", "unobservable"}}, "items": items, "counts": counts,
                       "assignable": assignable, "in_progress": in_progress, "page": page, "page_size": size,
                       "total": total, "today": today})
 
@@ -101,7 +100,7 @@ def stock_portfolio(request: Request, brand: str = Query(min_length=1, max_lengt
     page: int = Query(default=1, ge=1), refresh: bool = False):
     _actor(request)
     _validate_brand(request, brand)
-    data, _ = _overview(request.app.state, brand, business_today(), refresh)
+    data = _overview(request.app.state, brand, business_today(), refresh)
     return _response({**portfolio_page(data["portfolio"], year=year, season=season, category=category,
                                        query=query, status=status, page=page),
                       "sources": data["sources"]})
@@ -158,7 +157,7 @@ def save_clearance(request: Request, body: ClearanceWrite):
 class AutoAssignmentWrite(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     brand: str = Field(min_length=1, max_length=100)
-    kind: Literal["zero", "slow", "replenish", "clearance"]
+    kind: Literal["zero", "slow", "replenish"]
     enabled: bool
     assignee_id: int = Field(gt=0)
     due_days: int = Field(ge=0, le=90)
@@ -169,7 +168,8 @@ class AutoAssignmentWrite(BaseModel):
 def get_auto_assignment(request: Request, brand: str = Query(min_length=1, max_length=100)):
     _manager(_actor(request))
     _validate_brand(request, brand)
-    return _response({"items": request.app.state.stock_operating.assignments(brand)})
+    rules = request.app.state.stock_operating.assignments(brand)
+    return _response({"items": [rule for rule in rules if rule["kind"] != "clearance"]})
 
 
 @router.put("/overview/auto-assignment")
@@ -199,39 +199,6 @@ def stock_overview_week(request: Request, brand: str = Query(min_length=1, max_l
     with state.repository.engine.connect() as conn:
         recovery = recovery_summary(conn, brand, first, clearance)
     return _response({"start": first, "end": last, **counts, "completed_styles": len(completed), **observations, **recovery})
-
-
-class ExitPolicyWrite(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    brand: str = Field(min_length=1, max_length=100)
-    year: str = Field(pattern=r"^(20|21)[0-9]{2}$")
-    season: str = Field(min_length=1, max_length=100)
-    sale_start: date | None = None
-    exit_date: date
-    lead_days: int = Field(ge=1, le=365)
-    target_rate: int = Field(ge=1, le=100)
-    channel: str = Field(min_length=1, max_length=100)
-    version: int = Field(ge=0)
-
-
-@router.put("/overview/rules")
-def save_exit_policy(request: Request, body: ExitPolicyWrite):
-    user = _actor(request)
-    _manager(user)
-    _validate_brand(request, body.brand)
-    if body.sale_start and body.sale_start > body.exit_date:
-        raise HTTPException(400, "再次开售日不能晚于退出日")
-    try:
-        request.app.state.stock_overview_policies.save(**body.model_dump(), user_id=user["id"])
-    except RuleConflict as error:
-        raise HTTPException(409, str(error)) from error
-    try:
-        write_operation_log(request, module="inventory", action="stock_overview_exit_policy_update",
-                            entity_type="stock_overview_exit_policy", entity_label=f"{body.brand}/{body.year}/{body.season}",
-                            summary="更新库存退出规则", after_data={**body.model_dump(mode="json"), "version": body.version + 1})
-    except Exception:
-        logger.exception("Exit policy saved, but operation log could not be written")
-    return _response({"message": "退出规则已保存"})
 
 
 class OverviewTaskSelection(BaseModel):
@@ -273,7 +240,7 @@ def assign_overview_task(request: Request, body: OverviewTaskCreate):
     today = business_today()
     if body.due_date < today:
         raise HTTPException(400, "处理期限不能早于今天（北京时间）")
-    data, _ = _overview(request.app.state, body.brand, today)
+    data = _overview(request.app.state, body.brand, today)
     row = next((row for row in data["recommendations"] if row["id"] == body.product_id and row["kind"] == body.kind), None)
     _validate_assignment(row, body, body.due_date)
     try:
@@ -298,7 +265,7 @@ def assign_overview_tasks(request: Request, body: OverviewTaskBatchCreate):
         raise HTTPException(400, "处理期限不能早于今天（北京时间）")
 
     state = request.app.state
-    data, _ = _overview(state, body.brand, today)
+    data = _overview(state, body.brand, today)
     selected = set(keys)
     rows = {
         (row["id"], row["kind"]): row for row in data["recommendations"]

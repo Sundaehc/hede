@@ -22,7 +22,7 @@ import {
 } from "@/lib/stock-alert-tasks"
 import type { AutoAssignmentRule } from "@/lib/stock-portfolio"
 
-const kinds = ["zero", "slow", "replenish", "clearance"] as const
+const kinds = ["zero", "slow", "replenish"] as const
 const defaults = { zero: 2, slow: 5, replenish: 0, clearance: 1 }
 const emptyRule = (kind: StockTaskKind): AutoAssignmentRule => ({
   kind,
