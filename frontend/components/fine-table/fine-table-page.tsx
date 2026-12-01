@@ -1287,7 +1287,7 @@ const FineTableGrid = memo(function FineTableGrid({
           accessibleLabel={column.dailyDateLabel ? `${column.dailyDateLabel} ${label}` : label}
           sortRule={sort.field === column.key ? { direction: sort.direction, index: 1, total: 1 } : undefined}
           onClick={() => onSort(column.key)}
-          toggleOnly
+          mode="toggle"
         />
       )
     }

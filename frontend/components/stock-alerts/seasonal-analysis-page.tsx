@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react"
 import {
   Archive,
   ChartNoAxesCombined,
+  Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   CircleHelp,
@@ -12,10 +14,10 @@ import {
   Search,
   Sparkles,
 } from "lucide-react"
+import { Select as RadixSelect } from "radix-ui"
 import { SortableColumnLabel } from "@/components/inventory-admin/sortable-column-label"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Select } from "@/components/ui/select"
 import { getSeasonalAnalysis, getStockAlertOptions } from "@/lib/api"
 import { subscribeBusinessDataChanges } from "@/lib/business-data-sync"
 import { useSessionQueryState } from "@/lib/session-query-state"
@@ -44,27 +46,86 @@ const panel =
 
 const detailColumns: {
   label: string
+  width: number
   sortBy?: SeasonalSortField
   accessibleLabel?: string
 }[] = [
-  { label: "商品" },
+  { label: "商品", width: 224 },
   {
     label: "季节 / 上市日期",
+    width: 144,
     sortBy: "launch_date",
     accessibleLabel: "上市日期",
   },
-  { label: "本季进货", sortBy: "inbound_quantity" },
-  { label: "累计入库参考", sortBy: "received_quantity" },
+  { label: "本季进货", width: 104, sortBy: "inbound_quantity" },
+  { label: "累计入库参考", width: 124, sortBy: "received_quantity" },
   {
     label: "销售 / 净销",
+    width: 124,
     sortBy: "net_sales",
     accessibleLabel: "销售 / 净销（按净销排序）",
   },
-  { label: "参考售罄率", sortBy: "sell_through_rate" },
-  { label: "当前可售库存", sortBy: "available_quantity" },
-  { label: "入库日期" },
-  { label: "核对事项" },
+  { label: "参考售罄率", width: 112, sortBy: "sell_through_rate" },
+  { label: "当前可售库存", width: 128, sortBy: "available_quantity" },
+  { label: "入库日期", width: 160 },
+  { label: "核对事项", width: 192 },
 ]
+const detailTableMinWidth = detailColumns.reduce((sum, { width }) => sum + width, 0)
+const filterLabel = "text-xs font-medium text-muted-foreground"
+const seasonOptionPrefix = "season:"
+
+function SeasonalFilterSelect({
+  label,
+  value,
+  options,
+  onValueChange,
+}: {
+  label: string
+  value: string
+  options: { value: string; label: string }[]
+  onValueChange: (value: string) => void
+}) {
+  return (
+    <div className="min-w-0">
+      <span className={cn("mb-1.5 block", filterLabel)}>{label}</span>
+      <RadixSelect.Root value={value} onValueChange={onValueChange}>
+        <RadixSelect.Trigger
+          aria-label={label}
+          className="group flex h-10 w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg border border-input bg-card px-3 text-left text-sm text-foreground shadow-xs outline-none transition-colors hover:border-ring/60 focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:border-ring [&>span:first-child]:truncate"
+        >
+          <RadixSelect.Value />
+          <RadixSelect.Icon asChild>
+            <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180 motion-reduce:transition-none" />
+          </RadixSelect.Icon>
+        </RadixSelect.Trigger>
+        <RadixSelect.Portal>
+          <RadixSelect.Content
+            position="popper"
+            align="start"
+            sideOffset={6}
+            collisionPadding={12}
+            className="z-[100] w-[var(--radix-select-trigger-width)] min-w-28 max-w-[var(--radix-select-content-available-width)] overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-lg outline-none"
+          >
+            <RadixSelect.Viewport className="max-h-[min(17rem,var(--radix-select-content-available-height))] p-1">
+              {options.map((option) => (
+                <RadixSelect.Item
+                  key={option.value}
+                  value={option.value}
+                  className="relative flex min-h-9 cursor-pointer select-none items-center rounded-md py-1.5 pl-2.5 pr-8 text-sm outline-none data-[state=checked]:bg-muted data-[state=checked]:font-medium data-highlighted:bg-accent data-highlighted:text-accent-foreground"
+                >
+                  <RadixSelect.ItemText>{option.label}</RadixSelect.ItemText>
+                  <RadixSelect.ItemIndicator className="absolute right-2.5 flex items-center text-primary">
+                    <Check aria-hidden="true" className="size-4" />
+                  </RadixSelect.ItemIndicator>
+                </RadixSelect.Item>
+              ))}
+            </RadixSelect.Viewport>
+          </RadixSelect.Content>
+        </RadixSelect.Portal>
+      </RadixSelect.Root>
+    </div>
+  )
+}
 
 function Skeleton({ className }: { className?: string }) {
   return (
@@ -227,12 +288,18 @@ export function SeasonalAnalysisPage() {
   const [draft, setDraft] = useState(filters)
   const [reviewId, setReviewId] = useState<number | null>(null)
   const [revision, setRevision] = useState(0)
+  const [sortRequest, setSortRequest] = useState<{
+    queryKey: string
+    revision: number
+    fallback: SeasonalResponse
+  } | null>(null)
   const force = useRef(false)
   const options = useStockModuleOptions(getStockAlertOptions)
+  const queryKey = JSON.stringify(filters)
   const { data, previousData, error, loading, refreshing } =
     useStockModuleQuery({
       group: "seasonal-analysis",
-      queryKey: JSON.stringify(filters),
+      queryKey,
       previousDataKey: JSON.stringify([
         filters.brand,
         filters.year,
@@ -268,28 +335,39 @@ export function SeasonalAnalysisPage() {
     force.current = true
     setRevision((value) => value + 1)
   }
-  const sortDetails = (sortBy: SeasonalSortField) => {
-    setFilters((current) => ({
-      ...current,
-      sort_by: sortBy,
-      sort_direction:
-        current.sort_by === sortBy && current.sort_direction !== "asc"
-          ? "asc"
-          : "desc",
-      page: 1,
-    }))
+  const changeFilters = (update: (current: SeasonalFilters) => SeasonalFilters) => {
+    setSortRequest(null)
+    setFilters(update)
   }
-  const shown = data ?? previousData
+  const sortFallback =
+    sortRequest?.queryKey === queryKey ? sortRequest.fallback : null
+  const detailData = data ?? sortFallback
+  const sortDetails = (sortBy: SeasonalSortField) => {
+    if (!detailData) return
+    const next = { ...filters, page: 1 }
+    if (filters.sort_by === sortBy && filters.sort_direction === "asc") {
+      delete next.sort_by
+      delete next.sort_direction
+    } else {
+      next.sort_by = sortBy
+      next.sort_direction = filters.sort_by === sortBy ? "asc" : "desc"
+    }
+    setSortRequest({ queryKey: JSON.stringify(next), revision, fallback: detailData })
+    setFilters(next)
+  }
+  const shown = detailData ?? previousData
+  const sorting = refreshing && !!sortFallback && sortRequest?.revision === revision
+  const showingQueryProgress = refreshing && !sorting
   const overviewLoading = !shown && loading
-  const overviewBusy = refreshing && (!shown || !!data)
-  const detailLoading = !data && loading
+  const overviewBusy = showingQueryProgress && (!shown || !!data)
+  const detailLoading = !detailData && loading
   const followup =
     filters.status === "arrivals" || filters.status === "zero"
       ? filters.status
       : null
   const statusText = error
     ? "查询未完成，请重试"
-    : refreshing
+    : showingQueryProgress
       ? shown
         ? data
           ? "正在刷新当前分析…"
@@ -313,6 +391,7 @@ export function SeasonalAnalysisPage() {
     1,
     Math.ceil((shown?.total ?? 0) / (shown?.page_size ?? 25))
   )
+  const shownPage = detailData?.page ?? filters.page
   const years = Array.from(
     new Set([
       filters.year,
@@ -321,6 +400,16 @@ export function SeasonalAnalysisPage() {
       ...(shown?.years ?? []),
     ])
   ).sort((a, b) => b - a)
+  const brands = options.data?.brands ?? []
+  const brandOptions = brands.some((item) => item.value === draft.brand)
+    ? brands
+    : [{ value: draft.brand, label: draft.brand }, ...brands]
+  const seasons = Array.from(new Set([draft.season, ...(shown?.seasons ?? [])]))
+    .filter(Boolean)
+  const seasonOptions = ["", ...seasons].map((season) => ({
+    value: `${seasonOptionPrefix}${season}`,
+    label: season || "全部季节",
+  }))
   return (
     <div className="space-y-5 p-4 sm:p-6">
       <header className="flex flex-wrap items-start justify-between gap-4">
@@ -343,7 +432,7 @@ export function SeasonalAnalysisPage() {
           <RefreshCw
             className={cn(
               "size-4",
-              refreshing && "animate-spin motion-reduce:animate-none"
+              showingQueryProgress && "animate-spin motion-reduce:animate-none"
             )}
             aria-hidden="true"
           />
@@ -351,11 +440,11 @@ export function SeasonalAnalysisPage() {
         </Button>
       </header>
       <form
-        className={cn(panel, "flex flex-wrap items-end gap-3 p-4")}
+        className={cn(panel, "@container p-3 sm:p-4")}
         onSubmit={(event) => {
           event.preventDefault()
           if (refreshing) return
-          setFilters((current) => ({
+          changeFilters((current) => ({
             ...current,
             brand: draft.brand,
             year: draft.year,
@@ -367,115 +456,67 @@ export function SeasonalAnalysisPage() {
           }))
         }}
       >
-        <label className="w-40 text-xs text-muted-foreground">
-          品牌
-          <Select
-            aria-label="品牌"
-            className="mt-1.5"
+        <div className="grid grid-cols-2 items-end gap-3 @xl:grid-cols-[minmax(9rem,1.35fr)_repeat(3,minmax(6.5rem,1fr))] @4xl:grid-cols-[minmax(10rem,1.1fr)_repeat(3,minmax(7rem,0.8fr))_minmax(16rem,2fr)]">
+          <SeasonalFilterSelect
+            label="品牌"
             value={draft.brand}
-            onChange={(event) =>
-              setDraft((value) => ({
-                ...value,
-                brand: event.target.value,
-                season: "",
-              }))
-            }
-          >
-            {!options.data?.brands.length && (
-              <option value={draft.brand}>{draft.brand}</option>
-            )}
-            {options.data?.brands.map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.label}
-              </option>
-            ))}
-          </Select>
-        </label>
-        <label className="w-28 text-xs text-muted-foreground">
-          上市年份
-          <Select
-            aria-label="上市年份"
-            className="mt-1.5"
-            value={draft.year}
-            onChange={(event) =>
-              setDraft((value) => ({
-                ...value,
-                year: Number(event.target.value),
-                season: "",
-              }))
-            }
-          >
-            {years.map((year) => (
-              <option key={year} value={year}>
-                {year}年
-              </option>
-            ))}
-          </Select>
-        </label>
-        <label className="w-32 text-xs text-muted-foreground">
-          上市季度
-          <Select
-            aria-label="上市季度"
-            className="mt-1.5"
-            value={draft.quarter}
-            onChange={(event) =>
-              setDraft((value) => ({
-                ...value,
-                quarter: Number(event.target.value),
-              }))
-            }
-          >
-            {[1, 2, 3, 4].map((q) => (
-              <option key={q} value={q}>
-                第{q}季度
-              </option>
-            ))}
-          </Select>
-        </label>
-        <label className="w-28 text-xs text-muted-foreground">
-          季节
-          <Select
-            aria-label="季节"
-            className="mt-1.5"
-            value={draft.season}
-            onChange={(event) =>
-              setDraft((value) => ({ ...value, season: event.target.value }))
-            }
-          >
-            <option value="">全部季节</option>
-            {Array.from(new Set([draft.season, ...(shown?.seasons ?? [])]))
-              .filter(Boolean)
-              .map((season) => (
-                <option key={season} value={season}>
-                  {season}
-                </option>
-              ))}
-          </Select>
-        </label>
-        <label className="min-w-44 flex-1 text-xs text-muted-foreground">
-          商品搜索
-          <Input
-            aria-label="商品搜索"
-            className="mt-1.5"
-            maxLength={200}
-            placeholder="货号、原始货号、品名、颜色"
-            value={draft.query}
-            onChange={(event) =>
-              setDraft((value) => ({ ...value, query: event.target.value }))
+            options={brandOptions}
+            onValueChange={(brand) =>
+              setDraft((value) => ({ ...value, brand, season: "" }))
             }
           />
-        </label>
-        <Button type="submit" disabled={refreshing} className="min-w-24">
-          {refreshing ? (
-            <LoaderCircle
-              className="size-4 animate-spin motion-reduce:animate-none"
-              aria-hidden="true"
-            />
-          ) : (
-            <Search className="size-4" aria-hidden="true" />
-          )}
-          {refreshing ? "查询中…" : "查询"}
-        </Button>
+          <SeasonalFilterSelect
+            label="上市年份"
+            value={String(draft.year)}
+            options={years.map((year) => ({ value: String(year), label: `${year}年` }))}
+            onValueChange={(year) =>
+              setDraft((value) => ({ ...value, year: Number(year), season: "" }))
+            }
+          />
+          <SeasonalFilterSelect
+            label="上市季度"
+            value={String(draft.quarter)}
+            options={[1, 2, 3, 4].map((quarter) => ({ value: String(quarter), label: `第${quarter}季度` }))}
+            onValueChange={(quarter) =>
+              setDraft((value) => ({ ...value, quarter: Number(quarter) }))
+            }
+          />
+          <SeasonalFilterSelect
+            label="季节"
+            value={`${seasonOptionPrefix}${draft.season}`}
+            options={seasonOptions}
+            onValueChange={(option) =>
+              setDraft((value) => ({
+                ...value,
+                season: option.slice(seasonOptionPrefix.length),
+              }))
+            }
+          />
+          <div className="col-span-full flex min-w-0 items-end gap-2 @4xl:col-span-1">
+            <label className="block min-w-0 flex-1">
+              <span className={cn("block", filterLabel)}>商品搜索</span>
+              <span className="relative mt-1.5 block">
+                <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  className="h-10 pl-9"
+                  maxLength={200}
+                  placeholder="货号、原始货号、品名、颜色"
+                  value={draft.query}
+                  onChange={(event) =>
+                    setDraft((value) => ({ ...value, query: event.target.value }))
+                  }
+                />
+              </span>
+            </label>
+            <Button
+              type="submit"
+              disabled={refreshing}
+              className="h-10 w-20 px-2"
+            >
+              {showingQueryProgress ? "查询中…" : "查询"}
+            </Button>
+          </div>
+        </div>
       </form>
       {options.error && (
         <p role="alert" className="text-sm text-destructive">
@@ -507,10 +548,10 @@ export function SeasonalAnalysisPage() {
             aria-atomic="true"
             className={cn(
               "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1",
-              refreshing && "bg-muted/70 text-foreground"
+              showingQueryProgress && "bg-muted/70 text-foreground"
             )}
           >
-            {refreshing && (
+            {showingQueryProgress && (
               <LoaderCircle
                 className="size-3 animate-spin motion-reduce:animate-none"
                 aria-hidden="true"
@@ -797,7 +838,7 @@ export function SeasonalAnalysisPage() {
                           ...current,
                           quarter: row.quarter,
                         }))
-                        setFilters((current) => ({
+                        changeFilters((current) => ({
                           ...current,
                           quarter: row.quarter,
                           page: 1,
@@ -894,7 +935,14 @@ export function SeasonalAnalysisPage() {
       >
         <div className="flex flex-wrap items-center justify-between gap-3 p-4 sm:px-5">
           <div>
-            <h2 className="text-sm font-semibold">新品商品明细</h2>
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
+              新品商品明细
+              {sorting && (
+                <span className="text-xs font-normal text-muted-foreground">
+                  正在更新排序…
+                </span>
+              )}
+            </h2>
             <p className="mt-1 text-xs text-muted-foreground">
               {followup
                 ? followupNotes[followup]
@@ -917,7 +965,7 @@ export function SeasonalAnalysisPage() {
                 aria-pressed={filters.status === status}
                 disabled={refreshing}
                 onClick={() =>
-                  setFilters((current) => ({ ...current, status, page: 1 }))
+                  changeFilters((current) => ({ ...current, status, page: 1 }))
                 }
                 className={cn(
                   "cursor-pointer rounded-lg px-3 py-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-wait disabled:opacity-50",
@@ -941,7 +989,7 @@ export function SeasonalAnalysisPage() {
         </div>
         {detailLoading ? (
           <DetailSkeleton />
-        ) : !data || !shown ? (
+        ) : !detailData ? (
           <StockListState
             icon={ChartNoAxesCombined}
             title={error ? "分析暂不可用" : "正在汇总季度新品"}
@@ -952,7 +1000,7 @@ export function SeasonalAnalysisPage() {
             }
             loading={loading && !error}
           />
-        ) : followup && !data?.followup_ready?.[followup] ? (
+        ) : followup && !detailData.followup_ready?.[followup] ? (
           <StockListState
             icon={CircleHelp}
             title="跟进数据未就绪"
@@ -962,7 +1010,7 @@ export function SeasonalAnalysisPage() {
                 : "等季度日销与库存对齐后核实零动销。"
             }
           />
-        ) : !shown.items.length ? (
+        ) : !detailData.items.length ? (
           <StockListState
             icon={Search}
             title="当前条件下没有商品"
@@ -973,11 +1021,14 @@ export function SeasonalAnalysisPage() {
             }
           />
         ) : (
-          <div className="min-h-80 overflow-x-auto">
-            <table className="w-full text-left text-xs">
+          <div className="min-h-80 overflow-x-auto [overflow-anchor:none]">
+            <table
+              className="w-full table-fixed text-left text-xs"
+              style={{ minWidth: detailTableMinWidth }}
+            >
               <thead className="border-y bg-muted/35 text-muted-foreground">
                 <tr>
-                  {detailColumns.map(({ label, sortBy, accessibleLabel }) => {
+                  {detailColumns.map(({ label, width, sortBy, accessibleLabel }) => {
                     const direction =
                       sortBy && filters.sort_by === sortBy
                         ? (filters.sort_direction ?? "desc")
@@ -986,6 +1037,7 @@ export function SeasonalAnalysisPage() {
                       <th
                         key={label}
                         scope="col"
+                        style={{ width }}
                         aria-sort={
                           direction === "asc"
                             ? "ascending"
@@ -999,7 +1051,7 @@ export function SeasonalAnalysisPage() {
                           <SortableColumnLabel
                             label={label}
                             accessibleLabel={accessibleLabel}
-                            toggleOnly
+                            mode="single"
                             sortRule={
                               direction
                                 ? { direction, index: 1, total: 1 }
@@ -1016,12 +1068,12 @@ export function SeasonalAnalysisPage() {
                 </tr>
               </thead>
               <tbody>
-                {shown.items.map((item) => (
+                {detailData.items.map((item) => (
                   <tr
                     key={item.id}
                     className="border-b transition-colors last:border-0 hover:bg-muted/20"
                   >
-                    <td className="min-w-44 px-4 py-3">
+                    <td className="px-4 py-3 [overflow-wrap:anywhere]">
                       <div className="flex items-start gap-2.5">
                         <StockProductPhoto item={item} />
                         <div className="min-w-0 flex-1">
@@ -1080,7 +1132,7 @@ export function SeasonalAnalysisPage() {
                     <td className="px-4 py-3 tabular-nums">
                       {number(item.available_quantity)}
                     </td>
-                    <td className="min-w-36 px-4 py-3 align-top whitespace-nowrap tabular-nums">
+                    <td className="px-4 py-3 align-top whitespace-nowrap tabular-nums">
                       {item.inbound_dates?.length ? (
                         <div className="space-y-1">
                           {item.inbound_dates.slice(0, 2).map((day) => (
@@ -1101,13 +1153,13 @@ export function SeasonalAnalysisPage() {
                         </div>
                       ) : (
                         <span className="text-muted-foreground">
-                          {shown.purchase_ready && shown.sales_end
+                          {detailData.purchase_ready && detailData.sales_end
                             ? "暂无入库记录"
                             : "入库数据未就绪"}
                         </span>
                       )}
                     </td>
-                    <td className="max-w-64 min-w-48 px-4 py-3 text-[11px] leading-5 text-muted-foreground">
+                    <td className="px-4 py-3 text-[11px] leading-5 text-muted-foreground [overflow-wrap:anywhere]">
                       {item.pending_reasons.join("；") || "—"}
                     </td>
                   </tr>
@@ -1118,7 +1170,7 @@ export function SeasonalAnalysisPage() {
         )}
         <div className="flex items-center justify-between gap-3 border-t px-4 py-3 text-xs text-muted-foreground">
           <span>
-            共 {data?.total ?? "—"} 款色 · 每页 {data?.page_size ?? 25} 项
+            共 {detailData?.total ?? "—"} 款色 · 每页 {detailData?.page_size ?? 25} 项
           </span>
           <div className="flex items-center gap-2">
             <Button
@@ -1127,7 +1179,7 @@ export function SeasonalAnalysisPage() {
               aria-label="上一页"
               disabled={!data || data.page <= 1 || refreshing}
               onClick={() =>
-                setFilters((current) => ({
+                changeFilters((current) => ({
                   ...current,
                   page: (data?.page ?? 1) - 1,
                 }))
@@ -1136,7 +1188,7 @@ export function SeasonalAnalysisPage() {
               <ChevronLeft className="size-4" aria-hidden="true" />
             </Button>
             <span className="tabular-nums">
-              {filters.page} / {data ? pages : "—"}
+              {shownPage} / {detailData ? pages : "—"}
             </span>
             <Button
               variant="outline"
@@ -1144,7 +1196,7 @@ export function SeasonalAnalysisPage() {
               aria-label="下一页"
               disabled={!data || data.page >= pages || refreshing}
               onClick={() =>
-                setFilters((current) => ({
+                changeFilters((current) => ({
                   ...current,
                   page: (data?.page ?? 1) + 1,
                 }))

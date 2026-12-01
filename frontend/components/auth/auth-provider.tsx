@@ -20,7 +20,6 @@ type AuthContextValue = {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
-const SESSION_CHECK_INTERVAL_MS = 30_000
 
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -98,13 +97,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (pending) recheck = true
       else void checkSession()
     })
-    const interval = window.setInterval(checkVisibleSession, SESSION_CHECK_INTERVAL_MS)
     document.addEventListener("visibilitychange", checkVisibleSession)
     window.addEventListener("focus", checkVisibleSession)
     return () => {
       unsubscribe()
       pending?.abort()
-      window.clearInterval(interval)
       document.removeEventListener("visibilitychange", checkVisibleSession)
       window.removeEventListener("focus", checkVisibleSession)
     }

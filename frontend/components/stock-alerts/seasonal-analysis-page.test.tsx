@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { SeasonalAnalysisPage } from "./seasonal-analysis-page"
 import { clearSessionQueryStates } from "@/lib/session-query-state"
@@ -133,6 +134,11 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+// Radix Select scrolls the focused option into view in the browser.
+if (!HTMLElement.prototype.scrollIntoView) {
+  HTMLElement.prototype.scrollIntoView = () => {}
+}
+
 test("submits draft filters, preserves summary on pagination, and refreshes facts explicitly", async () => {
   render(<SeasonalAnalysisPage />)
   await screen.findByText("SYNTHETIC-1")
@@ -158,25 +164,40 @@ test("submits draft filters, preserves summary on pagination, and refreshes fact
   await waitFor(() => expect(load.mock.calls.at(-1)?.[1]?.refresh).toBe(true))
 })
 
-test("sorts from the first page and preserves the selected order when searching", async () => {
+test("keeps the table in place while cycling through descending, ascending and default order", async () => {
   render(<SeasonalAnalysisPage />)
   await screen.findByText("SYNTHETIC-1")
   fireEvent.click(screen.getByRole("button", { name: "下一页" }))
   await screen.findByText("SYNTHETIC-2")
 
+  const detail = screen.getByRole("region", { name: "新品商品明细" })
+  const table = within(detail).getByRole("table")
   const sorter = () => screen.getByRole("button", { name: /按净销排序/ })
-  fireEvent.click(sorter())
-  await screen.findByText("SYNTHETIC-1")
+  const sortButton = sorter()
+  sortButton.focus()
+  const pending = deferred()
+  load.mockReturnValueOnce(pending.promise)
+  fireEvent.click(sortButton)
+  await waitFor(() => expect(load).toHaveBeenCalledTimes(3))
+  expect(sorter()).toBe(sortButton)
+  expect(sortButton).toHaveFocus()
+  expect(within(table).getByText("SYNTHETIC-2")).toBeVisible()
+  expect(screen.getByText("正在更新排序…")).toBeVisible()
+  expect(screen.getByRole("button", { name: "查询" })).toBeVisible()
   expect(load.mock.lastCall?.[0]).toMatchObject({
     page: 1,
     sort_by: "net_sales",
     sort_direction: "desc",
   })
-  expect(sorter().closest("th")).toHaveAttribute("aria-sort", "descending")
+  await act(async () => pending.resolve(response()))
+  await within(table).findByText("SYNTHETIC-1")
+  expect(sorter()).toBe(sortButton)
+  expect(sortButton.closest("th")).toHaveAttribute("aria-sort", "descending")
 
-  fireEvent.click(sorter())
-  await screen.findByText("SYNTHETIC-1")
-  expect(sorter().closest("th")).toHaveAttribute("aria-sort", "ascending")
+  fireEvent.click(sortButton)
+  await waitFor(() => expect(screen.getByRole("button", { name: "查询" })).toBeEnabled())
+  expect(sortButton.closest("th")).toHaveAttribute("aria-sort", "ascending")
+  expect(sortButton).toHaveAccessibleName(/点击取消排序/)
 
   fireEvent.change(screen.getByLabelText("商品搜索"), {
     target: { value: "SYNTHETIC" },
@@ -189,6 +210,49 @@ test("sorts from the first page and preserves the selected order when searching"
     sort_by: "net_sales",
     sort_direction: "asc",
   })
+
+  const restored = deferred()
+  load.mockReturnValueOnce(restored.promise)
+  fireEvent.click(sorter())
+  await waitFor(() => expect(load).toHaveBeenCalledTimes(6))
+  expect(load.mock.lastCall?.[0]).toMatchObject({
+    page: 1,
+    query: "SYNTHETIC",
+  })
+  expect(load.mock.lastCall?.[0]).not.toHaveProperty("sort_by")
+  expect(load.mock.lastCall?.[0]).not.toHaveProperty("sort_direction")
+  const result = response()
+  result.items[0].sku = "DEFAULT-ORDER"
+  await act(async () => restored.resolve(result))
+  expect(screen.getByText("DEFAULT-ORDER")).toBeVisible()
+  expect(sorter().closest("th")).not.toHaveAttribute("aria-sort")
+  expect(sorter()).toHaveAttribute("aria-pressed", "false")
+})
+
+test("can cancel sorting while earlier sort requests are still pending", async () => {
+  render(<SeasonalAnalysisPage />)
+  await screen.findByText("SYNTHETIC-1")
+  const sortButton = screen.getByRole("button", { name: /按净销排序/ })
+  const descending = deferred()
+  const ascending = deferred()
+  load.mockReturnValueOnce(descending.promise).mockReturnValueOnce(ascending.promise)
+
+  fireEvent.click(sortButton)
+  await waitFor(() => expect(load.mock.lastCall?.[0].sort_direction).toBe("desc"))
+  fireEvent.click(sortButton)
+  await waitFor(() => expect(load.mock.lastCall?.[0].sort_direction).toBe("asc"))
+  fireEvent.click(sortButton)
+  await waitFor(() => expect(screen.getByRole("button", { name: "查询" })).toBeEnabled())
+  expect(sortButton).toHaveAttribute("aria-pressed", "false")
+
+  const outOfOrder = response()
+  outOfOrder.items[0].sku = "SUPERSEDED-SORT"
+  await act(async () => {
+    ascending.resolve(outOfOrder)
+    descending.resolve(outOfOrder)
+  })
+  expect(screen.getByText("SYNTHETIC-1")).toBeVisible()
+  expect(screen.queryByText("SUPERSEDED-SORT")).not.toBeInTheDocument()
 })
 
 test("switches cohorts and order filters without changing committed search", async () => {
@@ -272,10 +336,24 @@ test("loads one product review on demand and opens the purchase receipt detail",
     receipt_end: "2026-11-16",
     sales: {
       start: "2026-10-01",
-      end: "2026-11-16",
+      end: "2026-10-20",
       first_sale_date: "2026-10-03",
-      missing_days: 0,
+      missing_days: 1,
       channels: [{ channel: "唯品", gross_sales: 10, net_sales: 9 }],
+      windows: [1, 3, 5, 7, 15, 30].map((days) => ({
+        days,
+        start: `2026-10-${String(Math.max(1, 21 - days)).padStart(2, "0")}`,
+        end: "2026-10-20",
+        elapsed_days: Math.min(days, 20),
+        missing_days: days >= 7 ? 1 : 0,
+        channels: days === 1 || days >= 7 ? [] : [
+          { channel: "唯品", gross_sales: days === 3 ? 4 : 10, net_sales: days === 3 ? 3 : 9 },
+        ],
+      })),
+      daily: [
+        { date: "2026-10-17", channel: "唯品", gross_sales: 6, net_sales: 6 },
+        { date: "2026-10-18", channel: "唯品", gross_sales: 4, net_sales: 3 },
+      ],
     },
     receipts: {
       total: 1,
@@ -303,14 +381,33 @@ test("loads one product review on demand and opens the purchase receipt detail",
   })
   expect(await within(dialog).findByText("IN-024")).toBeVisible()
   expect(within(dialog).getByText("未提供")).toBeVisible()
-  expect(within(dialog).getByText("唯品")).toBeVisible()
-  expect(within(dialog).getByText("2026-10-03")).toBeVisible()
+  expect(within(dialog).getByText("2026-10-03", { selector: "dd" })).toBeVisible()
   expect(review).toHaveBeenCalledWith(
     expect.objectContaining({ brand: "cbanner_mens" }),
     1,
     1,
     expect.any(AbortSignal)
   )
+  const sales = within(within(dialog).getByRole("region", { name: "各渠道销量" }))
+  for (const days of [1, 3, 5, 7, 15, 30]) {
+    expect(sales.getByRole("button", { name: `近${days}天` })).toBeVisible()
+  }
+  fireEvent.click(sales.getByRole("button", { name: "近1天" }))
+  expect(sales.getByText("2026-10-20")).toBeVisible()
+  expect(sales.getByText("所选区间暂无销售或退回记录。")).toBeVisible()
+  fireEvent.click(sales.getByRole("button", { name: "近3天" }))
+  expect(sales.getByRole("button", { name: "近3天" })).toHaveAttribute("aria-pressed", "true")
+  expect(sales.getByText("2026-10-18 至 2026-10-20")).toBeVisible()
+  expect(within(sales.getByRole("table", { name: "渠道合计" })).getByRole("row", { name: "唯品 4 3" })).toBeVisible()
+  const dailyDetails = sales.getByText("按日明细").closest("details")!
+  dailyDetails.open = true
+  expect(within(dailyDetails).getByText("2026-10-18")).toBeVisible()
+  expect(within(dailyDetails).queryByText("2026-10-17")).not.toBeInTheDocument()
+  fireEvent.click(sales.getByRole("button", { name: "近7天" }))
+  expect(sales.getByText("日销缺少 1 天，渠道合计暂不可核实。")).toBeVisible()
+  fireEvent.click(sales.getByRole("button", { name: "近30天" }))
+  expect(sales.getByText("未满 30 天，当前覆盖 20 天")).toBeVisible()
+  expect(review).toHaveBeenCalledTimes(1)
   fireEvent.click(within(dialog).getByRole("button", { name: "关闭复盘" }))
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
   expect(load).toHaveBeenCalledTimes(1)
@@ -380,9 +477,9 @@ test("keeps missing launch dates separate from confirmed zero sales", async () =
 })
 
 test.each([
-  ["品牌", "smiley"],
-  ["上市年份", "2025"],
-  ["上市季度", "2"],
+  ["品牌", "笑脸"],
+  ["上市年份", "2025年"],
+  ["上市季度", "第2季度"],
   ["季节", "冬"],
   ["商品搜索", "another product"],
 ])("hides old analysis while querying a new %s scope", async (label, value) => {
@@ -396,7 +493,19 @@ test.each([
   await screen.findByText("SYNTHETIC-1")
   const pending = deferred()
   load.mockReturnValueOnce(pending.promise)
-  fireEvent.change(screen.getByLabelText(label), { target: { value } })
+  if (label === "商品搜索") {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } })
+  } else {
+    const user = userEvent.setup()
+    const trigger = screen.getByRole("combobox", { name: label })
+    trigger.focus()
+    await user.keyboard("{Enter}")
+    expect(await screen.findByRole("listbox")).toBeVisible()
+    fireEvent.click(screen.getByRole("option", { name: value }))
+    expect(trigger).toHaveTextContent(value)
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument()
+  }
+  expect(load).toHaveBeenCalledTimes(1)
   fireEvent.click(screen.getByRole("button", { name: "查询" }))
   await waitFor(() => expect(load).toHaveBeenCalledTimes(2))
 

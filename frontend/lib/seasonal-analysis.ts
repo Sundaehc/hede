@@ -102,6 +102,8 @@ export type SeasonalResponse = {
   purchase_ready: boolean
 }
 
+type SeasonalChannelSales = { channel: string; gross_sales: number; net_sales: number }
+
 export type SeasonalItemReview = {
   first_inbound_date: string | null
   launch_date: string | null
@@ -112,7 +114,16 @@ export type SeasonalItemReview = {
     end: string | null
     first_sale_date: string | null
     missing_days: number | null
-    channels: Array<{ channel: string; gross_sales: number; net_sales: number }>
+    channels: SeasonalChannelSales[]
+    windows?: Array<{
+      days: number
+      start: string
+      end: string
+      elapsed_days: number
+      missing_days: number
+      channels: SeasonalChannelSales[]
+    }>
+    daily?: Array<SeasonalChannelSales & { date: string }>
   }
   receipts: {
     quantity: string

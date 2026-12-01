@@ -12,6 +12,7 @@ from storage.seasonal_analysis_facts import _catalog, _indexed_sales_codes, _rec
 from storage.stock_alert_facts import _sales_dates
 
 RECEIPT_PAGE_SIZE = 20
+SALES_WINDOW_DAYS = (1, 3, 5, 7, 15, 30)
 
 
 def _receipts(connection, matcher, key, goods_codes, start, end, page, show_numbers):
@@ -53,32 +54,42 @@ def _receipts(connection, matcher, key, goods_codes, start, end, page, show_numb
             "items": [dict(row) | {"quantity": str(row["quantity"])} for row in rows]}
 
 
+def _channel_totals(daily, start):
+    totals = defaultdict(lambda: [0, 0])
+    for (day, channel), (gross, net) in daily.items():
+        if day >= start:
+            totals[channel][0] += gross
+            totals[channel][1] += net
+    return [{"channel": name, "gross_sales": gross, "net_sales": net}
+            for name, (gross, net) in sorted(totals.items(), key=lambda pair: (-pair[1][0], pair[0]))]
+
+
 def _channel_sales(connection, inspector, matcher, key, start, end):
-    result = {"start": start, "end": end, "first_sale_date": None, "missing_days": None, "channels": []}
+    result = {"start": start, "end": end, "first_sale_date": None, "missing_days": None,
+              "channels": [], "windows": [], "daily": []}
     if not start or not end or start > end:
+        return result
+    codes = matcher.source_codes((key,))
+    if not codes:
         return result
     sources = ("jst_daily_sales", "vip_daily_sales")
     date_sets = [set(_sales_dates(connection, name, end, start)) for name in sources]
     covered = date_sets[0] & date_sets[1]
-    result["missing_days"] = (end-start).days+1-len(covered)
-    codes = matcher.source_codes((key,))
-    if not codes:
-        result["missing_days"] = None
-        return result
+    result["missing_days"] = (end - start).days + 1 - len(covered)
     mappings = {}
     if inspector.has_table("product_goods_shop_channel_mappings"):
         for shop, channel in connection.execute(text("SELECT shop_name, channel FROM product_goods_shop_channel_mappings WHERE brand=:brand"), {"brand": key[0]}):
             if shop_channel_key(shop):
                 mappings[shop_channel_key(shop)] = platform_name(channel)
     params = {"start": start, "end": end, "codes": _indexed_sales_codes(matcher, (key,), codes)}
-    totals = defaultdict(lambda: [0, 0])
+    daily = defaultdict(lambda: [0, 0])
     vip_dates = set()
     positive_dates = set()
     def add(channel, day, gross, net):
         if not gross and not net:
             return
-        totals[channel][0] += gross
-        totals[channel][1] += net
+        daily[day, channel][0] += gross
+        daily[day, channel][1] += net
         if gross > 0:
             positive_dates.add(day)
 
@@ -109,8 +120,19 @@ def _channel_sales(connection, inspector, matcher, key, start, end):
     if first and all(first - timedelta(days=n) in covered
                      for n in range((first-start).days+1)):
         result["first_sale_date"] = first
-    result["channels"] = [{"channel": name, "gross_sales": gross, "net_sales": net}
-                          for name, (gross, net) in sorted(totals.items(), key=lambda pair: (-pair[1][0], pair[0]))]
+    result["channels"] = _channel_totals(daily, start)
+    for days in SALES_WINDOW_DAYS:
+        window_start = max(start, end - timedelta(days=days - 1))
+        elapsed_days = (end - window_start).days + 1
+        missing_days = elapsed_days - sum(day >= window_start for day in covered)
+        result["windows"].append({
+            "days": days, "start": window_start, "end": end, "elapsed_days": elapsed_days,
+            "missing_days": missing_days, "channels": [] if missing_days else _channel_totals(daily, window_start),
+        })
+    result["daily"] = [
+        {"date": day, "channel": channel, "gross_sales": gross, "net_sales": net}
+        for (day, channel), (gross, net) in sorted(daily.items()) if day in covered and (gross or net)
+    ]
     return result
 
 

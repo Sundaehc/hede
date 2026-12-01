@@ -48,6 +48,7 @@ backend/tests/*
 !backend/tests/test_stock_portfolio.py
 !backend/tests/test_stock_portfolio_postgres.py
 !backend/tests/test_stock_phase_two.py
+!backend/tests/test_seasonal_item_review.py
 !backend/tests/test_stock_quality_reports.py
 !backend/tests/test_stock_quality_report_audit.py
 tmp/

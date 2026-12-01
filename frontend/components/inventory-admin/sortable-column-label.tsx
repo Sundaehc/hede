@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils"
 type SortableColumnLabelProps = {
   label: string
   accessibleLabel?: string
-  toggleOnly?: boolean
+  mode?: "multi" | "single" | "toggle"
   sortRule?: {
     direction: "asc" | "desc"
     index: number
@@ -20,7 +20,7 @@ type SortableColumnLabelProps = {
 export function SortableColumnLabel({
   label,
   accessibleLabel = label,
-  toggleOnly = false,
+  mode = "multi",
   sortRule,
   onClick,
 }: SortableColumnLabelProps) {
@@ -34,7 +34,7 @@ export function SortableColumnLabel({
       ? "点击按此列降序"
       : sortRule.direction === "desc"
         ? "点击切换升序"
-        : toggleOnly ? "点击切换降序" : "点击取消排序"
+        : mode === "toggle" ? "点击切换降序" : "点击取消排序"
 
   const description = `${accessibleLabel}：${currentState}；${nextAction}`
 
@@ -44,7 +44,7 @@ export function SortableColumnLabel({
       onClick={onClick}
       aria-pressed={active}
       aria-label={description}
-      title={toggleOnly ? description : `${description}；按住上档键点击可追加或切换多列排序`}
+      title={mode === "multi" ? `${description}；按住上档键点击可追加或切换多列排序` : description}
       className={cn(
         "group/sort -mx-1.5 -my-1 inline-flex h-6 max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-md border px-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
         active

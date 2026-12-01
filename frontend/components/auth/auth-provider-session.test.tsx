@@ -27,23 +27,28 @@ afterEach(() => {
   window.localStorage.clear()
 })
 
-test("detects a revoked session on the next visible-page check and retains it through temporary failures", async () => {
+test("checks on return or focus without polling a visible idle page", async () => {
   vi.useFakeTimers()
-  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
   const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(response())
     .mockResolvedValueOnce(response(503)).mockResolvedValueOnce(response(401))
   renderSession()
   await act(async () => {})
   expect(screen.getByText(employee.display_name)).toBeVisible()
 
-  await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
+  expect(fetch).toHaveBeenCalledTimes(1)
+
+  visibility.mockReturnValue("hidden")
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")) })
   expect(fetch).toHaveBeenCalledTimes(1)
   visibility.mockReturnValue("visible")
   await act(async () => { document.dispatchEvent(new Event("visibilitychange")) })
   expect(fetch).toHaveBeenCalledTimes(2)
   expect(screen.getByText(employee.display_name)).toBeVisible()
 
-  await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+  await act(async () => { window.dispatchEvent(new Event("focus")) })
+  expect(fetch).toHaveBeenCalledTimes(3)
   expect(screen.getByText("请重新登录")).toBeVisible()
 })
 
