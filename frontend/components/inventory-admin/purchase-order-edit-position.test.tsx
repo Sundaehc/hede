@@ -80,6 +80,46 @@ beforeEach(() => {
 
 afterEach(cleanup)
 
+test("shows separate purchase quantity totals for the current page and all filtered results", async () => {
+  listMock.mockImplementation(async ({ page, summary }) => {
+    const item = summary ? order(17, "筛选采购单") : initial[page - 1]
+    const quantity = summary ? "12" : page === 2 ? "45" : item.total_count
+    return {
+      items: [{ ...item, total_count: quantity }],
+      total: summary ? 1 : 25,
+      totals: {
+        current_page: { total_count: quantity, amount: "999" },
+        all: { total_count: summary ? quantity : "750", amount: summary ? "999" : "24975" },
+      },
+    }
+  })
+
+  const user = userEvent.setup()
+  render(<InventoryPage mode="purchase-orders" />)
+  const table = (await screen.findByText("PO-20")).closest("table")!
+  const pageTotalRow = within(table).getByRole("row", { name: /当前页合计/ }) as HTMLTableRowElement
+  const allTotalRow = within(table).getByRole("row", { name: /全部合计/ }) as HTMLTableRowElement
+  expect(pageTotalRow.cells[1]).toBe(within(pageTotalRow).getByRole("rowheader", { name: "当前页合计" }))
+  expect(allTotalRow.cells[1]).toBe(within(allTotalRow).getByRole("rowheader", { name: "全部合计" }))
+  const quantityColumnIndex = within(table).getByRole("button", { name: /采购数量/ }).closest("th")!.cellIndex
+  const pageQuantityCell = pageTotalRow.cells[quantityColumnIndex]
+  const allQuantityCell = allTotalRow.cells[quantityColumnIndex]
+  expect(pageQuantityCell).toHaveTextContent(/^30$/)
+  expect(allQuantityCell).toHaveTextContent(/^750$/)
+
+  await user.click(screen.getByLabelText("Go to next page"))
+  await within(table).findByText("PO-19")
+  expect(pageQuantityCell).toHaveTextContent(/^45$/)
+  expect(allQuantityCell).toHaveTextContent(/^750$/)
+
+  const filters = within(screen.getByRole("form", { name: "采购单筛选" }))
+  await user.type(filters.getByRole("textbox", { name: "备注" }), "筛选采购单")
+  await user.click(filters.getByRole("button", { name: "搜索" }))
+  await within(table).findByText("PO-17")
+  expect(pageQuantityCell).toHaveTextContent(/^12$/)
+  expect(allQuantityCell).toHaveTextContent(/^12$/)
+})
+
 function DetailSaveAction() {
   const refresh = usePurchaseListRefresh()
   return <button onClick={() => refresh?.()}>明细保存成功</button>

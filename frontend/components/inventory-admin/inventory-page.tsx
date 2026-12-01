@@ -2824,6 +2824,26 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
                     )
                   })}
                 </tbody>
+                {isPurchaseOrderTab && !isPurchaseDetailSearch && !error && (
+                  <tfoot className="border-t-2 border-border bg-muted/60 font-medium">
+                    {[
+                      { label: "当前页合计", quantity: inventoryTotals.current_page.total_count },
+                      { label: "全部合计", quantity: inventoryTotals.all.total_count },
+                    ].map(({ label, quantity }) => (
+                      <tr key={label}>
+                        <td className="px-4 py-3" />
+                        {tableColumnKeys.map((columnKey) => columnKey === "document_number" ? (
+                          <th key={columnKey} scope="row" className="whitespace-nowrap px-4 py-3 text-left font-medium">{label}</th>
+                        ) : (
+                          <td key={columnKey} className="whitespace-nowrap px-4 py-3 text-right font-mono tabular-nums">
+                            {columnKey === "total_count" && (isLoading ? "—" : quantity)}
+                          </td>
+                        ))}
+                        <td className="sticky right-0 border-l border-border bg-muted/60 px-4 py-3" />
+                      </tr>
+                    ))}
+                  </tfoot>
+                )}
                 {!isPurchaseOrderTab && !isPurchaseDetailSearch && (
                   <tfoot className="border-t-2 border-border bg-muted/60 font-medium">
                     <tr>

@@ -42,7 +42,7 @@ SERVICE_DESCRIPTION = "接收 Hede 系统鞋盒标签并发送到本机 TSC 打�
 CONFIG_FILE_NAME = "config.json"
 PRINT_JOB_RETENTION_SECONDS = 3600
 MAX_TRACKED_PRINT_JOBS = 512
-PRINT_BATCH_SIZE = 8
+PRINT_BATCH_SIZE = 2
 LABEL_INTERVAL_SECONDS = 0.62
 PRINT_DISPATCH_TIMEOUT_SECONDS = 900
 QUEUE_POLL_INTERVAL_SECONDS = 0.2
@@ -63,6 +63,8 @@ class PrintJob:
     has_unsent_batches: bool = False
     printer_name: str | None = None
     spooler_id: int | None = None
+    tray_cancel_status: str | None = None
+    tray_cancel_running: bool = False
 
     @property
     def document_name(self) -> str:
@@ -75,8 +77,9 @@ class PrintJobRegistry:
         self.dispatch_lock = threading.Lock()
         self.jobs: dict[tuple[str | None, str], PrintJob] = {}
         self.current_tray_id: str | None = None
-        self.tray_job: PrintJob | None = None
+        self.last_tray_id: str | None = None
         self.tray_jobs: dict[str, tuple[str | None, str]] = {}
+        self.tray_cancel_slots = threading.BoundedSemaphore(2)
 
     def _get_or_create(self, request_id: str, origin: str | None) -> PrintJob:
         key = (origin, request_id)
@@ -107,10 +110,8 @@ class PrintJobRegistry:
             job.cancelled.set()
         return self._cancel_job(job, known=known)
 
-    def _cancel_job(self, job: PrintJob, *, known: bool = True, from_tray: bool = False) -> str:
+    def _cancel_job(self, job: PrintJob, *, known: bool = True) -> str:
         with self.lock:
-            if from_tray and job is not self.tray_job and not job.cancelled.is_set():
-                return "not_in_queue"
             job.cancelled.set()
             printer_name, spooler_id = job.printer_name, job.spooler_id
             has_unsent_batches = job.has_unsent_batches
@@ -127,13 +128,12 @@ class PrintJobRegistry:
         with self.lock:
             self.tray_jobs[token] = (job.origin, job.request_id)
             self.current_tray_id = token
-            self.tray_job = job
+            self.last_tray_id = token
         try:
             yield
         finally:
             with self.lock:
                 self.current_tray_id = None
-                self.tray_job = None
                 job.has_unsent_batches = False
 
     def cancel_from_tray(self, token: str) -> str:
@@ -142,7 +142,44 @@ class PrintJobRegistry:
             if key is None:
                 return "not_received"
             job = self.jobs[key]
-        return self._cancel_job(job, from_tray=True)
+            if time.monotonic() - job.created_at >= PRINT_JOB_RETENTION_SECONDS:
+                return "not_received"
+            if token != self.last_tray_id and not job.cancelled.is_set():
+                return "not_in_queue"
+            job.cancelled.set()
+            if job.tray_cancel_running:
+                return "queue_pending"
+            if job.tray_cancel_status in {"cancelled", "not_in_queue", "remaining_cancelled"}:
+                return job.tray_cancel_status
+            if job.printer_name is None or job.spooler_id is None:
+                job.tray_cancel_status = "cancelled"
+                return "cancelled"
+            if not self.tray_cancel_slots.acquire(blocking=False):
+                job.tray_cancel_status = "queue_unconfirmed"
+                return job.tray_cancel_status
+            job.tray_cancel_status = "queue_pending"
+            job.tray_cancel_running = True
+            worker = threading.Thread(target=self._cancel_tray_queue, args=(job,), daemon=True)
+            try:
+                worker.start()
+            except RuntimeError:
+                self.tray_cancel_slots.release()
+                job.tray_cancel_running = False
+                job.tray_cancel_status = "queue_unconfirmed"
+            return job.tray_cancel_status
+
+    def _cancel_tray_queue(self, job: PrintJob) -> None:
+        status = "queue_unconfirmed"
+        try:
+            status = self._cancel_job(job)
+        except OSError:
+            logging.getLogger(SERVICE_NAME).exception("Windows 未能确认撤销托盘打印任务")
+        finally:
+            with self.lock:
+                job.tray_cancel_status = status
+                job.tray_cancel_running = False
+                self.tray_cancel_slots.release()
+            logging.getLogger(SERVICE_NAME).info("托盘 Windows 作业撤销结果：%s", status)
 
 
 def _request_id(payload: dict[str, Any], *, required: bool = False) -> str | None:
@@ -718,16 +755,23 @@ class PrintAgentServer(ThreadingHTTPServer):
 
     def tray_status(self) -> dict[str, Any]:
         with self.tray_lock, self.print_jobs.lock:
+            registry = self.print_jobs
             status = {"printer": self.tray_printer, "active_prints": self.active_prints}
-            if self.print_jobs.current_tray_id:
-                status["current_job"] = self.print_jobs.current_tray_id
+            if registry.current_tray_id:
+                status["current_job"] = registry.current_tray_id
+            key = registry.tray_jobs.get(registry.last_tray_id)
+            if key is not None:
+                job = registry.jobs[key]
+                if time.monotonic() - job.created_at < PRINT_JOB_RETENTION_SECONDS:
+                    status["last_job"] = registry.last_tray_id
+                    status["cancel_status"] = job.tray_cancel_status
             return status
 
 
 class PrintAgentHandler(BaseHTTPRequestHandler):
     server: PrintAgentServer
     protocol_version = "HTTP/1.1"
-    server_version = "HedePrintAgent/1.4"
+    server_version = "HedePrintAgent/1.5"
 
     def _origin(self) -> str | None:
         return self.headers.get("Origin")
@@ -855,6 +899,8 @@ class PrintAgentHandler(BaseHTTPRequestHandler):
             request_id = _request_id(payload, required=self.path != "/print")
             if self.path == "/tray-cancel":
                 status = self.server.print_jobs.cancel_from_tray(request_id)
+                if status != "not_received":
+                    logging.getLogger(SERVICE_NAME).info("托盘撤销打印：%s", status)
                 self._send_json(200, {"ok": True, "status": status})
                 return
             if self.path == "/cancel":

@@ -43,6 +43,8 @@ internal sealed class PrintTrayContext : ApplicationContext
     private StatusSnapshot current;
     private StatusSnapshot retry;
     private StatusSnapshot menuTarget;
+    private StatusSnapshot lastCancel;
+    private string lastCancelResult;
     private bool checking;
     private bool cancelling;
 
@@ -75,8 +77,15 @@ internal sealed class PrintTrayContext : ApplicationContext
         try
         {
             current = await Task.Run(() => ReadStatus());
+            if (lastCancel != null && current.JobId == lastCancel.JobId && !string.IsNullOrEmpty(current.CancelStatus))
+            {
+                lastCancelResult = current.CancelStatus;
+                retry = CanRetry(lastCancelResult) ? lastCancel : null;
+            }
             printer = current.Printer;
-            UpdateDisplay(current.Message);
+            string message = current.IsActive && (lastCancel == null || current.JobId != lastCancel.JobId)
+                ? current.Message : CancelMessage(lastCancelResult) ?? current.Message;
+            UpdateDisplay(cancelling ? "正在发出取消请求…" : message);
         }
         finally
         {
@@ -108,14 +117,14 @@ internal sealed class PrintTrayContext : ApplicationContext
             {
                 return new StatusSnapshot(state.printer, state.active_prints > 0
                     ? "有 " + state.active_prints + " 个中台打印任务正在处理" : "中台暂无正在发送的任务",
-                    port, state.current_job);
+                    port, state.current_job ?? state.last_job, state.current_job != null, state.cancel_status);
             }
         }
         catch (WebException) { }
         catch (IOException) { }
         catch (ArgumentException) { }
         catch (InvalidOperationException) { }
-        return new StatusSnapshot(name, "未连接到本机打印服务", port, null);
+        return new StatusSnapshot(name, "未连接到本机打印服务", port, null, false, null);
     }
 
     private static HttpWebRequest LocalRequest(int port, string path, int timeout)
@@ -135,30 +144,15 @@ internal sealed class PrintTrayContext : ApplicationContext
 
         cancelling = true;
         cancel.Enabled = false;
+        UpdateDisplay("正在发出取消请求…");
         try
         {
-            string result = await Task.Run(() => SendCancel(target));
-            retry = result == "queue_pending" ? target : null;
-            string message;
-            switch (result)
-            {
-                case "cancelled":
-                case "remaining_cancelled":
-                    message = "已停止发送剩余标签。若仍在出纸，请按打印机机身的暂停键。";
-                    break;
-                case "queue_pending":
-                    message = "已停止发送后续标签，Windows 仍在撤销当前批次。可以在托盘重试取消。";
-                    break;
-                case "not_received":
-                case "not_in_queue":
-                    message = "该任务已结束或已离开队列。若仍在出纸，请按打印机机身的暂停键。";
-                    break;
-                default:
-                    retry = target;
-                    tray.ShowBalloonTip(4000, "取消未确认", "请从托盘重试。若仍在出纸，请先按打印机机身的暂停键。", ToolTipIcon.Warning);
-                    return;
-            }
-            tray.ShowBalloonTip(4000, "Hede 打印", message, ToolTipIcon.Info);
+            lastCancel = target;
+            lastCancelResult = await Task.Run(() => SendCancel(target)) ?? "request_unconfirmed";
+            retry = CanRetry(lastCancelResult) ? target : null;
+            string message = CancelMessage(lastCancelResult) ?? CancelMessage("request_unconfirmed");
+            UpdateDisplay(message);
+            tray.ShowBalloonTip(4000, "Hede 打印", message + "若仍在出纸，请按打印机机身暂停键。", ToolTipIcon.Info);
         }
         finally
         {
@@ -169,10 +163,33 @@ internal sealed class PrintTrayContext : ApplicationContext
 
     private StatusSnapshot UpdateCancelMenu()
     {
-        bool hasCurrent = current != null && !string.IsNullOrEmpty(current.JobId);
-        cancel.Enabled = !cancelling && (hasCurrent || retry != null);
-        cancel.Text = !hasCurrent && retry != null ? "重试取消上一任务" : "取消当前中台打印";
-        return hasCurrent ? current : retry;
+        bool active = current != null && current.IsActive;
+        StatusSnapshot target = active ? current : retry ?? current;
+        if (target != null && lastCancel != null && target.JobId == lastCancel.JobId && !CanRetry(lastCancelResult))
+            target = null;
+        cancel.Enabled = !cancelling && target != null && !string.IsNullOrEmpty(target.JobId);
+        cancel.Text = active ? "取消当前中台打印" : retry != null ? "重试取消上一任务" : "取消最近一次中台打印";
+        return target;
+    }
+
+    private static bool CanRetry(string result)
+    {
+        return result == "queue_pending" || result == "queue_unconfirmed" || result == "request_unconfirmed";
+    }
+
+    private static string CancelMessage(string result)
+    {
+        switch (result)
+        {
+            case "cancelled": return "已取消本次任务。";
+            case "remaining_cancelled": return "已停止后续发送，当前批次已离开 Windows 队列。";
+            case "queue_pending": return "已停止后续发送，等待 Windows 删除。";
+            case "queue_unconfirmed": return "已停止后续发送，Windows 未确认删除，可以重试。";
+            case "not_received":
+            case "not_in_queue": return "该任务已结束或已离开队列。";
+            case "request_unconfirmed": return "未收到取消确认，可以重试。";
+            default: return null;
+        }
     }
 
     private static string SendCancel(StatusSnapshot target)
@@ -308,6 +325,8 @@ internal sealed class PrintTrayContext : ApplicationContext
         public string printer { get; set; }
         public int active_prints { get; set; }
         public string current_job { get; set; }
+        public string last_job { get; set; }
+        public string cancel_status { get; set; }
     }
 
     private sealed class CancelStatus
@@ -322,13 +341,17 @@ internal sealed class PrintTrayContext : ApplicationContext
         public readonly string Message;
         public readonly int Port;
         public readonly string JobId;
+        public readonly bool IsActive;
+        public readonly string CancelStatus;
 
-        public StatusSnapshot(string printer, string message, int port, string jobId)
+        public StatusSnapshot(string printer, string message, int port, string jobId, bool isActive, string cancelStatus)
         {
             Printer = printer;
             Message = message;
             Port = port;
             JobId = jobId;
+            IsActive = isActive;
+            CancelStatus = cancelStatus;
         }
     }
 }
