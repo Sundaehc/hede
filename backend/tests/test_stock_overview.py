@@ -96,6 +96,7 @@ def test_overview_explains_negative_stock_and_size_mismatches(monkeypatch):
         )""")
         conn.exec_driver_sql("CREATE TABLE jst_daily_sales (sales_date date)")
         conn.exec_driver_sql("CREATE TABLE vip_daily_sales (sales_date date)")
+        conn.exec_driver_sql("CREATE TABLE jst_daily_stock (stock_date_value date, product_code text, available_qty int)")
         conn.exec_driver_sql("""CREATE TABLE factory_channel_sales_daily_summaries (
             sales_date date, brand text, match_status text, channel_group text, product_code text, quantity int
         )""")
@@ -117,8 +118,18 @@ def test_overview_explains_negative_stock_and_size_mismatches(monkeypatch):
         conn.execute(text("""INSERT INTO factory_channel_sales_daily_summaries (sales_date,brand,match_status)
             VALUES (:day,:brand,'date_marker')"""), coverage)
         conn.execute(text("""INSERT INTO factory_channel_sales_daily_summaries VALUES
-            (:day,:brand,'matched','traditional','SHOE3',30)"""), {"day": end, "brand": BRAND})
+            (:day,:brand,'matched','traditional','SHOE3',30),
+            (:day,:brand,'matched','traditional','SHOE1',30)"""), {"day": end, "brand": BRAND})
         recent = replenishment_store._load(conn, None, BRAND, TODAY, 30, overview=True)
+        conn.execute(text("INSERT INTO jst_daily_stock VALUES (:day,'SHOE1',300)"), {"day": TODAY})
+        tomorrow = TODAY + timedelta(days=1)
+        conn.execute(text("UPDATE jst_full_stock SET sync_date = :day"), {"day": tomorrow})
+        conn.execute(text("INSERT INTO jst_daily_sales VALUES (:day)"), {"day": TODAY})
+        conn.execute(text("INSERT INTO vip_daily_sales VALUES (:day)"), {"day": TODAY})
+        previous = replenishment_store._load(conn, None, BRAND, tomorrow, 30, overview=True, use_aligned_snapshot=True)
+        conn.execute(text("""INSERT INTO factory_channel_sales_daily_summaries (sales_date,brand,match_status)
+            VALUES (:day,:brand,'date_marker')"""), {"day": TODAY, "brand": BRAND})
+        updated = replenishment_store._load(conn, None, BRAND, tomorrow, 30, overview=True, use_aligned_snapshot=True)
     engine.dispose()
 
     result = build(recent, {**recent, "items": []})
@@ -134,6 +145,18 @@ def test_overview_explains_negative_stock_and_size_mismatches(monkeypatch):
     assert replenishment["available_quantity"] == -2
     assert replenishment["sizes"][0]["available"] == 0
     assert result["sources"]["scope_complete"] is True
+    fallback = build_overview(previous, history(previous), {}, SUPPLIERS, tomorrow)
+    assert fallback["sources"]["historical"] and not fallback["sources"]["aligned"]
+    assert not fallback["sources"]["stock_detail_available"]
+    assert fallback["sources"]["stock_date"] == TODAY.isoformat()
+    assert fallback["sources"]["sales_end"] == end.isoformat()
+    assert fallback["inventory"]["available"] == 300
+    assert fallback["inventory"]["total_30"] == 60
+    assert fallback["inventory"]["coverage_days"] is None  # Another selling SKU is missing from the historical stock file.
+    pending, = fallback["recommendations"]
+    assert pending["id"] == 3 and "缺少该商品的库存快照明细" in pending["reason"]
+    current = build_overview(updated, history(updated), {}, SUPPLIERS, tomorrow)["sources"]
+    assert current["aligned"] and not current["historical"] and current["stock_detail_available"]
 
 
 def test_zero_requires_raw_confirmation_and_stale_snapshot_blocks_actions():
@@ -182,7 +205,8 @@ def test_assignment_route_rejects_stale_snapshot_and_revalidates_permissions(mon
     app.state.repository = type("Catalog", (), {"product_archive_brands": lambda self: [BRAND]})()
     app.state.auth_repository = type("Accounts", (), {"get_user": lambda self, _: {"status": "active", "id": 1, "permissions": ["product.view"]}})()
     candidate = {"id": 1, "kind": "clearance", "due_date": (TODAY + timedelta(days=30)).isoformat()}
-    monkeypatch.setattr(routes, "_overview", lambda *_: {"recommendations": [candidate]})
+    overview = {"recommendations": [candidate], "sources": {"historical": False}}
+    monkeypatch.setattr(routes, "_overview", lambda *_: overview)
     monkeypatch.setattr(routes, "business_today", lambda: TODAY)
 
     @app.middleware("http")
@@ -198,6 +222,10 @@ def test_assignment_route_rejects_stale_snapshot_and_revalidates_permissions(mon
         assert client.post(url, json=body, headers={"test-manager": "1"}).status_code == 409
         body.update(signature=routes._signature(candidate), due_date=(TODAY + timedelta(days=31)).isoformat())
         assert client.post(url, json=body, headers={"test-manager": "1"}).status_code == 400
+        overview["sources"]["historical"] = True
+        rejected = client.post(url, json={**body, "due_date": TODAY.isoformat()}, headers={"test-manager": "1"})
+        assert rejected.status_code == 409
+        assert "当前显示历史快照" in rejected.json()["detail"]
 
 
 def test_batch_assigns_by_kind_and_keeps_successes_when_other_rows_fail(monkeypatch):

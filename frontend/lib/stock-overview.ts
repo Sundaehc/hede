@@ -72,6 +72,8 @@ export type OverviewResponse = {
     stock_date: string | null
     sales_end: string | null
     aligned: boolean
+    historical?: boolean
+    stock_detail_available?: boolean
     history_aligned: boolean
     scope_complete: boolean
     unmatched_stock_rows: number

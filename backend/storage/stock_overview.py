@@ -29,7 +29,7 @@ def _overview_facts(repository, brand, today):
         conn.exec_driver_sql("SET TRANSACTION READ ONLY")
         conn.exec_driver_sql("SET LOCAL statement_timeout = '25s'")
         shared = {}
-        recent = _load_recent(conn, repository, brand, today, 30, overview=True, shared=shared)
+        recent = _load_recent(conn, repository, brand, today, 30, overview=True, shared=shared, use_aligned_snapshot=True)
         historic = _load_history(conn, repository, brand, today, shared=shared, verify_zero=True) if shared else recent
         return recent, historic
 

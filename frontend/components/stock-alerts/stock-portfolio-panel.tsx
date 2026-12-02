@@ -138,6 +138,7 @@ function StockPortfolioResults({
       <div className="mb-3 flex flex-wrap items-baseline gap-x-3 text-xs text-muted-foreground">
         <span>
           按原始货号汇总 · {shown?.sources.stock_date ?? "库存日期待确认"}
+          {shown?.sources.historical && " · 历史快照"}
         </span>
         <span role="status">
           {refreshing ? (shown ? "正在更新…" : "正在读取货盘…") : null}

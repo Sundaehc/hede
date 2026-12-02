@@ -134,6 +134,7 @@ test("keeps portfolio options and the table in place while loading a new filter"
 })
 
 test("switches portfolio brand independently and opens the matching brand's detail", async () => {
+  const user = userEvent.setup()
   options.mockResolvedValue({
     brands: [
       { value: "cbanner_womens", label: "千百度女鞋" },
@@ -191,7 +192,7 @@ test("switches portfolio brand independently and opens the matching brand's deta
     false
   )
   const overviewBrand = screen.getByRole("combobox", { name: "品牌" })
-  expect(overviewBrand).toHaveValue("cbanner_womens")
+  expect(overviewBrand).toHaveTextContent("千百度女鞋")
   expect(overview).toHaveBeenCalledTimes(overviewCalls)
   expect(week).toHaveBeenCalledTimes(weekCalls)
   const dialog = await screen.findByRole("dialog", { name: "YANDOU-12" })
@@ -211,7 +212,10 @@ test("switches portfolio brand independently and opens the matching brand's deta
   fireEvent.click(screen.getByRole("tab", { name: "库存货盘" }))
   expect(portfolioBrand).toHaveValue("yandou")
   const portfolioCalls = portfolio.mock.calls.length
-  fireEvent.change(overviewBrand, { target: { value: "yandou" } })
+  overviewBrand.focus()
+  await user.keyboard("{Enter}")
+  expect(await screen.findByRole("option", { name: "千百度女鞋", selected: true })).toBeVisible()
+  await user.keyboard("{ArrowDown}{Enter}")
   await waitFor(() =>
     expect(overview).toHaveBeenLastCalledWith(
       expect.objectContaining({ brand: "yandou" }),
@@ -222,7 +226,10 @@ test("switches portfolio brand independently and opens the matching brand's deta
   expect(portfolio).toHaveBeenCalledTimes(portfolioCalls)
 
   fireEvent.change(portfolioBrand, { target: { value: "" } })
-  fireEvent.change(overviewBrand, { target: { value: "cbanner_womens" } })
+  overviewBrand.focus()
+  await user.keyboard("{Enter}")
+  expect(await screen.findByRole("option", { name: "烟斗", selected: true })).toBeVisible()
+  await user.keyboard("{ArrowUp}{Enter}")
   expect(
     await within(panel).findByRole("button", { name: "ORIGINAL-12" })
   ).toBeVisible()
@@ -487,6 +494,22 @@ test("loads arrival and clearance tabs on demand and preserves decimal input whe
     )
   )
   await waitFor(() => expect(week).toHaveBeenCalledTimes(2))
+})
+
+test("labels the last aligned snapshot while current data is syncing", async () => {
+  overview.mockResolvedValue({
+    ...response,
+    sources: { ...response.sources, aligned: false, historical: true },
+    assignable: 0,
+    items: response.items.map((item) => ({ ...item, signature: null })),
+  })
+  render(<StockOverviewPage />)
+  expect(await screen.findByText("历史快照")).toBeVisible()
+  expect(screen.getByText(/暂显示 2099-01-01 的库存和对应日销/)).toBeVisible()
+  fireEvent.click(screen.getByRole("tab", { name: "处理建议" }))
+  expect(screen.getByText(/历史快照 · 当天数据齐备后可分配待办/)).toBeVisible()
+  expect(await screen.findByRole("button", { name: "查看依据" })).toBeVisible()
+  expect(screen.queryByRole("button", { name: "批量分配待办" })).not.toBeInTheDocument()
 })
 
 test("opens the matching suggestions from the inventory overview", async () => {

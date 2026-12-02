@@ -42,7 +42,7 @@ SERVICE_DESCRIPTION = "接收 Hede 系统鞋盒标签并发送到本机 TSC 打�
 CONFIG_FILE_NAME = "config.json"
 PRINT_JOB_RETENTION_SECONDS = 3600
 MAX_TRACKED_PRINT_JOBS = 512
-PRINT_BATCH_SIZE = 2
+PRINT_BATCH_SIZE = 20
 LABEL_INTERVAL_SECONDS = 0.62
 PRINT_DISPATCH_TIMEOUT_SECONDS = 900
 QUEUE_POLL_INTERVAL_SECONDS = 0.2
@@ -771,7 +771,7 @@ class PrintAgentServer(ThreadingHTTPServer):
 class PrintAgentHandler(BaseHTTPRequestHandler):
     server: PrintAgentServer
     protocol_version = "HTTP/1.1"
-    server_version = "HedePrintAgent/1.5"
+    server_version = "HedePrintAgent/1.7"
 
     def _origin(self) -> str | None:
         return self.headers.get("Origin")

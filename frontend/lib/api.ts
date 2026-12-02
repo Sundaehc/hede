@@ -1918,6 +1918,21 @@ export function listInventory(params: InventorySelectionFilters & {
   return request<InventoryListResponse>(`/inventory?${search.toString()}`, { cache: "no-store", signal: params.signal })
 }
 
+let pendingInventoryPriceFill: Promise<InventoryPriceFillResult> | undefined
+
+type InventoryPriceFillResult = { updated_details: number; updated_documents: number; skipped_documents: number }
+
+export function autoFillInventoryPurchasePrices() {
+  if (pendingInventoryPriceFill) return pendingInventoryPriceFill
+  pendingInventoryPriceFill = request<InventoryPriceFillResult>(
+    "/inventory/auto-fill-purchase-prices", { method: "POST", cache: "no-store" },
+  ).then((result) => {
+    if (result.updated_details > 0) publishBusinessDataChange(["inventory"])
+    return result
+  }).finally(() => { pendingInventoryPriceFill = undefined })
+  return pendingInventoryPriceFill
+}
+
 export function createInventoryRecord(payload: Record<string, unknown>) {
   return request<{
     item: InventoryRecord

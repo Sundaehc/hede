@@ -81,7 +81,36 @@ def _stock_size_issues(group, mismatches):
     return issues
 
 
-def _load(connection, repository, brand, today, window_days, *, overview=False, shared=None):
+def _aligned_overview_end(connection, brand, cutoff):
+    if not cutoff:
+        return None
+    result = connection.execute(text("""SELECT summary.sales_date
+        FROM factory_channel_sales_daily_summaries summary
+        WHERE summary.brand = :brand AND summary.match_status = 'date_marker' AND summary.sales_date <= :cutoff
+        AND EXISTS (SELECT 1 FROM jst_daily_sales jst WHERE jst.sales_date = summary.sales_date)
+        AND EXISTS (SELECT 1 FROM vip_daily_sales vip WHERE vip.sales_date = summary.sales_date)
+        ORDER BY summary.sales_date DESC LIMIT 1"""),
+        {"brand": brand, "cutoff": cutoff}).scalar()
+    return launch_day(result)
+
+
+def _overview_stock_date(connection, inspector, stock_date, end):
+    if not end or end == stock_date - timedelta(days=1):
+        return stock_date, False
+    # The full import replaces its previous batch. Historical daily stock uses
+    # the explicit available quantity, but has no warehouse or transit fields.
+    snapshot_date = end + timedelta(days=1)
+    params = {"day": snapshot_date}
+    if connection.execute(text("SELECT 1 FROM jst_full_stock WHERE sync_date = :day LIMIT 1"), params).scalar():
+        return snapshot_date, False
+    if inspector.has_table("jst_daily_stock") and connection.execute(text(
+        "SELECT 1 FROM jst_daily_stock WHERE stock_date_value = :day LIMIT 1"), params).scalar():
+        return snapshot_date, True
+    return stock_date, False
+
+
+def _load(connection, repository, brand, today, window_days, *, overview=False, shared=None,
+          use_aligned_snapshot=False):
     inspector = inspect(connection)
     products, groups = _catalog(connection, repository, overview=overview, inspector=inspector, display_brand=brand)
     matcher = ArchiveMatcher(products, {name: {size["barcode"] for size in sizes if size["barcode"]} for name, sizes in groups.items()})
@@ -106,6 +135,10 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
         min(today - timedelta(days=1), stock_date - timedelta(days=1), jst_date, vip_date)
         if stock_date and jst_date and vip_date else None
     )
+    historical_stock = False
+    if use_aligned_snapshot:
+        end = _aligned_overview_end(connection, brand, end)
+        stock_date, historical_stock = _overview_stock_date(connection, inspector, stock_date, end)
     start = end - timedelta(days=window_days - 1) if end else None
     stocks, stock_sizes, transits, transit_sizes = (defaultdict(Decimal) for _ in range(4))
     seen, size_mismatches, unmatched = set(), defaultdict(lambda: defaultdict(dict)), 0
@@ -122,10 +155,12 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
         actual_stock_qty >= 0 AND order_occupy_qty > actual_stock_qty
         AND available_qty = actual_stock_qty - order_occupy_qty
     ) IS NOT TRUE THEN 1 ELSE 0 END)""" if overview else "0"
-    rows = connection.execute(text(f"""SELECT product_code, style_code, size,
+    stock_query = """SELECT product_code, NULL, NULL, available_qty, 0, 0
+        FROM jst_daily_stock WHERE stock_date_value = :day""" if historical_stock else f"""SELECT product_code, style_code, size,
         sum(available_qty) AS available, sum(purchase_in_transit_qty) AS transit,
         {negative_stock_check} AS unexplained_negative
-        FROM jst_full_stock WHERE sync_date = :day GROUP BY product_code, style_code, size""").execution_options(yield_per=5000), {"day": stock_date})
+        FROM jst_full_stock WHERE sync_date = :day GROUP BY product_code, style_code, size"""
+    rows = connection.execute(text(stock_query).execution_options(yield_per=5000), {"day": stock_date})
     for product_code, style_code, size, available, transit, unexplained_negative in rows:
         identity = matcher.resolve(product_code, style_code)
         if identity is None:
@@ -149,7 +184,7 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
         # Explicit size and rule-based barcode parsing must agree when both resolve.
         matches = named & encoded if named and encoded else named or encoded
         if not matches or len(matches) != 1:
-            if available or transit:
+            if not historical_stock and (available or transit):
                 observation = raw_size or f"无尺码（商品编码 {raw_code or '为空'}）"
                 if not groups.get(group):
                     reason = "未配置可用尺码，聚水潭尺码无法匹配"
@@ -179,7 +214,9 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
     launches = {key: launch_dates[item.get("launch_date")] for key, item in selected.items()}
     # The overview also checks lifetime coverage. Use the same date lookups for
     # both windows, and keep the separate cutoffs when the stock snapshot lags.
-    historic_end = min(today - timedelta(days=1), jst_date, vip_date) if jst_date and vip_date else None
+    historic_end = end if use_aligned_snapshot else (
+        min(today - timedelta(days=1), jst_date, vip_date) if jst_date and vip_date else None
+    )
     first, last = start, end
     if shared is not None and historic_end:
         active_launches = [launches[key] for key, qty in stocks.items()
@@ -294,7 +331,7 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
     return {**base, "items": items, "stock_date": str(stock_date) if stock_date else None,
             "sales_start": str(start) if start else None, "sales_end": str(end) if end else None,
             "ready": bool(stock_date and end), "unmatched_stock_rows": unmatched, "source_issues": notices,
-            **({"window_complete": {str(window): bool(end and covered and all(
+            **({"stock_detail_available": not historical_stock, "window_complete": {str(window): bool(end and covered and all(
                 len(dates) - bisect_left(dates, end - timedelta(days=window - 1)) == window
                 for dates in covered.values())) for window in (7, 30)}} if overview else {})}
 

@@ -4,8 +4,6 @@ import { useEffect, useRef, useState } from "react"
 import {
   Archive,
   ChartNoAxesCombined,
-  Check,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   CircleHelp,
@@ -14,10 +12,10 @@ import {
   Search,
   Sparkles,
 } from "lucide-react"
-import { Select as RadixSelect } from "radix-ui"
 import { SortableColumnLabel } from "@/components/inventory-admin/sortable-column-label"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { OptionSelect } from "@/components/ui/option-select"
 import { getSeasonalAnalysis, getStockAlertOptions } from "@/lib/api"
 import { subscribeBusinessDataChanges } from "@/lib/business-data-sync"
 import { useSessionQueryState } from "@/lib/session-query-state"
@@ -88,41 +86,7 @@ function SeasonalFilterSelect({
   return (
     <div className="min-w-0">
       <span className={cn("mb-1.5 block", filterLabel)}>{label}</span>
-      <RadixSelect.Root value={value} onValueChange={onValueChange}>
-        <RadixSelect.Trigger
-          aria-label={label}
-          className="group flex h-10 w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg border border-input bg-card px-3 text-left text-sm text-foreground shadow-xs outline-none transition-colors hover:border-ring/60 focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:border-ring [&>span:first-child]:truncate"
-        >
-          <RadixSelect.Value />
-          <RadixSelect.Icon asChild>
-            <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180 motion-reduce:transition-none" />
-          </RadixSelect.Icon>
-        </RadixSelect.Trigger>
-        <RadixSelect.Portal>
-          <RadixSelect.Content
-            position="popper"
-            align="start"
-            sideOffset={6}
-            collisionPadding={12}
-            className="z-[100] w-[var(--radix-select-trigger-width)] min-w-28 max-w-[var(--radix-select-content-available-width)] overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-lg outline-none"
-          >
-            <RadixSelect.Viewport className="max-h-[min(17rem,var(--radix-select-content-available-height))] p-1">
-              {options.map((option) => (
-                <RadixSelect.Item
-                  key={option.value}
-                  value={option.value}
-                  className="relative flex min-h-9 cursor-pointer select-none items-center rounded-md py-1.5 pl-2.5 pr-8 text-sm outline-none data-[state=checked]:bg-muted data-[state=checked]:font-medium data-highlighted:bg-accent data-highlighted:text-accent-foreground"
-                >
-                  <RadixSelect.ItemText>{option.label}</RadixSelect.ItemText>
-                  <RadixSelect.ItemIndicator className="absolute right-2.5 flex items-center text-primary">
-                    <Check aria-hidden="true" className="size-4" />
-                  </RadixSelect.ItemIndicator>
-                </RadixSelect.Item>
-              ))}
-            </RadixSelect.Viewport>
-          </RadixSelect.Content>
-        </RadixSelect.Portal>
-      </RadixSelect.Root>
+      <OptionSelect label={label} value={value} options={options} onValueChange={onValueChange} className="h-10" />
     </div>
   )
 }

@@ -20,7 +20,7 @@ import {
 import { useAuth } from "@/components/auth/auth-provider"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Select } from "@/components/ui/select"
+import { OptionSelect } from "@/components/ui/option-select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
   Dialog,
@@ -681,26 +681,18 @@ export function StockOverviewPage() {
           库存经营总览
         </h1>
         <div className="flex max-w-full min-w-0 flex-wrap items-end gap-2">
-          <label className="min-w-0">
-            <span className="sr-only">品牌</span>
-            <Select
-              className="h-9 min-w-0 @min-[32rem]/overview:w-40"
-              value={filters.brand}
-              onChange={(event) => {
-                setNotice("")
-                setFilters({ ...filters, brand: event.target.value, page: 1 })
-              }}
-            >
-              {!brands.some(({ value }) => value === filters.brand) && (
-                <option value={filters.brand}>{brandLabel}</option>
-              )}
-              {brands.map(({ value, label }) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </Select>
-          </label>
+          <OptionSelect
+            label="品牌"
+            className="w-36 max-w-full @min-[32rem]/overview:w-40"
+            value={filters.brand}
+            options={brands.some(({ value }) => value === filters.brand)
+              ? brands
+              : [{ value: filters.brand, label: brandLabel }, ...brands]}
+            onValueChange={(brand) => {
+              setNotice("")
+              setFilters({ ...filters, brand, page: 1 })
+            }}
+          />
           <Button
             size="lg"
             variant="outline"
@@ -828,6 +820,11 @@ export function StockOverviewPage() {
                   />
                   处理建议
                 </h2>
+                {summary?.sources.historical && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {summary.sources.stock_date} 历史快照 · 当天数据齐备后可分配待办
+                  </p>
+                )}
                 {summary ? (
                   <dl className="mt-2 flex flex-wrap gap-2 text-xs tabular-nums">
                     <div className="flex items-baseline gap-1.5 rounded-md bg-primary/[0.08] px-2 py-1">

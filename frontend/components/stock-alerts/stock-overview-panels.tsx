@@ -320,7 +320,7 @@ export function InventoryPanel({
           ) : (
             <TriangleAlert className="size-3.5" aria-hidden="true" />
           )}
-          {sources.aligned ? "日期已对齐" : "数据待同步"}
+          {sources.aligned ? "日期已对齐" : sources.historical ? "历史快照" : "数据待同步"}
         </span>
       </header>
       <div className="grid grid-cols-2 border-b border-border/80 @min-[37rem]/inventory:grid-cols-[1.35fr_1fr_1fr]">
@@ -378,7 +378,12 @@ export function InventoryPanel({
             className="mt-0.5 size-3.5 shrink-0"
             aria-hidden="true"
           />
-          库存或日销有延迟，可查看当前数据，暂不生成可分配建议。
+          <span>
+            {sources.historical
+              ? `当天数据还在同步，暂显示 ${sources.stock_date} 的库存和对应日销。当天数据齐备后可分配待办。`
+              : "库存或日销有延迟，暂不生成可分配建议。"}
+            {sources.stock_detail_available === false && " 历史库存没有完整分仓和采购在途明细。"}
+          </span>
         </p>
       )}
       <div className="grid @min-[48rem]/inventory:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">

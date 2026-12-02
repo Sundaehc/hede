@@ -50,6 +50,7 @@ def stock_overview(request: Request, brand: str = Query(min_length=1, max_length
     today = business_today()
     state = request.app.state
     data = _overview(state, brand, today, refresh)
+    historical = data.get("sources", {}).get("historical", False)
     active = state.stock_alert_tasks.overview_active(brand)
     rows = data["recommendations"]
     filters = query.strip().casefold()
@@ -66,7 +67,7 @@ def stock_overview(request: Request, brand: str = Query(min_length=1, max_length
             if task:
                 row = {**row, "reason": row["reason"] + "；已有相反的待办，先核对现有处理"}
         if row["kind"] != "review":
-            assignable += task is None
+            assignable += task is None and not historical
             in_progress += task is not None
         counts[row["kind"]] += 1
         if (kind == "all" or kind == row["kind"]) and (not filters or any(
@@ -84,7 +85,7 @@ def stock_overview(request: Request, brand: str = Query(min_length=1, max_length
         offset = 0
         if len(page_rows) == size:
             break
-    items = [{**row, "task": task, "signature": _signature(row) if row["kind"] != "review" and not task else None}
+    items = [{**row, "task": task, "signature": _signature(row) if row["kind"] != "review" and not task and not historical else None}
              for task, row in page_rows]
     add_stock_product_images(request, items, brand=brand)
     return _response({**{key: value for key, value in data.items() if key not in {"recommendations", "portfolio", "unobservable"}}, "items": items, "counts": counts,
@@ -241,6 +242,8 @@ def assign_overview_task(request: Request, body: OverviewTaskCreate):
     if body.due_date < today:
         raise HTTPException(400, "处理期限不能早于今天（北京时间）")
     data = _overview(request.app.state, body.brand, today)
+    if data.get("sources", {}).get("historical"):
+        raise HTTPException(409, "当前显示历史快照，请等待当天数据同步后再分配")
     row = next((row for row in data["recommendations"] if row["id"] == body.product_id and row["kind"] == body.kind), None)
     _validate_assignment(row, body, body.due_date)
     try:
@@ -266,6 +269,8 @@ def assign_overview_tasks(request: Request, body: OverviewTaskBatchCreate):
 
     state = request.app.state
     data = _overview(state, body.brand, today)
+    if data.get("sources", {}).get("historical"):
+        raise HTTPException(409, "当前显示历史快照，请等待当天数据同步后再分配")
     selected = set(keys)
     rows = {
         (row["id"], row["kind"]): row for row in data["recommendations"]

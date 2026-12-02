@@ -47,6 +47,7 @@ import { SearchableFilterInput, SearchableMultiFilterInput, type SearchableFilte
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
   listInventory,
+  autoFillInventoryPurchasePrices,
   listInventorySelectionIds,
   createInventoryRecord,
   updateInventoryRecord,
@@ -752,6 +753,8 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
   const { openDetail, updateDetail } = usePurchaseDetailTabs()
   const isPurchasePage = mode === "purchase-orders"
   const historyReadOnly = !isPurchasePage && user?.permissions?.includes("inventory.history_readonly") && !user.permissions.includes("*")
+  const canAutoFillPrices = !isPurchasePage && !historyReadOnly
+    && Boolean(user?.permissions?.some((permission) => permission === "*" || permission === "inventory.manage"))
   const accountHandler = user?.display_name || user?.username || ""
   const [searchDateStart, setSearchDateStart] = useSessionQueryState("inventory:" + mode + ":searchDateStart", "")
   const [searchDateEnd, setSearchDateEnd] = useSessionQueryState("inventory:" + mode + ":searchDateEnd", "")
@@ -781,6 +784,8 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
   const [sortRules, setSortRules] = useSessionQueryState<InventorySortRule[]>("inventory:" + mode + ":sortRules", [])
   const [inventoryColumnWidths, setInventoryColumnWidths] = useState<Record<InventorySortKey, number>>(INVENTORY_TABLE_COLUMN_DEFAULT_WIDTHS)
   const [reloadToken, setReloadToken] = useState(0)
+  const [inventoryDataRevision, setInventoryDataRevision] = useState(0)
+  const [autoPriceNotice, setAutoPriceNotice] = useState("")
   const [referenceRevision, setReferenceRevision] = useState(0)
   const [items, setItems] = useState<InventoryRecord[]>([])
   const [total, setTotal] = useState(0)
@@ -1070,11 +1075,34 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
     keywords: [item.supplier, item.warehouse].filter(Boolean).join(" "),
   })), [costDocumentOptions])
 
-  useCrossTabRefresh(["inventory"], () => setReloadToken((value) => value + 1),
+  useCrossTabRefresh(["inventory"], () => setInventoryDataRevision((value) => value + 1),
     formOpen || importDialogOpen || costDialogOpen || detailDocumentId !== null || detailOverlayOpen
     || isSaving || isDeleting || isBatchDeleting || deleteTarget !== null || batchDeleteOpen)
   useCrossTabRefresh(["reference-data"], () => setReferenceRevision((value) => value + 1),
     formOpen || importDialogOpen || costDialogOpen)
+
+  useEffect(() => {
+    if (!canAutoFillPrices || recordCompletionStatus !== "incomplete") {
+      setAutoPriceNotice("")
+      return
+    }
+    let active = true
+    void autoFillInventoryPurchasePrices().then((result) => {
+      if (!active) return
+      if (result.updated_details > 0) {
+        setInventoryDataRevision((value) => value + 1)
+        setAutoPriceNotice(`已为 ${result.updated_documents} 张单据补齐 ${result.updated_details} 条明细单价。`
+          + (result.skipped_documents ? `另有 ${result.skipped_documents} 张单据的金额超出范围。` : ""))
+      } else if (result.skipped_documents > 0) {
+        setAutoPriceNotice(`有 ${result.skipped_documents} 张单据的金额超出范围，暂未补价。`)
+      } else {
+        setAutoPriceNotice("")
+      }
+    }).catch(() => {
+      if (active) setAutoPriceNotice("自动补价暂未完成，刷新列表可重试。")
+    })
+    return () => { active = false }
+  }, [canAutoFillPrices, recordCompletionStatus, reloadToken, refreshRevision])
 
   useEffect(() => {
     let cancelled = false
@@ -1094,6 +1122,9 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
           pageSize,
         })
         if (cancelled) return
+        if (selectionFilters.completion_status === "incomplete" && page > Math.max(1, Math.ceil(response.total / pageSize))) {
+          setPage(Math.max(1, Math.ceil(response.total / pageSize)))
+        }
         setItems(response.items)
         setPurchaseColorOptions(response.purchase_color_options ?? [])
         setTotal(response.total)
@@ -1117,7 +1148,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
     }
     void load()
     return () => { cancelled = true; controller.abort() }
-  }, [isPurchaseOrderTab, page, pageSize, purchaseDetailView, reloadToken, refreshRevision, selectionFilters, sortRules, submittedFilters.product_code])
+  }, [inventoryDataRevision, isPurchaseOrderTab, page, pageSize, purchaseDetailView, reloadToken, refreshRevision, selectionFilters, setPage, sortRules, submittedFilters.product_code])
 
   useEffect(() => {
     let cancelled = false
@@ -2528,6 +2559,9 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
               <Alert className="border-destructive/30">
                 <AlertDescription>{error}</AlertDescription>
               </Alert>
+            )}
+            {recordCompletionStatus === "incomplete" && autoPriceNotice && (
+              <p role="status" className="px-1 text-xs text-muted-foreground">{autoPriceNotice}</p>
             )}
 
             {/* Table */}

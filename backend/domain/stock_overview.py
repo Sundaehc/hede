@@ -44,7 +44,10 @@ def _zero_review_reason(prior):
 def build_overview(facts, alerts, alert_rules, supplier_rules, today, *, decisions=None):
     decisions = decisions or {}
     stock_date, sales_end = launch_day(facts.get("stock_date")), launch_day(facts.get("sales_end"))
-    aligned = bool(stock_date == today and sales_end == today - timedelta(days=1))
+    snapshot_aligned = bool(stock_date and sales_end == stock_date - timedelta(days=1))
+    aligned = snapshot_aligned and stock_date == today
+    historical = snapshot_aligned and stock_date < today
+    calculation_day = stock_date if historical else today
     same_sources = facts.get("stock_date") == alerts.get("stock_date") and facts.get("sales_end") == alerts.get("sales_end")
     history = {item["id"]: item for item in alerts["items"]} if same_sources else {}
     available, counts = Counter(), Counter()
@@ -84,7 +87,7 @@ def build_overview(facts, alerts, alert_rules, supplier_rules, today, *, decisio
                       last_inbound_date=prior.get("last_inbound_date") if prior else None,
                       sell_through_rate=prior.get("sell_through_rate") if prior and not prior["sales_issues"] else None,
                       stock_date=facts.get("stock_date"), sales_end=facts.get("sales_end"))
-        if not aligned:
+        if not snapshot_aligned:
             issues.append("库存须更新至今日、日销须覆盖至昨日")
         issues.extend(item["issues"])
         issues.extend(item["size_issues"])
@@ -96,7 +99,7 @@ def build_overview(facts, alerts, alert_rules, supplier_rules, today, *, decisio
             issues.append("生命周期历史与当前快照尚未对齐")
         if current > 0 and any(recent[f"regular_{window}"] is None for window in (7, 30)):
             issues.append("近 7 ／ 30 天非清仓有日销缺口或货号歧义")
-        stock_usable = aligned and item["seen"] and not item["issues"] and not item["unexplained_negative_stock"]
+        stock_usable = snapshot_aligned and item["seen"] and not item["issues"] and not item["unexplained_negative_stock"]
         supplier = supplier_rules.get(item["supplier"])
         ratios = (supplier or {}).get("size_ratios", {}).get(item["size_group"], {})
         peak = max(ratios.values(), default=0)
@@ -104,7 +107,7 @@ def build_overview(facts, alerts, alert_rules, supplier_rules, today, *, decisio
         confirmed = bool(replenishment_block(item["id"], decisions))
         live_performance = (recent["regular_7"] or 0) > 0 and (recent["regular_30"] or 0) > 0
         replenishment = []
-        if stock_usable and live_performance and item.get("launch_date") and not confirmed and core and supplier:
+        if stock_usable and facts.get("stock_detail_available", True) and live_performance and item.get("launch_date") and not confirmed and core and supplier:
             # Use normal-channel demand so clearance sales cannot drive replenishment.
             listed_days = (sales_end - launch_day(item["launch_date"])).days + 1 if item.get("launch_date") else 0
             fact = {**item, "net_sales": recent["regular_30"], "observation_days": min(30, max(0, listed_days))}
@@ -127,13 +130,13 @@ def build_overview(facts, alerts, alert_rules, supplier_rules, today, *, decisio
                 else:
                     reason = f"参考售罄率低于 {candidate['rule_rate']}%，且近期非清仓净销未同时为正；复核是否需退出"
                 actions.append({"kind": kind, "reason": reason, "quantity": None, "sizes": [],
-                                "due_date": (today + timedelta(days=2 if kind == 'zero' else 5)).isoformat(), "channel": None,
+                                "due_date": (calculation_day + timedelta(days=2 if kind == 'zero' else 5)).isoformat(), "channel": None,
                                 "rule_age_days": candidate["rule_age_days"], "rule_rate": candidate["rule_rate"]})
                 break
         if replenishment:
             actions.append({"kind": "replenish", "reason": "核心尺码现货不足以覆盖交期，建议按供应商配比复核补码",
                             "quantity": sum(size["quantity"] for size in replenishment), "sizes": replenishment,
-                            "due_date": today.isoformat(), "channel": None})
+                            "due_date": calculation_day.isoformat(), "channel": None})
         kinds = {action["kind"] for action in actions}
         low_sizes = {size["name"] for size in replenishment}
         other_stock = sum(max(0, _units(value)) for name, value in item["stock_by_size"].items() if name not in core)
@@ -161,9 +164,11 @@ def build_overview(facts, alerts, alert_rules, supplier_rules, today, *, decisio
     sales = {key: totals[key] if valid else None for key, valid in covered_sales.items()}
     sales["total_30"] = sales["regular_30"] + sales["clearance_30"] if sales["regular_30"] is not None else None
     sales["coverage_days"] = (round(stock * 30 / sales["total_30"], 1)
-        if aligned and full_stock_scope and stock is not None and sales["total_30"] and sales["total_30"] > 0 else None)
+        if snapshot_aligned and full_stock_scope and stock is not None and sales["total_30"] and sales["total_30"] > 0 else None)
     return {"recommendations": recommendations, "portfolio": portfolio, "unobservable": unobservable, "inventory": {"available": stock,
             "buckets": [{"key": key, "units": available[key], "styles": counts[key]} for key in BUCKETS] if stock is not None else [], **sales},
             "sources": {"stock_date": facts.get("stock_date"), "sales_end": facts.get("sales_end"), "aligned": aligned,
+                        "historical": historical,
+                        "stock_detail_available": facts.get("stock_detail_available", True),
                         "history_aligned": same_sources, "scope_complete": bool(stock_date and full_stock_scope),
                         "unmatched_stock_rows": facts.get("unmatched_stock_rows", 0)}}

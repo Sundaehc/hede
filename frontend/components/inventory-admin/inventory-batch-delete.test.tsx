@@ -11,14 +11,16 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest"
 
 import { InventoryPage } from "@/components/inventory-admin/inventory-page"
 
-const { listMock, selectionMock, deleteMock } = vi.hoisted(() => ({
+const { listMock, selectionMock, deleteMock, autoFillMock, authUser } = vi.hoisted(() => ({
   listMock: vi.fn(),
   selectionMock: vi.fn(),
   deleteMock: vi.fn(),
+  autoFillMock: vi.fn(),
+  authUser: { id: 1, username: "test", permissions: [] as string[] },
 }))
 
 vi.mock("@/components/auth/auth-provider", () => ({
-  useAuth: () => ({ user: { id: 1, username: "test" } }),
+  useAuth: () => ({ user: authUser }),
 }))
 vi.mock("@/components/inventory-admin/inventory-detail-panel", () => ({
   InventoryDetailPanel: () => null,
@@ -29,6 +31,7 @@ vi.mock("@/components/operation-log-dialog", () => ({
 vi.mock("@/lib/api", async () => ({
   ...(await vi.importActual<typeof import("@/lib/api")>("@/lib/api")),
   listInventory: listMock,
+  autoFillInventoryPurchasePrices: autoFillMock,
   listInventorySelectionIds: selectionMock,
   batchDeleteInventory: deleteMock,
   listInventoryBrands: async () => ({ items: [] }),
@@ -43,6 +46,7 @@ vi.mock("@/lib/api", async () => ({
 
 beforeEach(() => {
   vi.resetAllMocks()
+  authUser.permissions = []
   window.localStorage.clear()
   window.sessionStorage.clear()
   listMock.mockImplementation(async ({ page }) => ({
@@ -56,6 +60,42 @@ beforeEach(() => {
 })
 
 afterEach(() => cleanup())
+
+test("refreshes incomplete documents after saving automatic prices", async () => {
+  authUser.permissions = ["inventory.manage"]
+  let filled = false
+  listMock.mockImplementation(async ({ completion_status }) => ({
+    items: completion_status === "incomplete" && filled
+      ? [] : [{ id: 1, document_number: "DOC-1", document_type: "进货单" }],
+    total: completion_status === "incomplete" && filled ? 0 : 1,
+  }))
+  autoFillMock.mockImplementation(async () => {
+    filled = true
+    return { updated_details: 1, updated_documents: 1, skipped_documents: 0 }
+  })
+
+  const user = userEvent.setup()
+  render(<InventoryPage />)
+  await screen.findByText("DOC-1")
+  expect(autoFillMock).not.toHaveBeenCalled()
+  await user.click(screen.getByRole("tab", { name: "未完成单据" }))
+  await screen.findByText("已为 1 张单据补齐 1 条明细单价。")
+  await waitFor(() => expect(screen.queryByText("DOC-1")).not.toBeInTheDocument())
+  expect(autoFillMock).toHaveBeenCalledTimes(1)
+  await user.click(screen.getByRole("tab", { name: "已完成单据" }))
+  await screen.findByText("DOC-1")
+  expect(autoFillMock).toHaveBeenCalledTimes(1)
+})
+
+test("does not start automatic pricing for a read-only history account", async () => {
+  authUser.permissions = ["inventory.view", "inventory.history_readonly"]
+  const user = userEvent.setup()
+  render(<InventoryPage />)
+  await screen.findByText("DOC-1")
+  await user.click(screen.getByRole("tab", { name: "未完成单据" }))
+  await waitFor(() => expect(listMock).toHaveBeenLastCalledWith(expect.objectContaining({ completion_status: "incomplete" })))
+  expect(autoFillMock).not.toHaveBeenCalled()
+})
 
 async function openPage(mode: "inventory" | "purchase-orders" = "inventory") {
   const user = userEvent.setup()

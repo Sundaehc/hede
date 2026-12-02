@@ -29,6 +29,7 @@ from api.detail_report_filters import purchase_detail_filters
 from api.inventory_import_tasks import submit_inventory_import, task_response, task_user_id
 from api.inventory_selection import InventorySelectionFilters
 from storage.inventory_import_tasks import complete_inventory_import
+from storage.inventory_purchase_price_backfill import backfill_purchase_prices
 from api.operation_log_utils import (
     ACCOUNT_SUBJECT_FIELD_LABELS,
     DETAIL_FIELD_LABELS,
@@ -3225,6 +3226,7 @@ def _load_purchase_product_lookup_batch(connection, brand: str, codes: set[str])
                 product_table.c.id,
                 product_table.c.sku,
                 product_table.c.original_sku,
+                product_table.c.cost,
                 product_table.c.color,
                 product_table.c.color_code,
                 product_table.c.barcode_build_rule,
@@ -3273,6 +3275,7 @@ def _load_purchase_product_lookup_batch(connection, brand: str, codes: set[str])
                 product_info["_archive_table"] = product_table.name
                 product_info["_archive_sku"] = _cell_text(row.get("sku"))
                 product_info["_archive_original_sku"] = _cell_text(row.get("original_sku"))
+                product_info["_archive_factory_price"] = row.get("cost")
                 product_info["barcode_build_rule"] = _cell_text(row.get("barcode_build_rule"))
                 # The current archive owns this field; do not borrow it from
                 # legacy GJ/fine-table rows or a different product alias.
@@ -3694,6 +3697,7 @@ def _build_purchase_detail_lookup_for_brand(connection, product_code: str, quant
         "quantity": _fmt_decimal(quantity) if quantity else None,
         "unit_price": _fmt_decimal(unit_price) if unit_price else None,
         "amount": _fmt_decimal(amount) if amount else None,
+        "_archive_factory_price": product_info.get("_archive_factory_price"),
         "size_quantities": size_quantities,
         "size_range": size_range or None,
         "size_labels": list(size_labels),
@@ -3702,7 +3706,14 @@ def _build_purchase_detail_lookup_for_brand(connection, product_code: str, quant
     }
 
 
-def _build_purchase_detail_lookup(connection, product_code: str, quantity: Decimal, brand: str | None = None) -> dict[str, object]:
+def _build_purchase_detail_lookup(
+    connection,
+    product_code: str,
+    quantity: Decimal,
+    brand: str | None = None,
+    *,
+    document_type: str = "",
+) -> dict[str, object]:
     preferred_brand = _normalize_product_archive_brand(brand)
     brands = list(dict.fromkeys([
         *([preferred_brand] if preferred_brand else []),
@@ -3720,13 +3731,23 @@ def _build_purchase_detail_lookup(connection, product_code: str, quantity: Decim
             if matched_fallback is None:
                 matched_fallback = item
             if item.get("size_labels") or item.get("size_range"):
-                item["matched_product"] = True
-                item.pop("_matched_product", None)
-                return item
-    item = matched_fallback or fallback or _build_purchase_detail_lookup_for_brand(connection, product_code, quantity, "cbanner_mens")
+                break
+    else:
+        item = matched_fallback or fallback or _build_purchase_detail_lookup_for_brand(connection, product_code, quantity, "cbanner_mens")
     item["matched_product"] = _lookup_has_product_data(item)
     item.pop("_matched_product", None)
+    if document_type in PURCHASE_COST_DOCUMENT_TYPES:
+        price = _purchase_detail_default_price(item, document_type)
+        item["unit_price"] = _fmt_decimal(price) if price else None
+        item["amount"] = _fmt_decimal(quantity * price) if quantity and price else None
     return item
+
+
+def _purchase_detail_default_price(product_info: dict[str, object], document_type: str) -> Decimal:
+    if document_type in PURCHASE_COST_DOCUMENT_TYPES:
+        price = _to_decimal(product_info.get("_archive_factory_price"))
+        return price if price.is_finite() and price > 0 else Decimal("0")
+    return _to_decimal(product_info.get("unit_price"))
 
 
 def _latest_document_cost(repository, product_code: str, lookup: dict[str, object], record: dict[str, object]) -> Decimal | None:
@@ -3813,6 +3834,7 @@ def _apply_product_archive_cost(repository, record: dict[str, object], payload: 
     product_code = _cell_text(payload.get("product_code"))
     if not product_code:
         return payload
+    document_type = normalize_document_type(record.get("document_type"))
     brand = _purchase_import_brand_for_record(repository, record)
     with repository.engine.connect() as connection:
         lookup = _build_purchase_detail_lookup(
@@ -3820,6 +3842,7 @@ def _apply_product_archive_cost(repository, record: dict[str, object], payload: 
             product_code,
             _to_decimal(payload.get("quantity")),
             brand,
+            document_type=document_type,
         )
     price = (
         _latest_document_cost(repository, product_code, lookup, record)
@@ -3830,7 +3853,7 @@ def _apply_product_archive_cost(repository, record: dict[str, object], payload: 
         price = _to_decimal(lookup.get("unit_price"))
     if price == 0:
         if (
-            normalize_document_type(record.get("document_type")) not in WHOLESALE_DOCUMENT_TYPES
+            document_type not in WHOLESALE_DOCUMENT_TYPES
             or _cell_text(payload.get("unit_price"))
         ):
             return payload
@@ -4008,6 +4031,7 @@ def _build_purchase_details_from_rows(
     *,
     brand: str,
     fallback_unit_price: Decimal,
+    document_type: str = "",
     prefer_lookup_unit_price: bool = False,
     require_archive_product_code: bool = False,
     require_archive_product: bool = False,
@@ -4229,7 +4253,7 @@ def _build_purchase_details_from_rows(
 
         imported_unit_price_text = _cell_text(row.get("unit_price"))
         imported_unit_price = _to_decimal(imported_unit_price_text)
-        lookup_unit_price = _to_decimal(product_info.get("unit_price"))
+        lookup_unit_price = _purchase_detail_default_price(product_info, document_type)
         explicit_zero_price = (
             preserve_explicit_zero_price
             and imported_unit_price_text != ""
@@ -4373,6 +4397,7 @@ def _build_purchase_details_from_excel(
     *,
     brand: str,
     fallback_unit_price: Decimal,
+    document_type: str = "",
     prefer_lookup_unit_price: bool = False,
     preserve_explicit_zero_price: bool = False,
     wholesale_customer: str = "",
@@ -4398,6 +4423,7 @@ def _build_purchase_details_from_excel(
         rows,
         brand="" if purchase_order_supplier is not None else brand,
         fallback_unit_price=fallback_unit_price,
+        document_type=document_type,
         prefer_lookup_unit_price=prefer_lookup_unit_price,
         require_archive_product=True,
         preserve_explicit_zero_price=preserve_explicit_zero_price,
@@ -4701,6 +4727,15 @@ def list_inventory(
         "view": normalized_purchase_detail_mode,
         "purchase_color_options": [{"value": color, "count": count} for color, count in colors.items()],
     }
+
+
+@router.post("/inventory/auto-fill-purchase-prices")
+def auto_fill_inventory_purchase_prices(request: Request):
+    user = getattr(request.state, "current_user", None) or {}
+    if not {"*", "inventory.manage"}.intersection(user.get("permissions") or ()):
+        raise HTTPException(status_code=403, detail="需要经营历程编辑权限")
+    _require_inventory_history_write(request, {"document_type": "进货单"})
+    return backfill_purchase_prices(request.app.state.inventory_repository, PURCHASE_COST_DOCUMENT_TYPES)
 
 
 @router.post("/inventory/selection-ids")
@@ -5441,6 +5476,7 @@ def _import_inventory_template(request: Request, filename: str | None, form: Map
                 document.rows,
                 brand=document_brand,
                 fallback_unit_price=Decimal("0"),
+                document_type=document.document_type,
                 require_archive_product=True,
                 wholesale_customer=document.supplier if kind in {"sale", "sale_return"} else "",
                 wholesale_price_date=document.date if kind in {"sale", "sale_return"} else None,
@@ -5722,7 +5758,8 @@ def _import_purchase_inventory(request: Request, filename: str | None, form: Map
             plan["rows"],
             brand=str(plan["brand"]),
             fallback_unit_price=fallback_unit_price,
-            prefer_lookup_unit_price=not is_wholesale_import,
+            document_type=document_type,
+            prefer_lookup_unit_price=document_type not in (WHOLESALE_DOCUMENT_TYPES | PURCHASE_COST_DOCUMENT_TYPES),
             require_archive_product_code=is_purchase_order_import,
             require_archive_product=not is_purchase_order_import,
             preserve_explicit_zero_price=bool(plan["preserve_explicit_zero_price"]),
@@ -6691,19 +6728,27 @@ def lookup_inventory_detail(
     record = repository.get_record(document_id) if document_id is not None else None
     if document_id is not None and record is None:
         raise HTTPException(status_code=404, detail="Record not found")
+    document_type = normalize_document_type(record.get("document_type")) if record is not None else ""
+    if record is not None and not brand and document_type in PURCHASE_COST_DOCUMENT_TYPES:
+        brand = _purchase_import_brand_for_record(repository, record)
     with repository.engine.connect() as connection:
         item = _build_purchase_detail_lookup(
             connection,
             str(product_code or ""),
             _to_decimal(quantity),
             brand,
+            document_type=document_type,
         )
     if record is not None:
         price = _latest_document_cost(repository, product_code, item, record)
+        if price is None and document_type in PURCHASE_COST_DOCUMENT_TYPES and item.get("gender_costs"):
+            # Let save price NI lines after all sizes have been entered.
+            price = price_for_sizes(item["gender_costs"], item.get("size_quantities")) or Decimal("0")
         if price is not None:
-            item["unit_price"] = _fmt_decimal(price)
+            item["unit_price"] = _fmt_decimal(price) if price else None
             quantity_value = _to_decimal(quantity)
-            item["amount"] = _fmt_decimal(quantity_value * price) if quantity_value else None
+            item["amount"] = _fmt_decimal(quantity_value * price) if quantity_value and price else None
+    item.pop("_archive_factory_price", None)
     return {"item": item}
 
 
@@ -7281,7 +7326,8 @@ def _reimport_inventory_details_from_excel(request: Request, record_id: int, fil
         content,
         brand=brand,
         fallback_unit_price=fallback_unit_price,
-        prefer_lookup_unit_price=document_type not in WHOLESALE_DOCUMENT_TYPES,
+        document_type=document_type,
+        prefer_lookup_unit_price=document_type not in (WHOLESALE_DOCUMENT_TYPES | PURCHASE_COST_DOCUMENT_TYPES),
         preserve_explicit_zero_price=_allows_zero_unit_price(repository, record),
         wholesale_customer=_cell_text(record.get("supplier")) if document_type in WHOLESALE_DOCUMENT_TYPES else "",
         wholesale_price_date=(
@@ -7644,7 +7690,7 @@ def _import_inventory(request: Request, filename: str | None, content: bytes):
                 lookup_unit_price = (
                     recent_cost
                     if recent_cost is not None
-                    else gendered_lookup_price or _to_decimal(lookup.get("unit_price"))
+                    else gendered_lookup_price or _purchase_detail_default_price(lookup, doc_type)
                 )
                 size_range = _cell_text(lookup.get("size_range"))
                 size_labels = tuple(
@@ -7696,11 +7742,10 @@ def _import_inventory(request: Request, filename: str | None, content: bytes):
             elif is_wholesale_import:
                 detail_payload["unit_price"] = None
                 detail_payload["amount"] = None
-            elif not is_wholesale_import and recent_cost is not None:
-                detail_payload["unit_price"] = _fmt_decimal(recent_cost)
-                if quantity:
-                    detail_payload["amount"] = _fmt_decimal(quantity * recent_cost)
-            elif imported_unit_price <= 0 and lookup_unit_price > 0:
+            elif doc_type in PURCHASE_COST_DOCUMENT_TYPES and imported_unit_price > 0:
+                detail_payload["unit_price"] = _fmt_decimal(imported_unit_price)
+                detail_payload["amount"] = _fmt_decimal(quantity * imported_unit_price) if quantity else None
+            elif recent_cost is not None or (imported_unit_price <= 0 and lookup_unit_price > 0):
                 detail_payload["unit_price"] = _fmt_decimal(lookup_unit_price)
                 if quantity:
                     detail_payload["amount"] = _fmt_decimal(quantity * lookup_unit_price)

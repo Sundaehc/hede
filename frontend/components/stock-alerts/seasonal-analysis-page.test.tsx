@@ -134,11 +134,6 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
-// Radix Select scrolls the focused option into view in the browser.
-if (!HTMLElement.prototype.scrollIntoView) {
-  HTMLElement.prototype.scrollIntoView = () => {}
-}
-
 test("submits draft filters, preserves summary on pagination, and refreshes facts explicitly", async () => {
   render(<SeasonalAnalysisPage />)
   await screen.findByText("SYNTHETIC-1")

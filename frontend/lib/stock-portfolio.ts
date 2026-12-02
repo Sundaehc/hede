@@ -38,6 +38,7 @@ export type PortfolioResponse = {
   sources: {
     stock_date: string | null
     aligned: boolean
+    historical?: boolean
     unmatched_stock_rows: number
   }
 }

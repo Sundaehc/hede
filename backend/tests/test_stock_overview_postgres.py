@@ -68,6 +68,7 @@ def test_overview_postgres_sources_and_old_task_constraint():
                 "CREATE TABLE vip_daily_sales (sales_date date, goods_code text, style_code text, sales_quantity int)",
                 "CREATE TABLE factory_channel_sales_daily_summaries (sales_date date, brand text, product_code text, channel_group text, match_status text, quantity int, gross_quantity int, return_quantity int)",
                 "CREATE TABLE jst_size_stock_snapshots (snapshot_date date, product_code text, size text, stock_qty int)",
+                "CREATE TABLE jst_daily_stock (stock_date_value date, product_code text, available_qty int)",
             ):
                 conn.exec_driver_sql(sql)
             conn.execute(text("""INSERT INTO jst_full_stock VALUES
@@ -122,15 +123,29 @@ def test_overview_postgres_sources_and_old_task_constraint():
         load_stock_overview(adapter, brand, today, refresh=True, read_rules=read_rules)
         assert len(statements) == cold_queries
 
-        # A late inventory snapshot preserves the historical sales cutoff instead
-        # of falsely aligning it to the per-stock forecast cutoff.
+        # A new stock batch can arrive before the prior day's channel rollup.
         with engine.begin() as conn:
-            conn.execute(text("UPDATE jst_full_stock SET sync_date = :day"), {"day": today - timedelta(days=1)})
-        stale_recent = load_replenishment_facts(adapter, brand, today=today, overview=True, refresh=True)
-        stale_history = load_stock_alert_facts(adapter, brand, today=today, verify_zero=True, refresh=True)
-        stale = load_stock_overview(adapter, brand, today, refresh=True, read_rules=read_rules)
-        assert stale == build_overview(stale_recent, stale_history, {}, {}, today)
-        assert not stale["sources"]["history_aligned"]
+            conn.execute(text("INSERT INTO jst_daily_stock VALUES (:day,'TEST01',100),(:day,'TEST02',10),(:day,'TEST03',21)"), {"day": today})
+            tomorrow = today + timedelta(days=1)
+            conn.execute(text("UPDATE jst_full_stock SET sync_date = :day, available_qty = 200"), {"day": tomorrow})
+            for source in ("jst_daily_sales", "vip_daily_sales"):
+                conn.execute(text(f"INSERT INTO {source} (sales_date) VALUES (:day)"), {"day": today})
+        stale = load_stock_overview(adapter, brand, tomorrow, refresh=True, read_rules=read_rules)
+        assert stale["sources"]["historical"] and not stale["sources"]["aligned"]
+        assert stale["sources"]["stock_date"] == today.isoformat()
+        assert stale["sources"]["sales_end"] == end.isoformat()
+        assert stale["sources"]["history_aligned"]
+        assert not stale["sources"]["stock_detail_available"]
+        for key in ("available", "regular_7", "regular_30", "clearance_7", "clearance_30", "total_30", "coverage_days"):
+            assert stale["inventory"][key] == actual["inventory"][key]
+        with engine.begin() as conn:
+            conn.execute(text("""INSERT INTO factory_channel_sales_daily_summaries (sales_date,brand,match_status)
+                VALUES (:day,:brand,'date_marker')"""), {"day": today, "brand": brand})
+        updated = load_stock_overview(adapter, brand, tomorrow, refresh=True, read_rules=read_rules)
+        assert updated["sources"]["aligned"] and not updated["sources"]["historical"]
+        assert updated["sources"]["stock_date"] == tomorrow.isoformat()
+        assert updated["sources"]["sales_end"] == today.isoformat()
+        assert updated["inventory"]["available"] == 600
         assert weekly_observations(adapter, brand, first, last, {1}, {1}) == {
             "net_sales": 13, "clearance_net_sales": 3, "stock_change": -9}
     finally:
