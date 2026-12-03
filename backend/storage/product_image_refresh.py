@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from config import BACKEND_ROOT, Settings
-from domain.sources import IMAGE_BRAND_KEYS, TABLE_NAMES
+from domain.sources import CBANNER_HEJIN_BRAND, IMAGE_BRAND_KEYS, TABLE_NAMES
 from fileio.image_matcher import ImageMatcher
 from storage.product_repository import ProductRepository
 
@@ -49,6 +49,8 @@ def run_product_image_refresh(
 ) -> dict[str, Any]:
     run_id = uuid.uuid4().hex
     brands = [brand] if brand else list(TABLE_NAMES)
+    if brand is None and repository.is_product_archive_brand(CBANNER_HEJIN_BRAND):
+        brands.append(CBANNER_HEJIN_BRAND)
 
     if not _LOCK.acquire(blocking=False):
         status = _read_status()
@@ -77,13 +79,16 @@ def run_product_image_refresh(
 
     try:
         results: dict[str, dict[str, int]] = {}
+        matchers: dict[Path, ImageMatcher] = {}
         for brand_key in brands:
             image_brand = IMAGE_BRAND_KEYS.get(brand_key)
             image_root = settings.image_roots.get(image_brand) if image_brand else None
             if image_root is None:
                 results[brand_key] = {"scanned": 0, "matched": 0, "updated": 0, "missing": 0}
                 continue
-            matcher = ImageMatcher(image_root)
+            if image_root not in matchers:
+                matchers[image_root] = ImageMatcher(image_root)
+            matcher = matchers[image_root]
             results[brand_key] = repository.refresh_image_paths(
                 brand_key,
                 matcher.find,

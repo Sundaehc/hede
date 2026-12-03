@@ -31,6 +31,8 @@ import {
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { CancelExportButton } from "@/components/ui/cancel-export-button"
+import { useCancelableExport } from "@/hooks/use-cancelable-export"
 import {
   Dialog,
   DialogContent,
@@ -44,7 +46,7 @@ import { Input } from "@/components/ui/input"
 import { DatePicker } from "@/components/ui/date-picker"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { BRANDS, type BrandKey } from "@/lib/brands"
-import { ApiError, getFineTableSnapshotByDate, listFineTable, listFineTableFilterOptions, logFineTableExport, type FineTableFilter, type FineTableFilterField, type FineTableFilterOption, type FineTableFilterOptionsResponse, type FineTableSort } from "@/lib/api"
+import { ApiError, downloadBlob, getFineTableSnapshotByDate, listFineTable, listFineTableFilterOptions, logFineTableExport, type FineTableFilter, type FineTableFilterField, type FineTableFilterOption, type FineTableFilterOptionsResponse, type FineTableSort } from "@/lib/api"
 import type { FineTableItem, FineTableResponse, FineTableSnapshotResponse, ProductListItem } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -287,69 +289,34 @@ function excelText(value: string | number | null | undefined) {
   return String(value)
 }
 
-function excelColumnWidth(value: string | number | null | undefined) {
-  if (value == null) return 0
-  return Array.from(String(value)).reduce(
-    (width, character) => width + (character.charCodeAt(0) <= 0xff ? 1 : 2),
-    0,
-  )
-}
-
 async function downloadFineTableExcel(
   filename: string,
   rows: (string | number | null | undefined)[][],
+  signal: AbortSignal,
 ) {
-  const { Workbook } = await import("exceljs")
-  const workbook = new Workbook()
-  workbook.creator = "赫德商品运营系统"
-  workbook.created = new Date()
-
-  const worksheet = workbook.addWorksheet("商品精细表", {
-    views: [{ state: "frozen", xSplit: 2, ySplit: 1 }],
-  })
-  worksheet.properties.defaultRowHeight = 18
-  worksheet.addRows(rows.map((row) => row.map((value) => value ?? "")))
-
-  const headerRow = worksheet.getRow(1)
-  headerRow.height = 26
-  headerRow.font = { bold: true, color: { argb: "FFFFFFFF" } }
-  headerRow.fill = {
-    type: "pattern",
-    pattern: "solid",
-    fgColor: { argb: "FF334155" },
+  signal.throwIfAborted()
+  const worker = new Worker(new URL("../../lib/fine-table-export.worker.ts", import.meta.url), { type: "module" })
+  let abort = () => {}
+  let buffer: ArrayBuffer
+  try {
+    buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+      abort = () => reject(signal.reason)
+      signal.addEventListener("abort", abort, { once: true })
+      worker.onmessage = (event: MessageEvent<{ buffer: ArrayBuffer } | { error: string }>) => {
+        if ("buffer" in event.data) resolve(event.data.buffer)
+        else reject(new Error(event.data.error))
+      }
+      worker.onerror = () => reject(new Error("生成精细表 Excel 失败，请重试"))
+      worker.postMessage(rows)
+    })
+  } finally {
+    signal.removeEventListener("abort", abort)
+    worker.terminate()
   }
-  headerRow.alignment = { horizontal: "center", vertical: "middle" }
-
-  const columnCount = rows[0]?.length ?? 0
-  const widthSample = rows.slice(0, 501)
-  worksheet.columns = Array.from({ length: columnCount }, (_, columnIndex) => {
-    const contentWidth = widthSample.reduce(
-      (width, row) => Math.max(width, excelColumnWidth(row[columnIndex])),
-      0,
-    )
-    return { width: Math.min(36, Math.max(10, contentWidth + 2)) }
-  })
-  if (columnCount > 0) {
-    worksheet.autoFilter = {
-      from: { row: 1, column: 1 },
-      to: { row: 1, column: columnCount },
-    }
-  }
-  worksheet.getColumn(1).numFmt = "@"
-  worksheet.getColumn(2).numFmt = "@"
-
-  const buffer = await workbook.xlsx.writeBuffer()
-  const blob = new Blob([new Uint8Array(buffer)], {
+  signal.throwIfAborted()
+  downloadBlob(new Blob([buffer], {
     type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement("a")
-  link.href = url
-  link.download = filename
-  document.body.appendChild(link)
-  link.click()
-  link.remove()
-  URL.revokeObjectURL(url)
+  }), filename)
 }
 
 function parsePercentValue(value: string | null | undefined) {
@@ -1597,7 +1564,7 @@ export function FineTablePage() {
   const [columnSearch, setColumnSearch] = useState("")
   const [showSelectedColumnsOnly, setShowSelectedColumnsOnly] = useState(false)
   const [collapsedColumnGroups, setCollapsedColumnGroups] = useState<ColumnGroup[]>([])
-  const [isExporting, setIsExporting] = useState(false)
+  const { isExporting, run: runExport, cancel: cancelExport, cancelled: exportCancelled } = useCancelableExport()
   const [exportProgress, setExportProgress] = useState<{ loaded: number; total: number } | null>(null)
   const [operationLogOpen, setOperationLogOpen] = useState(false)
   const [previewImage, setPreviewImage] = useState<{ src: string; alt: string } | null>(null)
@@ -2084,9 +2051,8 @@ export function FineTablePage() {
       window.alert("权限不足")
       return
     }
-    setIsExporting(true)
-    setExportProgress({ loaded: 0, total })
-    try {
+    await runExport(async (signal) => {
+      setExportProgress({ loaded: 0, total })
       const loadExportPage = (pageToLoad: number) => (
         historyDate
           ? getFineTableSnapshotByDate({
@@ -2098,7 +2064,7 @@ export function FineTablePage() {
             skuPrefix: skuPrefix || undefined,
             filters: filters.length ? filters : undefined,
             sort,
-          })
+          }, signal)
           : listFineTable({
             brand,
             page: pageToLoad,
@@ -2108,9 +2074,10 @@ export function FineTablePage() {
             filters: filters.length ? filters : undefined,
             sort,
             cacheBust: reloadToken || undefined,
-          })
+          }, signal)
       )
       const firstResponse = await loadExportPage(1)
+      signal.throwIfAborted()
       const expectedTotal = firstResponse.total
       const pageCount = Math.max(1, Math.ceil(expectedTotal / EXPORT_PAGE_SIZE))
       const rowsByPage = new Map<number, FineTableItem[]>([[1, firstResponse.items]])
@@ -2125,6 +2092,7 @@ export function FineTablePage() {
           const pageToLoad = remainingPages[nextPageIndex]
           nextPageIndex += 1
           const response = await loadExportPage(pageToLoad)
+          signal.throwIfAborted()
           rowsByPage.set(pageToLoad, response.items)
           loadedCount += response.items.length
           setExportProgress({ loaded: loadedCount, total: expectedTotal })
@@ -2134,6 +2102,7 @@ export function FineTablePage() {
       await Promise.all(
         Array.from({ length: Math.min(EXPORT_CONCURRENCY, remainingPages.length) }, () => exportWorker()),
       )
+      signal.throwIfAborted()
 
       const allRows = Array.from({ length: pageCount }, (_, index) => rowsByPage.get(index + 1) ?? []).flat()
 
@@ -2145,30 +2114,23 @@ export function FineTablePage() {
       const excelRows = buildFineTableExcelRows(rowsForExport, visibleColumns)
       const brandLabel = FINE_TABLE_BRANDS.find((item) => item.key === brand)?.label ?? "商品"
       const filename = `${brandLabel}_商品精细表_${timestampForFilename(new Date())}.xlsx`
-      await downloadFineTableExcel(filename, excelRows)
-      try {
-        await logFineTableExport({
-          brand,
-          brand_label: brandLabel,
-          exported_rows: rowsForExport.length,
-          total_rows: expectedTotal,
-          view,
-          query: query || undefined,
-          sku_prefix: skuPrefix || undefined,
-          history_date: historyDate || undefined,
-          column_mode: columnMode,
-          column_count: visibleColumns.length,
-          filename,
-        })
-      } catch {
-        // Export has already completed; a log failure should not block the downloaded file.
-      }
-    } catch (exportError) {
+      await downloadFineTableExcel(filename, excelRows, signal)
+      void logFineTableExport({
+        brand,
+        brand_label: brandLabel,
+        exported_rows: rowsForExport.length,
+        total_rows: expectedTotal,
+        view,
+        query: query || undefined,
+        sku_prefix: skuPrefix || undefined,
+        history_date: historyDate || undefined,
+        column_mode: columnMode,
+        column_count: visibleColumns.length,
+        filename,
+      }).catch(() => { /* The file has already been downloaded. */ })
+    }, (exportError) => {
       window.alert(getErrorMessage(exportError))
-    } finally {
-      setIsExporting(false)
-      setExportProgress(null)
-    }
+    })
   }
 
   return (
@@ -2276,6 +2238,8 @@ export function FineTablePage() {
                     : "导出"}
                 </Button>
               ) : null}
+              {isExporting ? <CancelExportButton className="h-8" onCancel={cancelExport} /> : null}
+              {exportCancelled ? <span role="status" className="text-xs text-muted-foreground">已取消导出</span> : null}
             </div>
           </div>
         </div>

@@ -692,7 +692,7 @@ export function listFineTable(params: {
   page: number
   pageSize: number
   cacheBust?: number | string
-}) {
+}, signal?: AbortSignal) {
   const search = new URLSearchParams({
     brand: params.brand,
     page: String(params.page),
@@ -704,7 +704,7 @@ export function listFineTable(params: {
     search.set("filters", JSON.stringify(params.filters))
   if (params.cacheBust) search.set("cache_bust", String(params.cacheBust))
   appendFineTableSort(search, params.sort)
-  return request<FineTableResponse>(`/fine-table?${search.toString()}`)
+  return request<FineTableResponse>(`/fine-table?${search.toString()}`, { signal })
 }
 
 export function listFineTableFilterOptions(params: {
@@ -778,7 +778,7 @@ export function listProductGoods(params: {
   page: number
   pageSize: number
   cacheBust?: number | string
-}) {
+}, signal?: AbortSignal) {
   const search = new URLSearchParams({
     brand: params.brand ?? "cbanner_womens",
     page: String(params.page),
@@ -791,7 +791,7 @@ export function listProductGoods(params: {
     search.set("filters", JSON.stringify(params.filters))
   if (params.snapshotDate) search.set("snapshot_date", params.snapshotDate)
   if (params.cacheBust) search.set("cache_bust", String(params.cacheBust))
-  return request<ProductGoodsResponse>(`/product-goods?${search.toString()}`)
+  return request<ProductGoodsResponse>(`/product-goods?${search.toString()}`, { signal })
 }
 
 export function listProductGoodsFilterOptions(params: {
@@ -934,7 +934,7 @@ export function getFineTableSnapshotByDate(params: {
   sort?: FineTableSort
   page: number
   pageSize: number
-}) {
+}, signal?: AbortSignal) {
   const search = new URLSearchParams({
     brand: params.brand,
     snapshot_date: params.snapshotDate,
@@ -947,7 +947,7 @@ export function getFineTableSnapshotByDate(params: {
     search.set("filters", JSON.stringify(params.filters))
   appendFineTableSort(search, params.sort)
   return request<FineTableSnapshotResponse>(
-    `/fine-table/snapshots/by-date?${search.toString()}`
+    `/fine-table/snapshots/by-date?${search.toString()}`, { signal }
   )
 }
 
@@ -1230,7 +1230,7 @@ function filenameFromContentDisposition(
   return plainMatch?.[1] || fallback
 }
 
-function downloadBlob(blob: Blob, filename: string) {
+export function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement("a")
   a.href = url
@@ -1240,6 +1240,20 @@ function downloadBlob(blob: Blob, filename: string) {
   a.click()
   document.body.removeChild(a)
   window.setTimeout(() => URL.revokeObjectURL(url), 0)
+}
+
+async function downloadExportResponse(response: Response, fallback: string, signal?: AbortSignal) {
+  if (!response.ok) throw new ApiError(response.status, await readApiError(response))
+  const blob = await response.blob()
+  signal?.throwIfAborted()
+  const filename = filenameFromContentDisposition(response.headers.get("content-disposition"), fallback)
+  downloadBlob(blob, filename)
+  return { filename, size: blob.size }
+}
+
+export async function downloadExcelExport(url: string, fallback: string, signal: AbortSignal) {
+  const response = await fetch(url, { credentials: "include", cache: "no-store", signal })
+  return downloadExportResponse(response, fallback, signal)
 }
 
 export async function downloadProductExport(
@@ -1253,6 +1267,7 @@ export async function downloadProductExport(
   query?: string,
   skuPrefix?: string,
   attributes?: { season?: string; productName?: string; supplierName?: string },
+  signal?: AbortSignal,
 ) {
   onProgress?.({ phase: "preparing", loaded: 0, total: null, percent: null })
   const response = await fetch(
@@ -1269,8 +1284,10 @@ export async function downloadProductExport(
     ),
     {
       credentials: "include",
+      signal,
     }
   )
+  signal?.throwIfAborted()
   if (!response.ok) {
     throw new ApiError(response.status, await readApiError(response))
   }
@@ -1298,6 +1315,7 @@ export async function downloadProductExport(
 
   if (!response.body) {
     const blob = await response.blob()
+    signal?.throwIfAborted()
     onProgress?.({
       phase: "downloading",
       loaded: blob.size,
@@ -1311,20 +1329,25 @@ export async function downloadProductExport(
   const reader = response.body.getReader()
   const chunks: BlobPart[] = []
   let loaded = 0
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    if (!value) continue
-    const chunk = new Uint8Array(value.byteLength)
-    chunk.set(value)
-    chunks.push(chunk.buffer)
-    loaded += value.byteLength
-    onProgress?.({
-      phase: "downloading",
-      loaded,
-      total,
-      percent: total ? Math.min(100, Math.round((loaded / total) * 100)) : null,
-    })
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      signal?.throwIfAborted()
+      if (done) break
+      if (!value) continue
+      const chunk = new Uint8Array(value.byteLength)
+      chunk.set(value)
+      chunks.push(chunk.buffer)
+      loaded += value.byteLength
+      onProgress?.({
+        phase: "downloading",
+        loaded,
+        total,
+        percent: total ? Math.min(100, Math.round((loaded / total) * 100)) : null,
+      })
+    }
+  } finally {
+    reader.releaseLock()
   }
 
   const blob = new Blob(chunks, { type: contentType })
@@ -1348,6 +1371,7 @@ export async function assertProductExportAllowed(
   query?: string,
   skuPrefix?: string,
   attributes?: { season?: string; productName?: string; supplierName?: string },
+  signal?: AbortSignal,
 ) {
   const response = await fetch(
     buildProductExportUrl(
@@ -1364,6 +1388,7 @@ export async function assertProductExportAllowed(
     {
       credentials: "include",
       method: "HEAD",
+      signal,
     }
   )
   if (!response.ok) {
@@ -2191,7 +2216,7 @@ type InventoryExportFilters = InventorySelectionFilters & {
 
 export type InventoryExportJob = {
   id: string
-  status: "queued" | "running" | "ready" | "failed"
+  status: "queued" | "running" | "ready" | "failed" | "cancelled"
   filename: string | null
   error: string | null
 }
@@ -2207,6 +2232,14 @@ export function submitInventoryExportJob(params: InventoryExportFilters & { ids?
 export function getInventoryExportJob(id: string, signal: AbortSignal) {
   return request<InventoryExportJob>(`/inventory/export/jobs/${encodeURIComponent(id)}`, {
     signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+    cache: "no-store",
+  })
+}
+
+export function cancelInventoryExportJob(id: string) {
+  return request<InventoryExportJob>(`/inventory/export/jobs/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    signal: AbortSignal.timeout(10_000),
     cache: "no-store",
   })
 }
@@ -3179,13 +3212,8 @@ export async function downloadSelectedDetailExport(
     method: "POST", credentials: "include", cache: "no-store", signal,
     headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rows }),
   })
-  if (!response.ok) throw new ApiError(response.status, await readApiError(response))
-  const blob = await response.blob()
-  signal?.throwIfAborted()
   const fallback = mode === "orders" ? "采购明细.xlsx" : mode === "sales" ? "商品销售明细.xlsx" : "商品进货明细.xlsx"
-  const filename = filenameFromContentDisposition(response.headers.get("content-disposition"), fallback)
-  downloadBlob(blob, filename)
-  return { filename, size: blob.size }
+  return downloadExportResponse(response, fallback, signal)
 }
 
 export function getPurchaseOrderDetailOptions() {
@@ -3331,14 +3359,14 @@ export async function exportProductAuxiliaryAttributes(params: {
   brandScope: string
   attributeType?: string
   query?: string
-}) {
+}, signal?: AbortSignal) {
   const search = new URLSearchParams({ brand_scope: params.brandScope })
   if (params.attributeType && params.attributeType !== "all")
     search.set("attribute_type", params.attributeType)
   if (params.query?.trim()) search.set("query", params.query.trim())
   const response = await fetch(
     `${API_PREFIX}/product-auxiliary-attributes/export?${search.toString()}`,
-    { credentials: "include" }
+    { credentials: "include", signal }
   )
   if (!response.ok)
     throw new ApiError(response.status, await readApiError(response))
@@ -3396,11 +3424,12 @@ export function listManagedColorBarcodes(params: {
   return request<ManagedColorBarcodeListResponse>(`/color-barcodes?${search.toString()}`)
 }
 
-export async function exportColorBarcodes(params: { brand: string; query?: string }) {
+export async function exportColorBarcodes(params: { brand: string; query?: string }, signal?: AbortSignal) {
   const search = new URLSearchParams({ brand: params.brand })
   if (params.query?.trim()) search.set("query", params.query.trim())
   const response = await fetch(`${API_PREFIX}/color-barcodes/export?${search.toString()}`, {
     credentials: "include",
+    signal,
   })
   if (!response.ok)
     throw new ApiError(response.status, await readApiError(response))
@@ -3454,7 +3483,7 @@ export async function exportSuppliers(params?: {
   brand?: string
   dateStart?: string
   dateEnd?: string
-}) {
+}, signal?: AbortSignal) {
   const search = new URLSearchParams()
   if (params?.query?.trim()) search.set("query", params.query.trim())
   if (params?.brand && params.brand !== "all") search.set("brand", params.brand)
@@ -3463,6 +3492,7 @@ export async function exportSuppliers(params?: {
   const suffix = search.size ? `?${search.toString()}` : ""
   const response = await fetch(`${API_PREFIX}/suppliers/export${suffix}`, {
     credentials: "include",
+    signal,
   })
   if (!response.ok)
     throw new ApiError(response.status, await readApiError(response))

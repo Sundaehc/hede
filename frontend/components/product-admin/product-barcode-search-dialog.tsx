@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react"
 import { Check, Copy, Download, LoaderCircle, Search, X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { CancelExportButton } from "@/components/ui/cancel-export-button"
+import { EXPORT_CANCELLED_NOTICE, useExportNotice } from "@/hooks/use-export-notice"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import { downloadProductBarcodes, listProductBarcodes, type ProductBarcodeResponse } from "@/lib/api"
@@ -36,7 +38,7 @@ export function ProductBarcodeSearchDialog({
   const [copiedKey, setCopiedKey] = useState("")
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState("")
-  const [exportStatus, setExportStatus] = useState("")
+  const [exportStatus, setExportStatus] = useExportNotice()
   const exportController = useRef<AbortController | null>(null)
   const brandLabel = brands.find((item) => item.key === brand)?.label || brand
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE))
@@ -67,7 +69,7 @@ export function ProductBarcodeSearchDialog({
     }
     void load()
     return () => controller.abort()
-  }, [brand, submittedQuery, page, reload])
+  }, [brand, submittedQuery, page, reload, setExportStatus])
 
   const exportResults = async () => {
     if (!canExport || loading || !data?.total || exportController.current) return
@@ -153,6 +155,12 @@ export function ProductBarcodeSearchDialog({
               {exporting ? <LoaderCircle className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
               {exporting ? "导出中…" : "导出 Excel"}
             </Button>}
+            {exporting ? <CancelExportButton className="h-9" onCancel={() => {
+              exportController.current?.abort()
+              exportController.current = null
+              setExporting(false)
+              setExportStatus(EXPORT_CANCELLED_NOTICE)
+            }} /> : null}
           </div>
         </form>
         {exportError && <p role="alert" className="shrink-0 border-b border-border bg-destructive/5 px-4 py-2 text-xs text-destructive sm:px-5">{exportError}</p>}

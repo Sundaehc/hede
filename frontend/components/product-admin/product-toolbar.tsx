@@ -6,6 +6,8 @@ import { useEffect, useId, useMemo, useRef, useState } from "react"
 import { Barcode, BadgeDollarSign, ChevronDown, FileDown, FileSpreadsheet, History, ImagePlus, Plus, Ruler, Search, Trash2, Upload } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { CancelExportButton } from "@/components/ui/cancel-export-button"
+import { useCancelableExport } from "@/hooks/use-cancelable-export"
 import { DateRangeControl } from "@/components/ui/date-range-control"
 import { Label } from "@/components/ui/label"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -129,7 +131,7 @@ export function ProductToolbar({
   const [importValidation, setImportValidation] = useState<ProductImportValidation | null>(null)
   const [downloadingTemplate, setDownloadingTemplate] = useState(false)
   const [refreshingImages, setRefreshingImages] = useState(false)
-  const [exporting, setExporting] = useState(false)
+  const { isExporting: exporting, run: runExport, cancel: cancelExport, cancelled: exportCancelled } = useCancelableExport()
   const [exportingMode, setExportingMode] = useState<"default" | ProductExportMode | "range" | "range_with_sizes" | null>(null)
   const [isExpanded, setIsExpanded] = useSessionQueryState("products-toolbar:expanded", true)
   const [activityDateStart, setActivityDateStart] = useSessionQueryState("products-toolbar:activityDateStart", currentShanghaiDateValue)
@@ -206,22 +208,20 @@ export function ProductToolbar({
     const exportYear = isActivityExport ? undefined : year || undefined
     const exportQuery = !isActivityExport && !ids ? query || undefined : undefined
     const exportSkuPrefix = !isActivityExport && !ids ? skuPrefix || undefined : undefined
-    const attributeArgs: [attributes?: { season?: string; productName?: string; supplierName?: string }] = !isActivityExport && !ids && (attributes?.season || attributes?.productName || supplierSearch?.applied)
-      ? [{ season: attributes?.season || undefined, productName: attributes?.productName || undefined, ...(supplierSearch?.applied ? { supplierName: supplierSearch.applied } : {}) }]
-      : []
-    setExporting(true)
-    setExportingMode(isActivityExport ? (mode ? "range_with_sizes" : "range") : (mode ?? "default"))
-    setExportProgress({ phase: "preparing", loaded: 0, total: null, percent: null })
-    try {
-      await assertProductExportAllowed(brand, ids, mode, exportActivityDateStart, exportActivityDateEnd, exportYear, exportQuery, exportSkuPrefix, ...attributeArgs)
-      await downloadProductExport(brand, ids, mode, setExportProgress, exportActivityDateStart, exportActivityDateEnd, exportYear, exportQuery, exportSkuPrefix, ...attributeArgs)
-    } catch (error) {
+    const exportAttributes = !isActivityExport && !ids && (attributes?.season || attributes?.productName || supplierSearch?.applied)
+      ? { season: attributes?.season || undefined, productName: attributes?.productName || undefined, ...(supplierSearch?.applied ? { supplierName: supplierSearch.applied } : {}) }
+      : undefined
+    await runExport(async (signal) => {
+      setExportingMode(isActivityExport ? (mode ? "range_with_sizes" : "range") : (mode ?? "default"))
+      setExportProgress({ phase: "preparing", loaded: 0, total: null, percent: null })
+      await assertProductExportAllowed(brand, ids, mode, exportActivityDateStart, exportActivityDateEnd, exportYear, exportQuery, exportSkuPrefix, exportAttributes, signal)
+      signal.throwIfAborted()
+      await downloadProductExport(brand, ids, mode, (progress) => {
+        if (!signal.aborted) setExportProgress(progress)
+      }, exportActivityDateStart, exportActivityDateEnd, exportYear, exportQuery, exportSkuPrefix, exportAttributes, signal)
+    }, (error) => {
       onMessage("导出失败", error instanceof Error ? error.message : "导出 Excel 时发生错误，请重试")
-    } finally {
-      setExporting(false)
-      setExportingMode(null)
-      setExportProgress(null)
-    }
+    })
   }
 
   const handleImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -289,7 +289,7 @@ export function ProductToolbar({
   const searchRows = Math.min(3, value.split("\n").length)
   const hasSelection = brand !== "all" && selectedIds && selectedIds.size > 0
   const showActions = canExport || canExportPrices || onCreate
-  const exportStatusText = exportProgress?.phase === "preparing"
+  const exportStatusText = !exporting ? null : exportProgress?.phase === "preparing"
     ? "准备导出..."
     : exportProgress?.percent !== null && exportProgress?.percent !== undefined
       ? `导出 ${exportProgress.percent}%`
@@ -349,7 +349,9 @@ export function ProductToolbar({
               <span className="hidden truncate text-[11px] text-muted-foreground sm:inline">未设置搜索条件</span>
             )
           ) : null}
+          {exportCancelled ? <span role="status" className="shrink-0 text-xs text-muted-foreground">已取消导出</span> : null}
         </div>
+        {!isExpanded && exporting ? <CancelExportButton className="h-8" onCancel={cancelExport} /> : null}
         <Button
           type="button"
           variant="ghost"
@@ -497,6 +499,8 @@ export function ProductToolbar({
                     {sizeExportLabel}
                   </Button>
                 ) : null}
+                {exporting && exportingMode !== "range" && exportingMode !== "range_with_sizes"
+                  ? <CancelExportButton className="h-8" onCancel={cancelExport} /> : null}
               </div>
             ) : null}
             {onCreate ? (
@@ -542,6 +546,8 @@ export function ProductToolbar({
                       {activitySizeExportLabel}
                     </Button>
                   ) : null}
+                  {exporting && (exportingMode === "range" || exportingMode === "range_with_sizes")
+                    ? <CancelExportButton className="h-8" onCancel={cancelExport} /> : null}
                 </div>
               </div>
             ) : null}

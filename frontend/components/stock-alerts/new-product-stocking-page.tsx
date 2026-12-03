@@ -18,13 +18,15 @@ import {
 } from "lucide-react"
 import { useAuth } from "@/components/auth/auth-provider"
 import { Button } from "@/components/ui/button"
+import { CancelExportButton } from "@/components/ui/cancel-export-button"
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { getNewProductStocking, newProductStockingExportUrl } from "@/lib/api"
+import { useCancelableExport } from "@/hooks/use-cancelable-export"
+import { downloadExcelExport, getNewProductStocking, newProductStockingExportUrl } from "@/lib/api"
 import {
   stockingGroups,
   type StockingGroup,
@@ -303,6 +305,8 @@ function StockingRules({ rules }: { rules: StockingReport["rules"] }) {
 }
 
 export function NewProductStockingPage() {
+  const { isExporting, run: runExport, cancel: cancelExport, cancelled: exportCancelled } = useCancelableExport()
+  const [exportError, setExportError] = useState("")
   const { hasPermission } = useAuth()
   const [revision, setRevision] = useState(0)
   const [detail, setDetail] = useState<StockingItem | null>(null)
@@ -421,18 +425,17 @@ export function NewProductStockingPage() {
               />{" "}
               刷新
             </Button>
-            {hasPermission("product.export") &&
-              data?.ready &&
-              data.items.length > 0 && (
-                <Button
-                  asChild
-                  className="bg-emerald-800 text-white hover:bg-emerald-900 dark:bg-emerald-300 dark:text-emerald-950 dark:hover:bg-emerald-200"
-                >
-                  <a href={newProductStockingExportUrl} download>
-                    <Download aria-hidden="true" /> 导出新品备货
-                  </a>
-                </Button>
-              )}
+            {hasPermission("product.export") && data?.ready && (
+              <Button type="button" className="cursor-pointer" disabled={isExporting} onClick={() => void runExport(async (signal) => {
+                setExportError("")
+                await downloadExcelExport(newProductStockingExportUrl, "新品备货.xlsx", signal)
+              }, (error) => setExportError(error instanceof Error ? error.message : "导出失败，请重试"))}>
+                <Download aria-hidden="true" /> {isExporting ? "导出中…" : "导出新品备货"}
+              </Button>
+            )}
+            {isExporting ? <CancelExportButton className="h-8" onCancel={cancelExport} /> : null}
+            {exportCancelled ? <span role="status" className="text-xs text-muted-foreground">已取消导出</span> : null}
+            {exportError ? <span role="alert" className="text-xs text-destructive">{exportError}</span> : null}
           </div>
         </div>
 

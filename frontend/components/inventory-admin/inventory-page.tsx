@@ -9,6 +9,8 @@ import { purchaseDetailPath, usePurchaseDetailTabs } from "@/lib/purchase-detail
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react"
 import { FileSpreadsheet, ClipboardCheck, LoaderCircle, Check, Copy, Plus, Download, Upload, Trash2, Edit, Search, X, RefreshCw, List, BadgeDollarSign, FileText, History, ChevronLeft, ChevronRight, GripVertical, RotateCcw } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { CancelExportButton } from "@/components/ui/cancel-export-button"
+import { EXPORT_CANCELLED_NOTICE, useExportNotice } from "@/hooks/use-export-notice"
 import { Input } from "@/components/ui/input"
 import { DatePicker } from "@/components/ui/date-picker"
 import { Label } from "@/components/ui/label"
@@ -77,6 +79,7 @@ import {
   updatePurchaseOrderRequirement,
   buildInventoryExportDownloadUrl,
   getInventoryExportJob,
+  cancelInventoryExportJob,
   submitInventoryExportJob,
   type InventoryExportJob,
   buildPurchaseImportTemplateUrl,
@@ -803,17 +806,27 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
   const [isSelectingAll, setIsSelectingAll] = useState(false)
   const [exportJobId, setExportJobId] = useSessionQueryState<string | null>(`inventory:${mode}:exportJob`, null)
   const [exportJob, setExportJob] = useState<InventoryExportJob | null>(null)
-  const [exportNotice, setExportNotice] = useState("")
+  const [exportNotice, setExportNotice] = useExportNotice()
   const [isSubmittingExport, setIsSubmittingExport] = useState(false)
+  const [isCancellingExport, setIsCancellingExport] = useState(false)
+  const submitExportRef = useRef<{ cancelRequested: boolean } | null>(null)
+  const cancellingJobRef = useRef<string | null>(null)
+  const exportPollRef = useRef<{ jobId: string; abort: () => void } | null>(null)
   const exportUserId = user?.id
   const currentExportJob = exportJob?.id === exportJobId ? exportJob : null
-  const isExporting = isSubmittingExport || Boolean(exportJobId && (!currentExportJob || ["queued", "running"].includes(currentExportJob.status)))
+  const isExporting = isSubmittingExport || isCancellingExport || Boolean(exportJobId && (!currentExportJob || ["queued", "running"].includes(currentExportJob.status)))
 
   useEffect(() => {
     if (exportUserId === undefined || !exportJobId) return
     const jobId = exportJobId
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout>
+    const stop = () => {
+      clearTimeout(timer)
+      controller.abort()
+      if (exportPollRef.current?.abort === stop) exportPollRef.current = null
+    }
+    exportPollRef.current = { jobId, abort: stop }
     let interval = 1_000
     async function check() {
       try {
@@ -821,6 +834,11 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
         if (controller.signal.aborted) return
         setExportJob(job)
         setExportNotice("")
+        if (job.status === "cancelled") {
+          setExportJobId(null)
+          setExportNotice(EXPORT_CANCELLED_NOTICE)
+          return
+        }
         if (job.status === "ready" || job.status === "failed") return
       } catch (error) {
         if (controller.signal.aborted) return
@@ -835,11 +853,8 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
       timer = setTimeout(check, interval)
     }
     void check()
-    return () => {
-      clearTimeout(timer)
-      controller.abort()
-    }
-  }, [exportUserId, exportJobId, setExportJobId])
+    return stop
+  }, [exportUserId, exportJobId, setExportJobId, setExportNotice])
   const [isAllMatchingSelected, setIsAllMatchingSelected] = useState(false)
   const selectionRequestRef = useRef(0)
   const [batchDeleteIds, setBatchDeleteIds] = useState<number[]>([])
@@ -2000,8 +2015,41 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
     }
   }
 
+  const cancelExportJob = async (jobId: string) => {
+    if (cancellingJobRef.current) return
+    cancellingJobRef.current = jobId
+    setIsCancellingExport(true)
+    try {
+      const job = await cancelInventoryExportJob(jobId)
+      if (exportPollRef.current?.jobId === jobId) exportPollRef.current.abort()
+      setExportJob(job)
+      setExportJobId((current) => current === jobId ? null : current)
+      setExportNotice(job.status === "cancelled" ? EXPORT_CANCELLED_NOTICE : job.error || "导出已结束")
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        if (exportPollRef.current?.jobId === jobId) exportPollRef.current.abort()
+        setExportJobId((current) => current === jobId ? null : current)
+        setExportNotice("导出任务已过期")
+      } else {
+        showMessage("取消导出失败", getErrorMessage(error))
+      }
+    } finally {
+      cancellingJobRef.current = null
+      setIsCancellingExport(false)
+    }
+  }
+
+  const handleCancelExport = () => {
+    if (submitExportRef.current) {
+      submitExportRef.current.cancelRequested = true
+      setIsCancellingExport(true)
+    } else if (exportJobId) {
+      void cancelExportJob(exportJobId)
+    }
+  }
+
   const handleExport = async (purchaseExportMode?: PurchaseExportMode) => {
-    if (isExporting || isSelectingAll) return
+    if (isExporting || isSelectingAll || submitExportRef.current) return
     const params = {
       ...selectionFilters,
       purchase_export_mode: isPurchaseOrderTab ? purchaseExportMode ?? "summary" : undefined,
@@ -2010,6 +2058,8 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
       showMessage("导出范围过大", "单次最多导出 100,000 张单据，请缩小日期或其他筛选范围后重试。")
       return
     }
+    const submission = { cancelRequested: false }
+    submitExportRef.current = submission
     try {
       const selectedExportIds = Array.from(selectedIds)
       setExportNotice("")
@@ -2019,10 +2069,13 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
       })
       setExportJob(job)
       setExportJobId(job.id)
+      if (submission.cancelRequested) await cancelExportJob(job.id)
     } catch (err) {
       showMessage("导出失败", getErrorMessage(err))
     } finally {
       setIsSubmittingExport(false)
+      submitExportRef.current = null
+      if (submission.cancelRequested) setIsCancellingExport(false)
     }
   }
 
@@ -2330,7 +2383,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
             )}
             {(exportNotice || isExporting || currentExportJob) && (
               <span role="status" className="text-sm text-muted-foreground">
-                {exportNotice || (isSubmittingExport ? "正在提交导出…" :
+                {isCancellingExport ? "正在取消导出…" : exportNotice || (isSubmittingExport ? "正在提交导出…" :
                   currentExportJob?.status === "ready" ? (
                     <a className="text-primary underline underline-offset-2" href={buildInventoryExportDownloadUrl(currentExportJob.id)} download={currentExportJob.filename || true}>
                       下载 Excel
@@ -2339,6 +2392,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
                     currentExportJob?.status === "queued" ? "导出排队中…" : "正在生成 Excel…")}
               </span>
             )}
+            {isExporting ? <CancelExportButton onCancel={handleCancelExport} cancelling={isCancellingExport} /> : null}
             <Button
               variant="outline"
               size="sm"
@@ -2565,7 +2619,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
                   <Button type="button" variant="ghost" size="sm" onClick={clearSelection} disabled={isBatchDeleting} className="h-7 cursor-pointer px-2 text-xs">取消选择</Button>
                 )}
                 {isPurchaseDetailSearch && (
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <div className="inline-flex items-center rounded-lg border border-border bg-muted/55 p-0.5" aria-label="采购单货号搜索展示方式">
                       <button
                         type="button"
@@ -2602,6 +2656,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
                       <Download className="size-3.5" />
                       导出
                     </Button>
+                    {isExporting ? <CancelExportButton className="h-8" onCancel={handleCancelExport} cancelling={isCancellingExport} /> : null}
                   </div>
                 )}
               </div>

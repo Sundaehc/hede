@@ -1,15 +1,15 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 
 import { FineTablePage } from "@/components/fine-table/fine-table-page"
 import type { FineTableFilter } from "@/lib/api"
 
-const { listMock, optionsMock, snapshotMock } = vi.hoisted(() => ({
-  listMock: vi.fn(), optionsMock: vi.fn(), snapshotMock: vi.fn(),
+const { listMock, optionsMock, snapshotMock, hasPermissionMock } = vi.hoisted(() => ({
+  listMock: vi.fn(), optionsMock: vi.fn(), snapshotMock: vi.fn(), hasPermissionMock: vi.fn(),
 }))
 
-vi.mock("@/components/auth/auth-provider", () => ({ useAuth: () => ({ hasPermission: () => false }) }))
+vi.mock("@/components/auth/auth-provider", () => ({ useAuth: () => ({ hasPermission: hasPermissionMock }) }))
 vi.mock("@/components/operation-log-dialog", () => ({ OperationLogDialog: () => null }))
 vi.mock("@/lib/api", async () => ({
   ...(await vi.importActual<typeof import("@/lib/api")>("@/lib/api")),
@@ -32,6 +32,7 @@ function savedFilters(): FineTableFilter[] {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  hasPermissionMock.mockReturnValue(false)
   window.history.replaceState({}, "", "/fine-table")
   // Keep this test's page and option caches independent of previous cases.
   remember("query", `FILTER-CASE-${++caseNumber}`)
@@ -44,6 +45,28 @@ beforeEach(() => {
 })
 
 afterEach(cleanup)
+
+test("cancelling the first export page aborts the request and ignores its late result", async () => {
+  hasPermissionMock.mockImplementation((permission: string) => permission === "fine_table.export")
+  let resolveExportPage!: (response: { items: []; total: number }) => void
+  let exportSignal: AbortSignal | undefined
+  listMock.mockImplementation(async (_params, signal?: AbortSignal) => {
+    if (!signal) return { items: [], total: 0, page: 1, page_size: 50, latest_order_date: null }
+    exportSignal = signal
+    return new Promise((resolve) => { resolveExportPage = resolve })
+  })
+  const user = userEvent.setup()
+  render(<FineTablePage />)
+  const exportButton = await screen.findByRole("button", { name: "导出" })
+  await waitFor(() => expect(exportButton).toBeEnabled())
+  await user.click(exportButton)
+  await user.click(screen.getByRole("button", { name: "取消导出" }))
+  expect(exportSignal?.aborted).toBe(true)
+  expect(screen.getByText("已取消导出")).toBeVisible()
+  await act(async () => resolveExportPage({ items: [], total: 5_000 }))
+  expect(listMock.mock.calls.filter(([, signal]) => signal)).toHaveLength(1)
+  expect(screen.getByRole("button", { name: "导出" })).toBeEnabled()
+})
 
 async function openFilter(active = false) {
   const user = userEvent.setup()

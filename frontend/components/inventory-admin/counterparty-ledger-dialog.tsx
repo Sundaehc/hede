@@ -3,6 +3,8 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react"
 import { ArrowLeft, Download, RefreshCw, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { CancelExportButton } from "@/components/ui/cancel-export-button"
+import { EXPORT_CANCELLED_NOTICE, useExportNotice } from "@/hooks/use-export-notice"
 import { DateRangeControl } from "@/components/ui/date-range-control"
 import { useAuth } from "@/components/auth/auth-provider"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -118,6 +120,7 @@ export function CounterpartyLedgerDialog({ open, counterpartyType, name, onOpenC
   const [detailLoadingId, setDetailLoadingId] = useState<number | null>(null)
   const [detailErrorByDocumentId, setDetailErrorByDocumentId] = useState<Record<number, string>>({})
   const [isExporting, setIsExporting] = useState(false)
+  const [exportNotice, setExportNotice] = useExportNotice()
 
   const title = counterpartyType === "supplier" ? "应付款-明细账本" : "应收款-明细账本"
   const unitLabel = counterpartyType === "supplier" ? "供应商" : "一般客户"
@@ -215,10 +218,11 @@ export function CounterpartyLedgerDialog({ open, counterpartyType, name, onOpenC
   }, [detailsByDocumentId, expandedId])
 
   const handleExport = async () => {
-    if (!canExport || !name || isExporting || isLoading || !ledger) return
+    if (!canExport || !name || exportRef.current || isLoading || !ledger) return
     const controller = new AbortController()
     exportRef.current = controller
     setIsExporting(true)
+    setExportNotice("")
     setError("")
     try {
       const params = { name, dateStart, dateEnd, sortBy, sortDirection }
@@ -228,7 +232,10 @@ export function CounterpartyLedgerDialog({ open, counterpartyType, name, onOpenC
       if (controller.signal.aborted) return
       setError(getErrorMessage(err))
     } finally {
-      if (!controller.signal.aborted) setIsExporting(false)
+      if (exportRef.current === controller) {
+        exportRef.current = null
+        setIsExporting(false)
+      }
     }
   }
 
@@ -298,6 +305,13 @@ export function CounterpartyLedgerDialog({ open, counterpartyType, name, onOpenC
                   <span>{isExporting ? "导出中..." : "导出 Excel"}</span>
                 </Button>
               )}
+              {isExporting ? <CancelExportButton className="h-9" onCancel={() => {
+                exportRef.current?.abort()
+                exportRef.current = null
+                setIsExporting(false)
+                setExportNotice(EXPORT_CANCELLED_NOTICE)
+              }} /> : null}
+              {exportNotice ? <span role="status" className="text-xs text-muted-foreground">{exportNotice}</span> : null}
               </>}
             />
           </div>

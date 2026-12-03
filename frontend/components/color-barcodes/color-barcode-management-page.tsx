@@ -9,6 +9,8 @@ import { useAuth } from "@/components/auth/auth-provider"
 import { ConfirmDialog, MessageDialog } from "@/components/confirm-dialog"
 import { OperationLogDialog } from "@/components/operation-log-dialog"
 import { Button } from "@/components/ui/button"
+import { CancelExportButton } from "@/components/ui/cancel-export-button"
+import { useCancelableExport } from "@/hooks/use-cancelable-export"
 import {
   Dialog,
   DialogContent,
@@ -23,6 +25,7 @@ import {
   ApiError,
   createColorBarcode,
   deleteColorBarcode,
+  downloadBlob,
   exportColorBarcodes,
   listColorBarcodeBrands,
   listManagedColorBarcodes,
@@ -81,7 +84,7 @@ export function ColorBarcodeManagementPage() {
   const [codeConflict, setCodeConflict] = useState<{ payload: ColorBarcodeWritePayload; description: string } | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<ManagedColorBarcodeItem | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
-  const [isExporting, setIsExporting] = useState(false)
+  const { isExporting, run: runExport, cancel: cancelExport, cancelled: exportCancelled } = useCancelableExport()
   const [operationLogOpen, setOperationLogOpen] = useState(false)
   const [message, setMessage] = useState<{ title: string; description: string } | null>(null)
   const loadRequestIdRef = useRef(0)
@@ -226,19 +229,13 @@ export function ColorBarcodeManagementPage() {
 
   const exportColors = async () => {
     if (!selectedBrand) return
-    setIsExporting(true)
-    try {
-      const blob = await exportColorBarcodes({ brand: selectedBrand, query })
-      const link = document.createElement("a")
-      link.href = URL.createObjectURL(blob)
-      link.download = `颜色管理_${selectedBrandItem?.brand_label || selectedBrand}.xlsx`
-      link.click()
-      URL.revokeObjectURL(link.href)
-    } catch (error) {
+    await runExport(async (signal) => {
+      const blob = await exportColorBarcodes({ brand: selectedBrand, query }, signal)
+      signal.throwIfAborted()
+      downloadBlob(blob, `颜色管理_${selectedBrandItem?.brand_label || selectedBrand}.xlsx`)
+    }, (error) => {
       setMessage({ title: "导出失败", description: getErrorMessage(error) })
-    } finally {
-      setIsExporting(false)
-    }
+    })
   }
 
   if (!canManage) {
@@ -250,11 +247,13 @@ export function ColorBarcodeManagementPage() {
       <div className="app-content space-y-4">
         <div className="page-header">
           <h1 className="page-title">颜色管理</h1>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button type="button" variant="outline" className="cursor-pointer gap-1.5 text-xs" onClick={() => void exportColors()} disabled={!selectedBrand || isExporting}>
               {isExporting ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
               {isExporting ? "导出中" : "导出"}
             </Button>
+            {isExporting ? <CancelExportButton onCancel={cancelExport} /> : null}
+            {exportCancelled ? <span role="status" className="text-xs text-muted-foreground">已取消导出</span> : null}
             <Button type="button" variant="outline" className="cursor-pointer gap-1.5 text-xs" onClick={() => setOperationLogOpen(true)}>
               <History className="size-4" />
               操作日志

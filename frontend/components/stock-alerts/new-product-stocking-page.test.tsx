@@ -1,17 +1,24 @@
-import { fireEvent, render, screen, within } from "@testing-library/react"
-import { expect, test, vi } from "vitest"
+import { act, fireEvent, render, screen, within } from "@testing-library/react"
+import { beforeEach, expect, test, vi } from "vitest"
+import { clearStockModuleQueries } from "@/lib/stock-module-query"
 import type { StockingItem, StockingReport } from "@/lib/new-product-stocking"
 import { NewProductStockingPage } from "./new-product-stocking-page"
 
-const { load } = vi.hoisted(() => ({ load: vi.fn() }))
+const { load, download } = vi.hoisted(() => ({ load: vi.fn(), download: vi.fn() }))
 
 vi.mock("@/lib/api", () => ({
   getNewProductStocking: load,
+  downloadExcelExport: download,
   newProductStockingExportUrl: "/api/stock-alerts/new-product-stocking/export",
 }))
 vi.mock("@/components/auth/auth-provider", () => ({
   useAuth: () => ({ user: { id: 25 }, hasPermission: () => true }),
 }))
+
+beforeEach(() => {
+  download.mockReset()
+  clearStockModuleQueries()
+})
 
 test("shows the stock evidence, size quantities and the Excel download for 伊伴", async () => {
   const item: StockingItem = {
@@ -104,10 +111,7 @@ test("shows the stock evidence, size quantities and the Excel download for 伊�
   expect(within(table).getByRole("cell", { name: "启动期" })).toBeVisible()
   fireEvent.click(screen.getByText("新品备货判断逻辑"))
   expect(screen.getByText("40 / 60 / 80 / 100 / 200")).toBeVisible()
-  expect(screen.getByRole("link", { name: "导出新品备货" })).toHaveAttribute(
-    "href",
-    "/api/stock-alerts/new-product-stocking/export"
-  )
+  expect(screen.getByRole("button", { name: "导出新品备货" })).toBeEnabled()
   fireEvent.click(screen.getByRole("button", { name: /重点观察/ }))
   expect(
     within(table).queryByRole("button", { name: item.sku })
@@ -144,4 +148,34 @@ test("shows the stock evidence, size quantities and the Excel download for 伊�
     within(daily).getByRole("columnheader", { name: "11-30" })
   ).toBeVisible()
   expect(within(daily).getByRole("cell", { name: "6" })).toBeVisible()
+})
+
+test("offers the Excel download when data is ready and the stocking list is empty", async () => {
+  load.mockResolvedValue({
+    ready: true,
+    items: [],
+    counts: { stocking: 0, size_risk: 0, watch: 0 },
+    suggested_quantity: 0,
+    notices: [],
+  })
+  render(<NewProductStockingPage />)
+
+  expect(await screen.findByText("暂无符合规则的伊伴新品")).toBeVisible()
+  download.mockReturnValue(new Promise(() => {}))
+  fireEvent.click(screen.getByRole("button", { name: "导出新品备货" }))
+  expect(download).toHaveBeenCalledWith(
+    "/api/stock-alerts/new-product-stocking/export", "新品备货.xlsx", expect.any(AbortSignal)
+  )
+  const signal = download.mock.lastCall?.[2] as AbortSignal
+  vi.useFakeTimers()
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "取消导出" }))
+    expect(signal.aborted).toBe(true)
+    expect(screen.getByText("已取消导出")).toBeVisible()
+    expect(screen.getByRole("button", { name: "导出新品备货" })).toBeEnabled()
+    act(() => vi.advanceTimersByTime(3_000))
+    expect(screen.queryByText("已取消导出")).not.toBeInTheDocument()
+  } finally {
+    vi.useRealTimers()
+  }
 })

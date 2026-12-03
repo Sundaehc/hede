@@ -13,7 +13,6 @@ from api.fine_table_cache import clear_fine_table_cache
 from api.product_goods_cache import clear_product_goods_cache
 from api.operation_log_utils import actor_from_request
 from api.schemas import ImageLookupRequest, MatchSkuRequest, ProductArchiveBrandKey
-from domain.schema import PRODUCT_ARCHIVE_TABLES
 from domain.sources import IMAGE_BRAND_KEYS, TABLE_NAMES
 from fileio.image_matcher import ImageMatcher
 from fileio.image_paths import normalized_relative_image_path, relative_image_path
@@ -66,7 +65,7 @@ def image_storage_path_for(brand: str, image_path: str | None, settings, us3_sto
 
 
 def get_image_matcher(request: Request, brand: str) -> ImageMatcher | None:
-    if brand not in PRODUCT_ARCHIVE_TABLES:
+    if brand not in IMAGE_BRAND_KEYS:
         return None
     matchers = request.app.state.image_matchers
     matcher = matchers.get(brand)
@@ -105,8 +104,7 @@ def serve_image(brand: str, image_path: str, request: Request):
 
     brand_key = brand
     if brand_key not in settings.image_roots:
-        if brand_key in TABLE_NAMES:
-            brand_key = IMAGE_BRAND_KEYS.get(brand_key, brand_key)
+        brand_key = IMAGE_BRAND_KEYS.get(brand_key, brand_key)
 
     root = settings.image_roots.get(brand_key)
     if root is None:

@@ -101,7 +101,7 @@ test("combines submitted year, season and product name in overview, pagination, 
   await user.click(screen.getByRole("button", { name: "导出搜索结果" }))
   await waitFor(() => expect(exportMock).toHaveBeenCalledWith(
     "all", undefined, undefined, expect.any(Function), undefined, undefined, "2026", undefined, undefined,
-    { season: "秋", productName: "皮鞋" },
+    { season: "秋", productName: "皮鞋" }, expect.any(AbortSignal),
   ))
 })
 
@@ -227,7 +227,7 @@ test("multiple values in all three attributes survive search, pagination, select
   await user.click(screen.getByRole("button", { name: "导出搜索结果" }))
   await waitFor(() => expect(exportMock).toHaveBeenCalledWith(
     "all", undefined, undefined, expect.any(Function), undefined, undefined, filters.year, undefined, undefined,
-    { season: filters.season, productName: filters.productName },
+    { season: filters.season, productName: filters.productName }, expect.any(AbortSignal),
   ))
   await user.click(screen.getByRole("button", { name: "收起搜索区" }))
   const summary = within(screen.getByRole("group", { name: "当前搜索条件" }))
@@ -303,7 +303,7 @@ test("supplier multi-select uses existing product suppliers and retains submitte
   await user.click(screen.getByRole("button", { name: "导出搜索结果" }))
   await waitFor(() => expect(exportMock).toHaveBeenLastCalledWith(
     "all", undefined, undefined, expect.any(Function), undefined, undefined, "2026", undefined, undefined,
-    expect.objectContaining({ supplierName }),
+    expect.objectContaining({ supplierName }), expect.any(AbortSignal),
   ))
   await user.click(screen.getByRole("button", { name: "收起搜索区" }))
   expect(within(screen.getByRole("group", { name: "当前搜索条件" })).getByText("甲鞋厂、乙鞋厂")).toBeVisible()

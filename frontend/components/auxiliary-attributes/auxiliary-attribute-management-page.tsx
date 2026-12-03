@@ -20,6 +20,8 @@ import { useAuth } from "@/components/auth/auth-provider"
 import { ConfirmDialog, MessageDialog } from "@/components/confirm-dialog"
 import { OperationLogDialog } from "@/components/operation-log-dialog"
 import { Button } from "@/components/ui/button"
+import { CancelExportButton } from "@/components/ui/cancel-export-button"
+import { useCancelableExport } from "@/hooks/use-cancelable-export"
 import {
   Dialog,
   DialogContent,
@@ -34,6 +36,7 @@ import {
   ApiError,
   createProductAuxiliaryAttribute,
   deleteProductAuxiliaryAttribute,
+  downloadBlob,
   exportProductAuxiliaryAttributes,
   getProductAuxiliaryAttributeMetadata,
   listManagedProductAuxiliaryAttributes,
@@ -101,7 +104,7 @@ export function AuxiliaryAttributeManagementPage() {
   const [deleteTarget, setDeleteTarget] =
     useState<ManagedProductAuxiliaryAttributeItem | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
-  const [isExporting, setIsExporting] = useState(false)
+  const { isExporting, run: runExport, cancel: cancelExport, cancelled: exportCancelled } = useCancelableExport()
   const [operationLogOpen, setOperationLogOpen] = useState(false)
   const [message, setMessage] = useState<{
     title: string
@@ -258,24 +261,18 @@ export function AuxiliaryAttributeManagementPage() {
 
   const exportAttributes = async () => {
     if (!selectedScope) return
-    setIsExporting(true)
-    try {
+    await runExport(async (signal) => {
       const blob = await exportProductAuxiliaryAttributes({
         brandScope: selectedScope,
         attributeType: selectedType,
         query,
-      })
+      }, signal)
+      signal.throwIfAborted()
       const typeLabel = selectedType === "all" ? "全部类型" : selectedType
-      const link = document.createElement("a")
-      link.href = URL.createObjectURL(blob)
-      link.download = `辅助属性管理_${selectedScopeItem?.label || selectedScope}_${typeLabel}.xlsx`
-      link.click()
-      URL.revokeObjectURL(link.href)
-    } catch (error) {
+      downloadBlob(blob, `辅助属性管理_${selectedScopeItem?.label || selectedScope}_${typeLabel}.xlsx`)
+    }, (error) => {
       setMessage({ title: "导出失败", description: getErrorMessage(error) })
-    } finally {
-      setIsExporting(false)
-    }
+    })
   }
 
   if (!canManage) {
@@ -293,7 +290,7 @@ export function AuxiliaryAttributeManagementPage() {
       <div className="app-content space-y-4">
         <div className="page-header">
           <h1 className="page-title">辅助属性管理</h1>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
               variant="outline"
@@ -308,6 +305,8 @@ export function AuxiliaryAttributeManagementPage() {
               )}
               {isExporting ? "导出中" : "导出"}
             </Button>
+            {isExporting ? <CancelExportButton onCancel={cancelExport} /> : null}
+            {exportCancelled ? <span role="status" className="text-xs text-muted-foreground">已取消导出</span> : null}
             <Button
               type="button"
               variant="outline"

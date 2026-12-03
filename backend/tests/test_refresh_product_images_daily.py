@@ -4,10 +4,35 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
+from domain.sources import CBANNER_HEJIN_BRAND
 from scripts import refresh_product_images as images
+from storage import product_image_refresh
 
 
 BUSINESS_DATE = date(2026, 9, 24)
+
+
+def test_refresh_all_includes_hejin_with_its_own_archive(tmp_path, monkeypatch):
+    share = tmp_path / "cbanner"
+    share.mkdir()
+    image_path = share / "QJ-A171109D09.jpg"
+    image_path.touch()
+    settings = SimpleNamespace(image_roots={"cbanner": share})
+    repository = Mock()
+    repository.is_product_archive_brand.side_effect = lambda brand: brand == CBANNER_HEJIN_BRAND
+
+    def refresh_archive(brand, find, *, overwrite):
+        matched = int(brand == CBANNER_HEJIN_BRAND and find(image_path.stem) == str(image_path))
+        return {"scanned": 1, "matched": matched, "updated": matched, "missing": 1 - matched}
+
+    repository.refresh_image_paths.side_effect = refresh_archive
+    monkeypatch.setattr(product_image_refresh, "STATUS_PATH", tmp_path / "status.json")
+
+    result = product_image_refresh.run_product_image_refresh(settings=settings, repository=repository)
+
+    assert result["status"] == "completed"
+    assert result["results"][CBANNER_HEJIN_BRAND]["updated"] == 1
+    assert result["results"]["cbanner_womens"]["updated"] == 0
 
 
 @pytest.fixture

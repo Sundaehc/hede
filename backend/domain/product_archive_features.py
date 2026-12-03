@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from domain.sources import CBANNER_HEJIN_BRAND
+
 
 MARKET_PRICE_BRANDS = frozenset({"smiley", "ni"})
 
@@ -10,7 +12,7 @@ def has_product_market_price(brand: str | None) -> bool:
 
 WOMENS_PRODUCT_STYLE_BRANDS = frozenset({
     "cbanner_womens",
-    "supplier_brand_33aa8a0c3b6a",
+    CBANNER_HEJIN_BRAND,
 })
 
 

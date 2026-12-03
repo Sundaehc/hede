@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 
@@ -54,9 +54,9 @@ test("price export sends current filters without size expansion", async () => {
   await user.click(screen.getByRole("button", { name: "物价导出" }))
 
   await waitFor(() => expect(mockDownload).toHaveBeenCalledWith(
-    "eblan", undefined, "price", expect.any(Function), undefined, undefined, "2026", "ER", "ER7",
+    "eblan", undefined, "price", expect.any(Function), undefined, undefined, "2026", "ER", "ER7", undefined, expect.any(AbortSignal),
   ))
-  expect(mockPreflight).toHaveBeenCalledWith("eblan", undefined, "price", undefined, undefined, "2026", "ER", "ER7")
+  expect(mockPreflight).toHaveBeenCalledWith("eblan", undefined, "price", undefined, undefined, "2026", "ER", "ER7", undefined, expect.any(AbortSignal))
 })
 
 test("price export prefers selected product IDs", async () => {
@@ -65,7 +65,7 @@ test("price export prefers selected product IDs", async () => {
   await user.click(screen.getByRole("button", { name: "物价导出" }))
 
   await waitFor(() => expect(mockDownload).toHaveBeenCalledWith(
-    "eblan", [7, 9], "price", expect.any(Function), undefined, undefined, "2026", undefined, undefined,
+    "eblan", [7, 9], "price", expect.any(Function), undefined, undefined, "2026", undefined, undefined, undefined, expect.any(AbortSignal),
   ))
 })
 
@@ -86,7 +86,7 @@ test("price-only permission allows selected export without general export contro
   await user.click(screen.getByRole("button", { name: "物价导出" }))
 
   await waitFor(() => expect(mockDownload).toHaveBeenCalledWith(
-    "eblan", [7], "price", expect.any(Function), undefined, undefined, "2026", undefined, undefined,
+    "eblan", [7], "price", expect.any(Function), undefined, undefined, "2026", undefined, undefined, undefined, expect.any(AbortSignal),
   ))
 })
 
@@ -110,7 +110,7 @@ test("price export supports overview and disables duplicate downloads", async ()
   await user.click(screen.getByRole("button", { name: "物价导出" }))
 
   await waitFor(() => expect(mockDownload).toHaveBeenCalledWith(
-    "all", undefined, "price", expect.any(Function), undefined, undefined, "2026", "ER", "ER7",
+    "all", undefined, "price", expect.any(Function), undefined, undefined, "2026", "ER", "ER7", undefined, expect.any(AbortSignal),
   ))
   expect(screen.getByRole("button", { name: "准备导出..." })).toBeDisabled()
   finishDownload({ filename: "总览物价.xlsx", size: 100 })
@@ -158,6 +158,26 @@ test.each([
   await user.click(activity.getByRole("button", { name: label }))
 
   await waitFor(() => expect(mockDownload).toHaveBeenCalledWith(
-    "eblan", undefined, mode, expect.any(Function), "2026-01-05", "2026-01-08", undefined, undefined, undefined,
+    "eblan", undefined, mode, expect.any(Function), "2026-01-05", "2026-01-08", undefined, undefined, undefined, undefined, expect.any(AbortSignal),
   ))
+})
+
+test("cancelling during validation aborts the export and ignores a late successful check", async () => {
+  const user = userEvent.setup()
+  const props = toolbarProps()
+  let finishPreflight!: () => void
+  mockPreflight.mockReturnValueOnce(new Promise<void>((resolve) => { finishPreflight = resolve }))
+  render(<ProductToolbar {...props} />)
+
+  await user.click(screen.getByRole("button", { name: "物价导出" }))
+  const signal = mockPreflight.mock.lastCall?.at(-1) as AbortSignal
+  await user.click(screen.getByRole("button", { name: "取消导出" }))
+  expect(signal.aborted).toBe(true)
+  expect(screen.getByText("已取消导出")).toBeVisible()
+  await act(async () => finishPreflight())
+  expect(mockDownload).not.toHaveBeenCalled()
+  expect(props.onMessage).not.toHaveBeenCalled()
+
+  await user.click(screen.getByRole("button", { name: "物价导出" }))
+  await waitFor(() => expect(mockDownload).toHaveBeenCalledOnce())
 })

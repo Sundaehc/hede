@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest"
 
 import { InventoryPage } from "@/components/inventory-admin/inventory-page"
 
+const mockCancelExport = vi.hoisted(() => vi.fn())
 const { mockListInventory, mockListSelectionIds, mockCustomerShops, mockCustomerUnits, mockCustomerBrands, mockInventoryBrands, mockProductCandidates, mockAccountSubjects, mockCreateRecord, mockCreateDetail, mockSuppliers, mockWarehouses, mockSubmitExport, mockGetExport } = vi.hoisted(() => ({
   mockListInventory: vi.fn(), mockCustomerShops: vi.fn(),
   mockListSelectionIds: vi.fn(),
@@ -57,6 +58,7 @@ vi.mock("@/lib/api", async () => ({
   createDetail: mockCreateDetail,
   submitInventoryExportJob: mockSubmitExport,
   getInventoryExportJob: mockGetExport,
+  cancelInventoryExportJob: mockCancelExport,
 }))
 
 const readyExport = { id: "export-1", status: "ready", filename: "进销存.xlsx", error: null }
@@ -75,6 +77,7 @@ beforeEach(() => {
   window.localStorage.clear()
   mockSubmitExport.mockResolvedValue(readyExport)
   mockGetExport.mockResolvedValue(readyExport)
+  mockCancelExport.mockResolvedValue({ ...readyExport, status: "cancelled", filename: null })
   mockListInventory.mockResolvedValue({
     items: [{
       id: 1,
@@ -748,6 +751,33 @@ test("resumes a cross-page export after returning to the page and offers a brows
   render(<InventoryPage />)
   expect(await screen.findByRole("link", { name: "下载 Excel" })).toHaveAttribute("href", "/api/inventory/export/jobs/export-1/download")
   expect(mockSubmitExport).toHaveBeenCalledOnce()
+})
+
+test("cancels the queued export even when clicked before submission returns", async () => {
+  const user = userEvent.setup()
+  let finishSubmission!: (job: { id: string; status: string; filename: null; error: null }) => void
+  mockSubmitExport.mockReturnValueOnce(new Promise((resolve) => { finishSubmission = resolve }))
+  mockGetExport.mockReturnValueOnce(new Promise(() => {}))
+  render(<InventoryPage />)
+  await screen.findByText("EXPORT-0001")
+
+  await user.click(screen.getByRole("button", { name: "导出Excel" }))
+  await user.click(screen.getByRole("button", { name: "取消导出" }))
+  expect(mockCancelExport).not.toHaveBeenCalled()
+  expect(screen.getByRole("button", { name: "正在取消…" })).toBeDisabled()
+
+  vi.useFakeTimers()
+  try {
+    await act(async () => finishSubmission({ ...readyExport, status: "queued", filename: null }))
+    expect(mockCancelExport).toHaveBeenCalledExactlyOnceWith(readyExport.id)
+    expect(screen.getByText("已取消导出")).toBeVisible()
+    expect(screen.queryByRole("link", { name: "下载 Excel" })).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "导出Excel" })).toBeEnabled()
+    act(() => vi.advanceTimersByTime(3_000))
+    expect(screen.queryByText("已取消导出")).not.toBeInTheDocument()
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 test("aligns inventory totals with their table headers", async () => {

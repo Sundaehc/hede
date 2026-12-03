@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Alignment, Font, PatternFill
@@ -115,6 +115,7 @@ def style_excel_worksheet(
     max_width: int = 42,
     freeze_panes: str | None = "A2",
     auto_filter: bool = True,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> None:
     if worksheet.max_row < 1 or worksheet.max_column < 1:
         return
@@ -140,6 +141,8 @@ def style_excel_worksheet(
         worksheet.row_dimensions[row_index].height = 20
 
     for col_index in range(1, worksheet.max_column + 1):
+        if check_cancelled:
+            check_cancelled()
         header = _cell_text(worksheet.cell(row=1, column=col_index).value)
         content_width = max(
             (_display_width(worksheet.cell(row=row_index, column=col_index).value) for row_index in range(1, worksheet.max_row + 1)),
@@ -157,6 +160,8 @@ def style_excel_worksheet(
         is_numeric_column = header in explicit_numeric_headers or _header_matches(header, DEFAULT_NUMERIC_HEADER_KEYWORDS)
         is_date_column = _header_matches(header, DEFAULT_DATE_HEADER_KEYWORDS)
         for row_index in range(2, worksheet.max_row + 1):
+            if check_cancelled and row_index % 256 == 0:
+                check_cancelled()
             cell = worksheet.cell(row=row_index, column=col_index)
             cell.font = body_font
             if is_text_column:

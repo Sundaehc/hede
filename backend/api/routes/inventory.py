@@ -6,7 +6,8 @@ import logging
 import re
 import urllib.parse
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import CancelledError
 from decimal import Decimal, InvalidOperation
 from datetime import date, datetime, timedelta
 from math import isfinite
@@ -961,11 +962,6 @@ def _load_purchase_size_export_profiles(
     return profiles
 
 
-def _purchase_label_brand_name(brand: object) -> str:
-    normalized_brand = _cell_text(brand).lower()
-    return PURCHASE_LABEL_BRAND_NAMES.get(normalized_brand) or normalized_brand.upper()
-
-
 def _purchase_label_copy_count(value: object, *, product_code: str, size_name: str) -> int:
     quantity = _to_decimal(value)
     if quantity <= 0:
@@ -1340,8 +1336,11 @@ def _build_purchase_print_labels(
     details: list[dict[str, object]],
     brand: str,
     profiles: dict[tuple[object, str], dict[str, object]],
+    *,
+    brand_names: Mapping[str, str] | None = None,
 ) -> list[dict[str, object]]:
     labels: list[dict[str, object]] = []
+    label_brand_names = {**(brand_names or {}), **PURCHASE_LABEL_BRAND_NAMES}
     ordered_sizes = _purchase_export_size_labels(details)
     for detail in details:
         product_code = _cell_text(detail.get("product_code"))
@@ -1375,6 +1374,10 @@ def _build_purchase_print_labels(
                 _first_text(profile.get("_brand") if profile else None, brand),
             ),
         )
+        effective_brand = _normalize_product_archive_brand(
+            _first_text(profile.get("_brand") if profile else None, brand)
+        )
+        brand_name = label_brand_names.get(effective_brand) or effective_brand.upper()
         for size_name, raw_quantity in size_entries:
             copies = _purchase_label_copy_count(
                 raw_quantity,
@@ -1383,9 +1386,6 @@ def _build_purchase_print_labels(
             )
             if copies == 0:
                 continue
-            effective_brand = _normalize_product_archive_brand(
-                _first_text(profile.get("_brand") if profile else None, brand)
-            )
             barcode, size_barcode = _purchase_size_export_product_code(
                 display_product_code,
                 color_code,
@@ -1402,7 +1402,7 @@ def _build_purchase_print_labels(
                 "international_code": _cell_text(profile.get("international_code") if profile else None),
                 "copies": copies,
                 "brand": effective_brand,
-                "brand_name": _purchase_label_brand_name(effective_brand),
+                "brand_name": brand_name,
                 "product_level": "合格品",
                 "color_name": _first_text(
                     profile.get("color") if profile else None,
@@ -1666,12 +1666,16 @@ def _append_purchase_summary_export(
     details: list[dict[str, object]],
     records_by_id: dict[object, dict[str, object]],
     supplier_lookup: dict[str, list[dict[str, str]]],
+    *,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> None:
     worksheet.append(PURCHASE_SUMMARY_EXPORT_HEADERS)
 
     groups: dict[tuple[object, str], dict[str, object]] = {}
     ordered_keys: list[tuple[object, str]] = []
     for detail in details:
+        if check_cancelled:
+            check_cancelled()
         document_id = detail.get("document_id")
         record = records_by_id.get(document_id)
         if not record:
@@ -1732,6 +1736,8 @@ def _append_purchase_summary_export(
             group["completion_rate"] = completion_text
 
     for key in ordered_keys:
+        if check_cancelled:
+            check_cancelled()
         group = groups[key]
         record_context = group["record_context"]
         quantity = group["quantity"]
@@ -1770,7 +1776,7 @@ def _append_purchase_summary_export(
             _fmt_export_decimal(unreceived_quantity, blank_zero=True),
             completion_rate,
         ])
-    _style_purchase_detail_export_sheet(worksheet)
+    style_excel_worksheet(worksheet, check_cancelled=check_cancelled)
 
 
 def _append_purchase_size_rows_export(
@@ -1779,6 +1785,8 @@ def _append_purchase_size_rows_export(
     details: list[dict[str, object]],
     records_by_id: dict[object, dict[str, object]],
     supplier_lookup: dict[str, list[dict[str, str]]],
+    *,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> None:
     worksheet.append(PURCHASE_SIZE_ROW_EXPORT_HEADERS)
     size_labels = _purchase_export_size_labels(details)
@@ -1792,6 +1800,8 @@ def _append_purchase_size_rows_export(
     groups: dict[tuple[object, str, str, str], dict[str, object]] = {}
     ordered_keys: list[tuple[object, str, str, str]] = []
     for detail in details:
+        if check_cancelled:
+            check_cancelled()
         document_id = detail.get("document_id")
         record = records_by_id.get(document_id)
         if not record:
@@ -1862,6 +1872,8 @@ def _append_purchase_size_rows_export(
                 group["completion_rate"] = completion_text
 
     for key in ordered_keys:
+        if check_cancelled:
+            check_cancelled()
         group = groups[key]
         record_context = group["record_context"]
         quantity = group["quantity"]
@@ -1911,11 +1923,7 @@ def _append_purchase_size_rows_export(
             _fmt_export_decimal(unreceived_quantity, blank_zero=True),
             completion_rate,
         ])
-    _style_purchase_detail_export_sheet(worksheet)
-
-
-def _style_purchase_detail_export_sheet(worksheet) -> None:
-    style_excel_worksheet(worksheet)
+    style_excel_worksheet(worksheet, check_cancelled=check_cancelled)
 
 
 def _short_sheet_title(value: str, fallback: str) -> str:
@@ -1980,9 +1988,13 @@ def _purchase_production_detail_rows(
     details: list[dict[str, object]],
     size_labels: tuple[str, ...],
     delivery_date: str,
+    *,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> list[list[object]]:
     rows: list[list[object]] = []
     for detail in details:
+        if check_cancelled:
+            check_cancelled()
         extra_fields = _dict_or_empty(detail.get("extra_fields"))
         size_quantities = _dict_or_empty(detail.get("size_quantities"))
         quantity = _purchase_detail_quantity(detail, size_quantities)
@@ -2110,7 +2122,10 @@ def _style_purchase_production_total_row(worksheet, row_index: int, max_col: int
         cell.fill = fill
 
 
-def _style_purchase_production_sheet(worksheet, max_row: int, max_col: int, size_start_col: int, tail_start_col: int) -> None:
+def _style_purchase_production_sheet(
+    worksheet, max_row: int, max_col: int, size_start_col: int, tail_start_col: int, *,
+    check_cancelled: Callable[[], None] | None = None,
+) -> None:
     thin = Side(style="thin", color="000000")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
     center = Alignment(horizontal="center", vertical="center", wrap_text=True)
@@ -2129,6 +2144,8 @@ def _style_purchase_production_sheet(worksheet, max_row: int, max_col: int, size
         worksheet.row_dimensions[row_index].height = 42
 
     for row in worksheet.iter_rows(min_row=1, max_row=max_row, min_col=1, max_col=max_col):
+        if check_cancelled:
+            check_cancelled()
         for cell in row:
             cell.alignment = center
             cell.border = border
@@ -2195,6 +2212,8 @@ def _append_purchase_production_order_sheet(
     details: list[dict[str, object]],
     supplier_lookup: dict[str, list[dict[str, str]]],
     requirement_templates: dict[str, str] | None = None,
+    *,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> None:
     context = _purchase_record_export_context(record, supplier_lookup)
     size_labels = _purchase_production_size_labels(details)
@@ -2237,9 +2256,13 @@ def _append_purchase_production_order_sheet(
     for col_index, header in enumerate(headers, start=1):
         worksheet.cell(row=4, column=col_index, value=header)
 
-    detail_rows = _purchase_production_detail_rows(details, size_labels, context["delivery_date"])
+    detail_rows = _purchase_production_detail_rows(
+        details, size_labels, context["delivery_date"], check_cancelled=check_cancelled,
+    )
     data_start_row = 5
     for row_offset, row_values in enumerate(detail_rows):
+        if check_cancelled:
+            check_cancelled()
         for col_index, value in enumerate(row_values, start=1):
             worksheet.cell(row=data_start_row + row_offset, column=col_index, value=value)
 
@@ -2256,7 +2279,9 @@ def _append_purchase_production_order_sheet(
         worksheet.cell(row=content_last_row, column=1, value="暂无明细")
         worksheet.merge_cells(start_row=content_last_row, start_column=1, end_row=content_last_row, end_column=max_col)
 
-    _style_purchase_production_sheet(worksheet, content_last_row, max_col, size_start_col, tail_start_col)
+    _style_purchase_production_sheet(
+        worksheet, content_last_row, max_col, size_start_col, tail_start_col, check_cancelled=check_cancelled,
+    )
     for row_index in range(data_start_row, data_start_row + len(detail_rows)):
         worksheet.row_dimensions[row_index].height = 60
     if total_row_index is not None:
@@ -2273,13 +2298,19 @@ def _append_purchase_production_order_export(
     records_by_id: dict[object, dict[str, object]],
     supplier_lookup: dict[str, list[dict[str, str]]],
     requirement_templates: dict[str, str] | None = None,
+    *,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> None:
     workbook.remove(workbook.active)
     details_by_document: dict[object, list[dict[str, object]]] = defaultdict(list)
     for detail in details:
+        if check_cancelled:
+            check_cancelled()
         details_by_document[detail.get("document_id")].append(detail)
 
     for index, record in enumerate(records_by_id.values(), start=1):
+        if check_cancelled:
+            check_cancelled()
         title = _short_sheet_title(_first_text(record.get("document_number"), record.get("summary")), f"采购单{index}")
         worksheet = workbook.create_sheet(title)
         _append_purchase_production_order_sheet(
@@ -2288,6 +2319,7 @@ def _append_purchase_production_order_export(
             details_by_document.get(record.get("id"), []),
             supplier_lookup,
             requirement_templates,
+            check_cancelled=check_cancelled,
         )
 
     if not records_by_id:
@@ -5091,7 +5123,9 @@ def submit_inventory_export_job(request: Request, selection: InventoryExportRequ
     owner = _export_owner(request)
     repository = request.app.state.inventory_repository
     jobs = request.app.state.inventory_export_jobs
-    result = jobs.submit(owner, lambda path: _generate_inventory_export(repository, selection, output_path=path))
+    result = jobs.submit(owner, lambda path, check: _generate_inventory_export(
+        repository, selection, output_path=path, check_cancelled=check,
+    ))
     return JSONResponse(result, status_code=202, headers={"Cache-Control": "no-store"})
 
 
@@ -5106,20 +5140,31 @@ def download_inventory_export_job(request: Request, job_id: UUID):
     return request.app.state.inventory_export_jobs.download(_export_owner(request), job_id)
 
 
-def _generate_inventory_export(repository, selection: InventoryExportSelection | InventoryExportRequest, *, output_path: Path | None = None):
+@router.delete("/inventory/export/jobs/{job_id}", include_in_schema=False)
+def cancel_inventory_export_job(request: Request, job_id: UUID):
+    result = request.app.state.inventory_export_jobs.cancel(_export_owner(request), job_id)
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+def _generate_inventory_export(
+    repository, selection: InventoryExportSelection | InventoryExportRequest, *,
+    output_path: Path | None = None, check_cancelled: Callable[[], None] | None = None,
+):
     started_at = perf_counter()
     filters = selection.repository_filters(exclude={"ids", "purchase_export_mode"})
     result = repository.list_records(
         **filters, record_ids=list(dict.fromkeys(selection.ids)) if selection.ids is not None else None,
         page=1, page_size=INVENTORY_EXPORT_DOCUMENT_LIMIT,
     )
+    if check_cancelled:
+        check_cancelled()
     if result["total"] > INVENTORY_EXPORT_DOCUMENT_LIMIT:
         raise HTTPException(400, "筛选结果超过 100,000 张单据，请缩小日期或其他筛选范围后导出")
     return _export_inventory_workbook(
         repository, result["items"], document_type=filters["document_type"],
         document_types=filters["document_types"], product_code=selection.product_code,
         purchase_colors=selection.purchase_colors, purchase_export_mode=selection.purchase_export_mode,
-        query_started_at=started_at, output_path=output_path,
+        query_started_at=started_at, output_path=output_path, check_cancelled=check_cancelled,
     )
 
 
@@ -5134,6 +5179,7 @@ def _export_inventory_workbook(
     purchase_export_mode: str | None,
     query_started_at: float,
     output_path: Path | None = None,
+    check_cancelled: Callable[[], None] | None = None,
 ):
     is_purchase_detail_export = document_type == "进货订单"
     has_purchase_orders = any(item.get("document_type") == "进货订单" for item in items)
@@ -5141,6 +5187,8 @@ def _export_inventory_workbook(
         details = _list_inventory_export_details(
             repository, items, document_type=document_type, product_code=product_code,
         )
+        if check_cancelled:
+            check_cancelled()
     else:
         details = repository.iter_ledger_export_details([int(item["id"]) for item in items])
     selected_colors = set(purchase_colors)
@@ -5155,6 +5203,8 @@ def _export_inventory_workbook(
     def download(workbook: Workbook, filename: str):
         if output_path is not None:
             try:
+                if check_cancelled:
+                    check_cancelled()
                 workbook.save(output_path)
             finally:
                 workbook.close()
@@ -5176,15 +5226,17 @@ def _export_inventory_workbook(
         supplier_lookup = _load_supplier_export_lookup(repository, items)
         if normalized_purchase_export_mode == PURCHASE_PRODUCTION_ORDER_EXPORT_MODE:
             requirement_templates = repository.get_purchase_order_requirement_template_map()
-            _append_purchase_production_order_export(wb, details, records_by_id, supplier_lookup, requirement_templates)
+            _append_purchase_production_order_export(
+                wb, details, records_by_id, supplier_lookup, requirement_templates, check_cancelled=check_cancelled,
+            )
             return download(wb, "生产采购单.xlsx")
         if normalized_purchase_export_mode == "size_rows":
             ws.title = "尺码明细"
-            _append_purchase_size_rows_export(ws, repository, details, records_by_id, supplier_lookup)
+            _append_purchase_size_rows_export(ws, repository, details, records_by_id, supplier_lookup, check_cancelled=check_cancelled)
             return download(wb, "进货订单尺码明细.xlsx")
 
         ws.title = "汇总明细"
-        _append_purchase_summary_export(ws, details, records_by_id, supplier_lookup)
+        _append_purchase_summary_export(ws, details, records_by_id, supplier_lookup, check_cancelled=check_cancelled)
         return download(wb, "进货订单汇总明细.xlsx")
 
     wb = Workbook(write_only=True)
@@ -5233,6 +5285,8 @@ def _export_inventory_workbook(
     ]
     def summary_rows():
         for item in items:
+            if check_cancelled:
+                check_cancelled()
             is_transfer = item.get("document_type") in TRANSFER_DOCUMENT_TYPES
             yield [
                 (item.get("supplier") if is_transfer else None) if column == "outbound_warehouse"
@@ -5265,6 +5319,8 @@ def _export_inventory_workbook(
     ]
     def detail_rows():
         for detail in details:
+            if check_cancelled:
+                check_cancelled()
             record = records_by_id.get(detail.get("document_id"), {})
             extra_fields = _dict_or_empty(record.get("extra_fields"))
             size_quantities = _dict_or_empty(detail.get("size_quantities"))
@@ -5292,13 +5348,21 @@ def _export_inventory_workbook(
                 detail.get("remark") or "",
             ]
 
-    append_export_sheets(wb, "经营历程", headers, summary_rows())
     try:
+        append_export_sheets(wb, "经营历程", headers, summary_rows())
         append_export_sheets(wb, "单据明细", detail_headers, detail_rows())
+        return download(wb, "进销存数据.xlsx")
+    except CancelledError:
+        # openpyxl removes write-only worksheet files when saving a workbook.
+        # An interrupted build must also close the writers and remove those files.
+        for sheet in wb.worksheets:
+            if not sheet.closed:
+                sheet.close()
+            sheet._writer.cleanup()
+        raise
     finally:
         if not has_purchase_orders:
             details.close()
-    return download(wb, "进销存数据.xlsx")
 
 
 @router.get("/inventory/ending-balance")
@@ -7292,7 +7356,11 @@ def list_inventory_print_labels(
         {record_id: record},
         supplier_lookup,
     )
-    items = _build_purchase_print_labels(record, details, context["brand"], profiles)
+    brand_names = {
+        _normalize_product_archive_brand(item["code"]): _cell_text(item["name"])
+        for item in repository.list_supplier_brands()
+    }
+    items = _build_purchase_print_labels(record, details, context["brand"], profiles, brand_names=brand_names)
     return {
         "items": items,
         "label_count": sum(int(item["copies"]) for item in items),

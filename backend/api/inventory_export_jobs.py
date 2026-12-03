@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
+from dataclasses import dataclass, field
 import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -31,9 +31,15 @@ class ExportJob:
     error: str | None = None
     expires_at: float | None = None
     downloads: int = 0
+    cancelled: Event = field(default_factory=Event)
+    future: Future | None = None
 
     def public_status(self) -> dict:
         return {"id": str(self.id), "status": self.status, "filename": self.filename, "error": self.error}
+
+    def check_cancelled(self) -> None:
+        if self.cancelled.is_set():
+            raise CancelledError
 
 
 class InventoryExportJobs:
@@ -72,12 +78,12 @@ class InventoryExportJobs:
                 continue
             del self.jobs[job_id]
 
-    def submit(self, owner: int, build: Callable[[Path], str]) -> dict:
+    def submit(self, owner: int, build: Callable[[Path, Callable[[], None]], str]) -> dict:
         with self.lock:
             self._purge_expired()
             if self.stopped.is_set():
                 raise HTTPException(503, "导出服务暂不可用，请稍后再试")
-            pending = [job for job in self.jobs.values() if job.expires_at is None]
+            pending = [job for job in self.jobs.values() if job.status in {"queued", "running"}]
             if any(job.owner == owner for job in pending):
                 raise HTTPException(409, "已有导出在等待或生成，请等待完成后再提交")
             if len(pending) >= MAX_PENDING_EXPORTS or len(self.jobs) >= MAX_RETAINED_EXPORTS:
@@ -85,35 +91,47 @@ class InventoryExportJobs:
             job = ExportJob(uuid4(), owner)
             self.jobs[job.id] = job
             try:
-                self.executor.submit(self._run, job, build)
+                job.future = self.executor.submit(self._run, job, build)
             except RuntimeError as error:
                 del self.jobs[job.id]
                 raise HTTPException(503, "导出服务暂不可用，请稍后再试") from error
             return job.public_status()
 
-    def _run(self, job: ExportJob, build: Callable[[Path], str]):
+    def _run(self, job: ExportJob, build: Callable[[Path, Callable[[], None]], str]):
         with self.lock:
+            if job.cancelled.is_set():
+                return
             job.status = "running"
         filename = None
         error = None
         try:
-            filename = build(self._path(job.id))
+            filename = build(self._path(job.id), job.check_cancelled)
+        except CancelledError:
+            pass
         except HTTPException as exc:
             error = str(exc.detail)
         except Exception:
             logger.exception("Inventory export failed: %s", job.id)
             error = "生成 Excel 失败，请重试"
         finally:
-            if not filename:
-                try:
-                    self._path(job.id).unlink(missing_ok=True)
-                except OSError:
-                    logger.warning("Could not remove incomplete inventory export %s", job.id, exc_info=True)
             with self.lock:
+                job.future = None
+                if job.cancelled.is_set():
+                    filename = None
+                    error = None
+                if not filename:
+                    self._remove_file(job.id)
                 job.filename = filename
                 job.error = error
-                job.status = "ready" if filename else "failed"
+                if not job.cancelled.is_set():
+                    job.status = "ready" if filename else "failed"
                 job.expires_at = monotonic() + EXPORT_TTL
+
+    def _remove_file(self, job_id: UUID) -> None:
+        try:
+            self._path(job_id).unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Could not remove inventory export %s", job_id, exc_info=True)
 
     def _get(self, owner: int, job_id: UUID) -> ExportJob:
         self._purge_expired()
@@ -125,6 +143,24 @@ class InventoryExportJobs:
     def status(self, owner: int, job_id: UUID) -> dict:
         with self.lock:
             return self._get(owner, job_id).public_status()
+
+    def cancel(self, owner: int, job_id: UUID) -> dict:
+        with self.lock:
+            job = self._get(owner, job_id)
+            if job.status in {"cancelled", "failed"}:
+                return job.public_status()
+            was_running = job.status == "running"
+            job.cancelled.set()
+            job.status = "cancelled"
+            job.filename = None
+            if not was_running:
+                if job.future is not None:
+                    job.future.cancel()
+                    job.future = None
+                if not job.downloads:
+                    self._remove_file(job_id)
+                job.expires_at = monotonic() + EXPORT_TTL
+            return job.public_status()
 
     def download(self, owner: int, job_id: UUID) -> FileResponse:
         return ExportDownload(self, owner, job_id)
@@ -146,6 +182,8 @@ class ExportDownload(FileResponse):
         try:
             with self.jobs.lock:
                 job = self.jobs._get(self.owner, self.job_id)
+                if job.status != "ready":
+                    raise HTTPException(409, "导出文件不可下载")
                 job.downloads += 1
         except HTTPException as error:
             await JSONResponse({"detail": error.detail}, status_code=error.status_code)(scope, receive, send)
@@ -155,3 +193,5 @@ class ExportDownload(FileResponse):
         finally:
             with self.jobs.lock:
                 job.downloads -= 1
+                if not job.downloads and job.cancelled.is_set():
+                    self.jobs._remove_file(job.id)

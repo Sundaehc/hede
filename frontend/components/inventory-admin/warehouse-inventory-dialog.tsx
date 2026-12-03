@@ -5,6 +5,8 @@ import { ArrowLeft, ChevronRight, Download, Eye, LoaderCircle, Search, X } from 
 
 import { ApiError, downloadWarehouseEndingInventory, getWarehouseInventory, listWarehouseInventoryMovements, type WarehouseInventoryItem, type WarehouseInventoryMovementItem, type WarehouseInventoryMovementResponse, type WarehouseItem } from "@/lib/api"
 import { Button } from "@/components/ui/button"
+import { CancelExportButton } from "@/components/ui/cancel-export-button"
+import { EXPORT_CANCELLED_NOTICE, useExportNotice } from "@/hooks/use-export-notice"
 import { DateRangeControl } from "@/components/ui/date-range-control"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
@@ -73,7 +75,7 @@ export function WarehouseInventoryDialog({
   const [error, setError] = useState("")
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState("")
-  const [exportStatus, setExportStatus] = useState("")
+  const [exportStatus, setExportStatus] = useExportNotice()
   const exportController = useRef<AbortController | null>(null)
   const [selectedItem, setSelectedItem] = useState<WarehouseInventoryItem | null>(null)
   const [movementItems, setMovementItems] = useState<WarehouseInventoryMovementItem[]>([])
@@ -311,6 +313,12 @@ export function WarehouseInventoryDialog({
                       {exporting ? <LoaderCircle className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
                       {exporting ? "导出中…" : "导出 Excel"}
                     </Button>}
+                    {exporting ? <CancelExportButton onCancel={() => {
+                      exportController.current?.abort()
+                      exportController.current = null
+                      setExporting(false)
+                      setExportStatus(EXPORT_CANCELLED_NOTICE)
+                    }} /> : null}
                     <Button variant="outline" size="sm" disabled={loading} onClick={() => { setEndingOnly(false); setPage(1); setExportError(""); setExportStatus("") }}>查看全部商品</Button>
                   </div>
                 </div>

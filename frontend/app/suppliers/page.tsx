@@ -8,6 +8,8 @@ import { useCallback, useEffect, useState } from "react"
 import dynamic from "next/dynamic"
 import { ChevronLeft, ChevronRight, ClipboardCheck, Download, Edit, History, Plus, Search, Trash2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { CancelExportButton } from "@/components/ui/cancel-export-button"
+import { useCancelableExport } from "@/hooks/use-cancelable-export"
 import { DateRangeControl } from "@/components/ui/date-range-control"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -27,6 +29,7 @@ import {
   createSupplier,
   updateSupplier,
   deleteSupplier,
+  downloadBlob,
   exportSuppliers,
   listSupplierBrands,
   ApiError,
@@ -106,7 +109,7 @@ export default function SuppliersPage() {
   const [dateEnd, setDateEnd] = useSessionQueryState("suppliers:dateEnd", "")
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState("")
-  const [isExporting, setIsExporting] = useState(false)
+  const { isExporting, run: runExport, cancel: cancelExport, cancelled: exportCancelled } = useCancelableExport()
 
   const [formOpen, setFormOpen] = useState(false)
   const [formMode, setFormMode] = useState<"create" | "edit">("create")
@@ -280,20 +283,14 @@ export default function SuppliersPage() {
   }
 
   const handleExport = async () => {
-    setIsExporting(true)
-    try {
-      const blob = await exportSuppliers({ query, brand, dateStart, dateEnd })
-      const link = document.createElement("a")
-      link.href = URL.createObjectURL(blob)
+    await runExport(async (signal) => {
+      const blob = await exportSuppliers({ query, brand, dateStart, dateEnd }, signal)
+      signal.throwIfAborted()
       const brandLabel = brand === "all" ? "总览" : brands.find((item) => item.code === brand)?.name || "供应商"
-      link.download = `供应商管理_${brandLabel}.xlsx`
-      link.click()
-      URL.revokeObjectURL(link.href)
-    } catch (error) {
+      downloadBlob(blob, `供应商管理_${brandLabel}.xlsx`)
+    }, (error) => {
       showMessage("导出失败", getErrorMessage(error))
-    } finally {
-      setIsExporting(false)
-    }
+    })
   }
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
@@ -320,6 +317,8 @@ export default function SuppliersPage() {
               <Download className="h-4 w-4" />
               <span className="ml-1.5">{isExporting ? "导出中..." : "导出"}</span>
             </Button>
+            {isExporting ? <CancelExportButton onCancel={cancelExport} /> : null}
+            {exportCancelled ? <span role="status" className="text-xs text-muted-foreground">已取消导出</span> : null}
             <Button size="sm" variant="outline" onClick={() => setOperationLogOpen(true)} className="cursor-pointer">
               <History className="h-4 w-4" />
               <span className="ml-1.5">操作日志</span>

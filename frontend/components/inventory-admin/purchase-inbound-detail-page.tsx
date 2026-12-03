@@ -8,6 +8,8 @@ import { ArrowDown, ArrowUp, Download, History, LoaderCircle, Search, X } from "
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import { CancelExportButton } from "@/components/ui/cancel-export-button"
+import { EXPORT_CANCELLED_NOTICE, useExportNotice } from "@/hooks/use-export-notice"
 import { OperationLogDialog } from "@/components/operation-log-dialog"
 import { SearchableFilterInput, SearchableMultiFilterInput, type SearchableFilterOption } from "@/components/inventory-admin/searchable-filter-input"
 import { Input } from "@/components/ui/input"
@@ -33,7 +35,7 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { ApiError, buildPurchaseInboundDetailExportUrl, listInventoryBrands, listInventoryDetailCandidates, listPurchaseInboundDetails, listSuppliers, listWarehouses, type InventoryDetailCandidate, type PurchaseInboundDetailItem, type SupplierItem, type WarehouseItem } from "@/lib/api"
-import { buildPurchaseOrderDetailExportUrl, downloadSelectedDetailExport, getPurchaseOrderDetailOptions, listPurchaseOrderDetails } from "@/lib/api"
+import { buildPurchaseOrderDetailExportUrl, downloadExcelExport, downloadSelectedDetailExport, getPurchaseOrderDetailOptions, listPurchaseOrderDetails } from "@/lib/api"
 import { buildSalesDetailExportUrl, getSalesDetailOptions, listSalesDetails, type SalesDetailResponse } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
@@ -145,6 +147,7 @@ export function PurchaseInboundDetailPage({ mode = "inbound", canExport = true }
   const selectionScope = JSON.stringify([submittedFilters, byBarcode])
   const selectedRows = useMemo(() => new Set(selection.scope === selectionScope ? selection.rows : []), [selection, selectionScope])
   const [isExporting, setIsExporting] = useState(false)
+  const [exportNotice, setExportNotice] = useExportNotice()
   const exportController = useRef<AbortController | null>(null)
   useEffect(() => () => exportController.current?.abort(), [])
   const [page, setPage] = useSessionQueryState(`${stateKey}:page`, 1)
@@ -341,16 +344,31 @@ export function PurchaseInboundDetailPage({ mode = "inbound", canExport = true }
     setPage(nextPage)
   }
 
-  const handleExport = () => {
+  const handleExport = async (selected = false) => {
+    if (!canExport || exportController.current || (selected ? selectedRows.size === 0 : total === 0)) return
     const filters = { ...submittedFilters, sort_direction: dateSort, ...(!isPurchaseOrder && byBarcode ? { display_mode: displayMode } : {}) }
-    const link = document.createElement("a")
-    link.href = isSales
-      ? buildSalesDetailExportUrl(filters)
-      : isPurchaseOrder
-        ? buildPurchaseOrderDetailExportUrl(filters)
-        : buildPurchaseInboundDetailExportUrl(filters)
-    link.rel = "noopener"
-    link.click()
+    const controller = new AbortController()
+    exportController.current = controller
+    setIsExporting(true)
+    setExportNotice("")
+    setError(null)
+    try {
+      if (selected) {
+        await downloadSelectedDetailExport(mode, filters, Array.from(selectedRows), controller.signal)
+      } else {
+        const url = isSales ? buildSalesDetailExportUrl(filters)
+          : isPurchaseOrder ? buildPurchaseOrderDetailExportUrl(filters) : buildPurchaseInboundDetailExportUrl(filters)
+        const filename = isSales ? "商品销售明细.xlsx" : isPurchaseOrder ? "采购明细.xlsx" : "商品进货明细.xlsx"
+        await downloadExcelExport(url, filename, controller.signal)
+      }
+    } catch (exportError) {
+      if (!controller.signal.aborted) setError(getErrorMessage(exportError))
+    } finally {
+      if (exportController.current === controller) {
+        exportController.current = null
+        setIsExporting(false)
+      }
+    }
   }
 
   const toggleSelection = (keys: string[], checked: boolean) => {
@@ -364,27 +382,6 @@ export function PurchaseInboundDetailPage({ mode = "inbound", canExport = true }
   const allPageSelected = pageKeys.length > 0 && pageKeys.every(key => selectedRows.has(key))
   const somePageSelected = pageKeys.some(key => selectedRows.has(key))
 
-  const handleSelectedExport = async () => {
-    if (!canExport || isExporting || exportController.current || selectedRows.size === 0) return
-    const controller = new AbortController()
-    exportController.current = controller
-    setIsExporting(true)
-    setError(null)
-    try {
-      await downloadSelectedDetailExport(mode, {
-        ...submittedFilters, sort_direction: dateSort,
-        ...(!isPurchaseOrder && byBarcode ? { display_mode: displayMode } : {}),
-      }, Array.from(selectedRows), controller.signal)
-    } catch (exportError) {
-      if (!controller.signal.aborted) setError(getErrorMessage(exportError))
-    } finally {
-      if (exportController.current === controller) {
-        exportController.current = null
-        setIsExporting(false)
-      }
-    }
-  }
-
   return (
     <div className="min-h-svh bg-background px-6 py-5">
       <div className="mx-auto flex max-w-[1600px] flex-col gap-4">
@@ -393,14 +390,25 @@ export function PurchaseInboundDetailPage({ mode = "inbound", canExport = true }
             <h1 className="page-title">{pageTitle}</h1>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-            <Button variant="outline" size="sm" aria-label="导出所选" onClick={() => void handleSelectedExport()} disabled={!canExport || selectedRows.size === 0 || isLoading || isExporting} className="cursor-pointer">
+            <Button variant="outline" size="sm" aria-label="导出所选" onClick={() => void handleExport(true)} disabled={!canExport || selectedRows.size === 0 || isLoading || isExporting} className="cursor-pointer">
               <Download className="h-4 w-4" />
-              <span className="ml-1.5">{isExporting ? "导出中…" : `导出所选${selectedRows.size ? ` (${selectedRows.size})` : ""}`}</span>
+              <span className="ml-1.5">{`导出所选${selectedRows.size ? ` (${selectedRows.size})` : ""}`}</span>
             </Button>
-            <Button variant="outline" size="sm" aria-label="导出Excel" title="导出全部符合当前筛选的明细" onClick={handleExport} disabled={!canExport || total === 0 || isLoading || isExporting} className="cursor-pointer">
+            <Button variant="outline" size="sm" aria-label="导出Excel" title="导出全部符合当前筛选的明细" onClick={() => void handleExport()} disabled={!canExport || total === 0 || isLoading || isExporting} className="cursor-pointer">
               <Download className="h-4 w-4" />
               <span className="ml-1.5 hidden sm:inline">导出Excel</span>
             </Button>
+            {isExporting ? (
+              <>
+                <span role="status">正在导出…</span>
+                <CancelExportButton onCancel={() => {
+                  exportController.current?.abort()
+                  exportController.current = null
+                  setIsExporting(false)
+                  setExportNotice(EXPORT_CANCELLED_NOTICE)
+                }} />
+              </>
+            ) : exportNotice ? <span role="status">{exportNotice}</span> : null}
             <Button variant="outline" size="sm" aria-label="操作日志" onClick={() => setOperationLogOpen(true)} className="cursor-pointer">
               <History className="h-4 w-4" />
               <span className="ml-1.5 hidden sm:inline">操作日志</span>

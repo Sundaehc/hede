@@ -39,6 +39,8 @@ import {
 
 import { useAuth } from "@/components/auth/auth-provider"
 import { Button } from "@/components/ui/button"
+import { CancelExportButton } from "@/components/ui/cancel-export-button"
+import { useCancelableExport } from "@/hooks/use-cancelable-export"
 import {
   Dialog,
   DialogContent,
@@ -54,6 +56,7 @@ import {
   type ProductGoodsManualFields,
 } from "@/components/product-goods/product-goods-detail-drawer"
 import {
+  downloadBlob,
   listProductGoods,
   listProductGoodsFilterOptions,
   logProductGoodsExport,
@@ -1033,34 +1036,31 @@ function timestampForFilename(now: Date) {
   return `${date}_${time}`
 }
 
-function exportCsv(
+async function exportCsv(
   items: ProductGoodsItem[],
   columns: TableColumn[],
   filename: string,
-  isStyleSummary: boolean
+  isStyleSummary: boolean,
+  signal: AbortSignal,
 ) {
   const headers = [
     ...(isStyleSummary ? ["款号"] : ["货号", "款号"]),
     ...columns.map(exportColumnLabel),
   ]
-  const rows = items.map((item) => [
-    ...(isStyleSummary
-      ? [item.style_code]
-      : [item.goods_code, item.style_code]),
-    ...columns.map((column) => exportColumnValue(item, column)),
-  ])
-  const blob = new Blob(
-    [
-      "\uFEFF",
-      [headers, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n"),
-    ],
-    { type: "text/csv;charset=utf-8" }
-  )
-  const link = document.createElement("a")
-  link.href = URL.createObjectURL(blob)
-  link.download = filename
-  link.click()
-  URL.revokeObjectURL(link.href)
+  const chunks = ["\uFEFF", headers.map(csvCell).join(",")]
+  const batchSize = 500
+  for (let start = 0; start < items.length; start += batchSize) {
+    // Let the browser handle clicks between batches of CSV rows.
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 0))
+    signal.throwIfAborted()
+    const lines = items.slice(start, start + batchSize).map((item) => [
+      ...(isStyleSummary ? [item.style_code] : [item.goods_code, item.style_code]),
+      ...columns.map((column) => exportColumnValue(item, column)),
+    ].map(csvCell).join(","))
+    chunks.push("\r\n", lines.join("\r\n"))
+  }
+  signal.throwIfAborted()
+  downloadBlob(new Blob(chunks, { type: "text/csv;charset=utf-8" }), filename)
 }
 
 const ProductGoodsGridRow = memo(function ProductGoodsGridRow({
@@ -1856,7 +1856,7 @@ export function ProductGoodsPage() {
     null
   )
   const [loading, setLoading] = useState(true)
-  const [isExporting, setIsExporting] = useState(false)
+  const { isExporting, run: runExport, cancel: cancelExport, cancelled: exportCancelled } = useCancelableExport()
   const [exportProgress, setExportProgress] = useState<{
     loaded: number
     total: number
@@ -2469,25 +2469,21 @@ export function ProductGoodsPage() {
       history_date: snapshotDate || undefined,
       column_count: visibleColumns.length,
       filename,
-    })
+    }).catch(() => { /* The file has already been downloaded. */ })
   }
-  function exportCurrentPage() {
+  async function exportCurrentPage() {
     if (dataView === "shortage_risk") return
     const filename = `${brandLabel}_${dataView === "style_summary" ? "款号汇总" : "商品货品表"}_当前页_${timestampForFilename(new Date())}.csv`
-    exportCsv(
-      sortedItems,
-      visibleColumns,
-      filename,
-      dataView === "style_summary"
-    )
-    logExport(sortedItems.length, data.total, filename)
+    await runExport(async (signal) => {
+      setExportProgress(null)
+      await exportCsv(sortedItems, visibleColumns, filename, dataView === "style_summary", signal)
+      logExport(sortedItems.length, data.total, filename)
+    }, (error) => window.alert(error instanceof Error ? error.message : "商品货品表导出失败"))
   }
   async function exportAllRows() {
     if (dataView === "shortage_risk") return
-    if (isExporting) return
-    setIsExporting(true)
-    setExportProgress({ loaded: 0, total: data.total })
-    try {
+    await runExport(async (signal) => {
+      setExportProgress({ loaded: 0, total: data.total })
       const loadExportPage = async (pageToLoad: number) =>
         normalizeProductGoodsResponse(
           await listProductGoods({
@@ -2498,9 +2494,10 @@ export function ProductGoodsPage() {
             snapshotDate: snapshotDate || undefined,
             page: pageToLoad,
             pageSize: EXPORT_PAGE_SIZE,
-          })
+          }, signal)
         )
       const firstResponse = await loadExportPage(1)
+      signal.throwIfAborted()
       const expectedTotal = firstResponse.total
       const pageCount = Math.max(1, Math.ceil(expectedTotal / EXPORT_PAGE_SIZE))
       const rowsByPage = new Map<number, ProductGoodsItem[]>([
@@ -2519,6 +2516,7 @@ export function ProductGoodsPage() {
           const pageToLoad = remainingPages[nextPageIndex]
           nextPageIndex += 1
           const response = await loadExportPage(pageToLoad)
+          signal.throwIfAborted()
           rowsByPage.set(pageToLoad, response.items)
           loadedCount += response.items.length
           setExportProgress({ loaded: loadedCount, total: expectedTotal })
@@ -2531,26 +2529,25 @@ export function ProductGoodsPage() {
           () => exportWorker()
         )
       )
+      signal.throwIfAborted()
       const allRows = Array.from(
         { length: pageCount },
         (_, index) => rowsByPage.get(index + 1) ?? []
       ).flat()
       const filename = `${brandLabel}_${dataView === "style_summary" ? "款号汇总" : "商品货品表"}_${timestampForFilename(new Date())}.csv`
-      exportCsv(
+      await exportCsv(
         allRows,
         visibleColumns,
         filename,
-        dataView === "style_summary"
+        dataView === "style_summary",
+        signal,
       )
       logExport(allRows.length, expectedTotal, filename)
-    } catch (error) {
+    }, (error) => {
       window.alert(
         error instanceof Error ? error.message : "商品货品表导出失败"
       )
-    } finally {
-      setIsExporting(false)
-      setExportProgress(null)
-    }
+    })
   }
   function selectBrand(nextBrand: Exclude<BrandKey, "all">) {
     if (nextBrand === brand) return
@@ -2749,9 +2746,11 @@ export function ProductGoodsPage() {
                       ).toLocaleString(
                         "zh-CN"
                       )}/${exportProgress.total.toLocaleString("zh-CN")}`
-                    : "导出"}
+                    : isExporting ? "导出中…" : "导出"}
                 </Button>
               )}
+              {isExporting && exportProgress ? <CancelExportButton className="h-8" onCancel={cancelExport} /> : null}
+              {exportCancelled ? <span role="status" className="text-xs text-muted-foreground">已取消导出</span> : null}
             </div>
           </div>
         </div>
@@ -2863,6 +2862,7 @@ export function ProductGoodsPage() {
                   <Download className="h-4 w-4" />
                 </Button>
               )}
+              {isExporting && !exportProgress ? <CancelExportButton className="h-8" onCancel={cancelExport} /> : null}
             </div>
           </div>
         </div>

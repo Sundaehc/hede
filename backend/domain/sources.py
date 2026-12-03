@@ -14,9 +14,13 @@ TABLE_NAMES = {
 }
 
 
+CBANNER_HEJIN_BRAND = "supplier_brand_33aa8a0c3b6a"
+
+
 IMAGE_BRAND_KEYS = {
     "cbanner_mens": "cbanner",
     "cbanner_womens": "cbanner",
+    CBANNER_HEJIN_BRAND: "cbanner",
     "yandou": "yandou",
     "eblan": "eblan",
     "smiley": "smiley",

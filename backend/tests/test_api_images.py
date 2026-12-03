@@ -5,7 +5,8 @@ from types import SimpleNamespace
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from api.routes.images import router as images_router
+from api.routes.images import image_url_for, router as images_router
+from domain.sources import CBANNER_HEJIN_BRAND
 
 
 def test_serve_image_resolves_product_archive_brand(tmp_path):
@@ -21,6 +22,33 @@ def test_serve_image_resolves_product_archive_brand(tmp_path):
 
     assert response.status_code == 200
     assert response.content == b"test-image"
+
+
+def test_hejin_product_image_lookup_and_serving_use_cbanner_root(tmp_path):
+    images = tmp_path / "hejin"
+    images.mkdir()
+    image_path = images / "QJ-A171109D09.jpg"
+    image_path.write_bytes(b"hejin-image")
+
+    app = FastAPI()
+    app.state.settings = SimpleNamespace(image_roots={"cbanner": tmp_path})
+    app.state.image_matchers = {}
+    app.include_router(images_router)
+    client = TestClient(app)
+
+    lookup = client.post(
+        "/images/lookup",
+        json={"brand": CBANNER_HEJIN_BRAND, "original_sku": image_path.stem},
+    )
+    assert lookup.status_code == 200
+    assert lookup.json()["image_path"] == str(image_path)
+    assert lookup.json()["matched_by"] == "original_sku"
+
+    url = image_url_for(CBANNER_HEJIN_BRAND, lookup.json()["image_path"], app.state.settings)
+    assert url == f"/images/serve/{CBANNER_HEJIN_BRAND}/hejin/{image_path.name}"
+    served = client.get(url)
+    assert served.status_code == 200
+    assert served.content == b"hejin-image"
 
 
 def test_serve_image_redirects_to_private_us3_url_when_synced(tmp_path):
