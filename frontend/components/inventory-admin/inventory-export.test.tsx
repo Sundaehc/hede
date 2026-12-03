@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest"
 
 import { InventoryPage } from "@/components/inventory-admin/inventory-page"
 
-const { mockListInventory, mockListSelectionIds, mockCustomerShops, mockCustomerUnits, mockCustomerBrands, mockInventoryBrands, mockProductCandidates, mockAccountSubjects, mockCreateRecord, mockCreateDetail, mockSuppliers, mockWarehouses } = vi.hoisted(() => ({
+const { mockListInventory, mockListSelectionIds, mockCustomerShops, mockCustomerUnits, mockCustomerBrands, mockInventoryBrands, mockProductCandidates, mockAccountSubjects, mockCreateRecord, mockCreateDetail, mockSuppliers, mockWarehouses, mockSubmitExport, mockGetExport } = vi.hoisted(() => ({
   mockListInventory: vi.fn(), mockCustomerShops: vi.fn(),
   mockListSelectionIds: vi.fn(),
   mockCustomerUnits: vi.fn(), mockCustomerBrands: vi.fn(),
@@ -15,6 +15,8 @@ const { mockListInventory, mockListSelectionIds, mockCustomerShops, mockCustomer
   mockCreateDetail: vi.fn(),
   mockSuppliers: vi.fn(),
   mockWarehouses: vi.fn(),
+  mockSubmitExport: vi.fn(),
+  mockGetExport: vi.fn(),
 }))
 
 vi.mock("@/components/auth/auth-provider", () => ({
@@ -53,9 +55,11 @@ vi.mock("@/lib/api", async () => ({
   listInventoryAccountSubjects: mockAccountSubjects,
   createInventoryRecord: mockCreateRecord,
   createDetail: mockCreateDetail,
+  submitInventoryExportJob: mockSubmitExport,
+  getInventoryExportJob: mockGetExport,
 }))
 
-let downloadUrls: string[] = []
+const readyExport = { id: "export-1", status: "ready", filename: "进销存.xlsx", error: null }
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -69,10 +73,8 @@ beforeEach(() => {
   mockWarehouses.mockResolvedValue({ items: [] })
   mockListSelectionIds.mockResolvedValue({ ids: [1, 2, 30], total: 3 })
   window.localStorage.clear()
-  downloadUrls = []
-  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
-    downloadUrls.push(this.href)
-  })
+  mockSubmitExport.mockResolvedValue(readyExport)
+  mockGetExport.mockResolvedValue(readyExport)
   mockListInventory.mockResolvedValue({
     items: [{
       id: 1,
@@ -90,6 +92,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 test("purchase supplier search displays factory codes, matches them and submits supplier names", async () => {
@@ -265,7 +268,7 @@ test.each(["inventory", "purchase-orders"] as const)("accepts multiple typed han
     const exportButton = screen.getByRole("button", { name })
     await waitFor(() => expect(exportButton).toBeEnabled())
     await user.click(exportButton)
-    expect(new URL(downloadUrls.at(-1)!).searchParams.get("handler")).toBe(handlers)
+    expect(mockSubmitExport).toHaveBeenLastCalledWith(expect.objectContaining({ handler: handlers }))
   }
 
   first.unmount()
@@ -306,14 +309,12 @@ test("exports all filtered fine records rather than only the visible page", asyn
   await waitFor(() => expect(exportButton).toBeEnabled())
   await user.click(exportButton)
 
-  expect(downloadUrls).toHaveLength(1)
-  const params = new URL(downloadUrls[0]).searchParams
-  expect(params.get("summary")).toBe("罚款")
-  expect(params.get("completion_status")).toBe("completed")
-  expect(params.get("exclude_document_type")).toBe("进货订单")
-  expect(params.has("document_type")).toBe(false)
-  expect(params.has("ids")).toBe(false)
-  expect(params.has("page")).toBe(false)
+  expect(mockSubmitExport).toHaveBeenCalledOnce()
+  expect(mockSubmitExport.mock.lastCall?.[0]).toMatchObject({
+    summary: "罚款", completion_status: "completed", exclude_document_type: "进货订单",
+    ids: undefined, document_type: undefined,
+  })
+  expect(mockSubmitExport.mock.lastCall?.[0]).not.toHaveProperty("page")
 })
 
 test.each([true, false])("searches and exports product codes with candidate selection=%s", async (selectCandidate) => {
@@ -340,8 +341,8 @@ test.each([true, false])("searches and exports product codes with candidate sele
   const exportButton = screen.getByRole("button", { name: "导出Excel" })
   await waitFor(() => expect(exportButton).toBeEnabled())
   await user.click(exportButton)
-  expect(downloadUrls).toHaveLength(1)
-  expect(new URL(downloadUrls[0]).searchParams.get("product_code")).toBe(productCode)
+  expect(mockSubmitExport).toHaveBeenCalledOnce()
+  expect(mockSubmitExport).toHaveBeenLastCalledWith(expect.objectContaining({ product_code: productCode }))
 })
 
 test("excludes disabled shops and their units from new customer business options", async () => {
@@ -464,7 +465,7 @@ test.each(["inventory", "purchase-orders"] as const)("searches and exports using
   })))
   for (const name of mode === "purchase-orders" ? ["汇总导出", "尺码明细导出", "生产采购单导出"] : ["导出Excel"]) {
     await user.click(screen.getByRole("button", { name }))
-    expect(new URL(downloadUrls.at(-1)!).searchParams.getAll("brands")).toEqual(["yandou", "custom"])
+    expect(mockSubmitExport).toHaveBeenLastCalledWith(expect.objectContaining({ brands: ["yandou", "custom"] }))
   }
 })
 
@@ -501,7 +502,7 @@ test("preserves applied purchase brands across paging, detail views, selection a
   await user.click(screen.getByRole("button", { name: "取消选择" }))
   for (const name of ["汇总导出", "尺码明细导出", "生产采购单导出"]) {
     await user.click(screen.getByRole("button", { name }))
-    expect(new URL(downloadUrls.at(-1)!).searchParams.getAll("brands")).toEqual(["yandou"])
+    expect(mockSubmitExport).toHaveBeenLastCalledWith(expect.objectContaining({ brands: ["yandou"] }))
   }
 
   first.unmount()
@@ -519,7 +520,8 @@ test("preserves applied purchase brands across paging, detail views, selection a
     brands: undefined, document_type: "进货订单", page: 1,
   })))
   expect(screen.queryByRole("button", { name: "移除 烟斗" })).not.toBeInTheDocument()
-  expect(screen.queryByRole("status")).not.toBeInTheDocument()
+  expect(screen.queryByText(/已应用 \d+ 项筛选/)).not.toBeInTheDocument()
+  expect(screen.getByRole("link", { name: "下载 Excel" })).toBeInTheDocument()
 })
 
 test.each(["inventory", "purchase-orders"] as const)("shows new supplier brand names rather than internal codes in %s creation and import controls", async (mode) => {
@@ -613,7 +615,7 @@ test("filters purchase SKU results by color across pages and exports", async () 
     purchase_colors: ["02 / 白色"], page: 2,
   })))
   await user.click(screen.getByRole("button", { name: "汇总导出" }))
-  expect(new URL(downloadUrls[0]).searchParams.getAll("purchase_colors")).toEqual(["02 / 白色"])
+  expect(mockSubmitExport).toHaveBeenLastCalledWith(expect.objectContaining({ purchase_colors: ["02 / 白色"] }))
   await user.click(screen.getByRole("button", { name: "颜色已筛选" }))
   await user.click(screen.getByRole("button", { name: "清除筛选" }))
   await waitFor(() => expect(mockListInventory).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -656,17 +658,16 @@ test.each(["button", "enter"])("filters purchase document numbers through %s, pa
     { label: "尺码明细导出", mode: "size_rows" },
     { label: "生产采购单导出", mode: "production_order" },
   ]
-  for (const [index, exportMode] of exportModes.entries()) {
+  for (const exportMode of exportModes) {
     const exportButton = screen.getByRole("button", { name: exportMode.label })
     await waitFor(() => expect(exportButton).toBeEnabled())
     await user.click(exportButton)
-    const params = new URL(downloadUrls[index]).searchParams
-    expect(params.get("document_number")).toBe("JHDD-2026-0001")
-    expect(params.get("document_type")).toBe("进货订单")
-    expect(params.get("purchase_export_mode")).toBe(exportMode.mode)
-    expect(params.has("page")).toBe(false)
+    expect(mockSubmitExport).toHaveBeenLastCalledWith(expect.objectContaining({
+      document_number: "JHDD-2026-0001", document_type: "进货订单", purchase_export_mode: exportMode.mode,
+    }))
+    expect(mockSubmitExport.mock.lastCall?.[0]).not.toHaveProperty("page")
   }
-  expect(downloadUrls).toHaveLength(exportModes.length)
+  expect(mockSubmitExport).toHaveBeenCalledTimes(exportModes.length)
 
   await user.click(filters.getByRole("button", { name: "清空" }))
   expect(input).toHaveValue("")
@@ -689,7 +690,7 @@ test("searches and exports by document number, then clears the filter", async ()
   })))
 
   await user.click(screen.getByRole("button", { name: "导出Excel" }))
-  expect(new URL(downloadUrls[0]).searchParams.get("document_number")).toBe("0001")
+  expect(mockSubmitExport).toHaveBeenLastCalledWith(expect.objectContaining({ document_number: "0001" }))
 
   await user.click(screen.getByRole("button", { name: "清空" }))
   expect(screen.getByPlaceholderText("输入单据编号")).toHaveValue("")
@@ -714,22 +715,39 @@ test.each(["应付款减少", "应付款增加", "应收款减少", "应收款�
     await waitFor(() => expect(exportButton).toBeEnabled())
     await user.click(exportButton)
 
-    expect(downloadUrls).toHaveLength(1)
-    expect(new URL(downloadUrls[0]).searchParams.getAll("document_types")).toEqual([documentType])
+    expect(mockSubmitExport).toHaveBeenCalledOnce()
+    expect(mockSubmitExport).toHaveBeenLastCalledWith(expect.objectContaining({ document_types: [documentType] }))
     expect(screen.queryByText("暂不支持导出")).not.toBeInTheDocument()
   },
 )
 
-test("exports selected accounting documents by ID", async () => {
+test("resumes a cross-page export after returning to the page and offers a browser download", async () => {
+  const ids = Array.from({ length: 1_500 }, (_, index) => 100_000 + index)
+  mockListSelectionIds.mockResolvedValue({ ids, total: ids.length })
+  mockListInventory.mockResolvedValue({
+    items: [{ id: ids[0], document_number: "EXPORT-0001", document_type: "应付款减少" }],
+    total: ids.length,
+  })
+  mockSubmitExport.mockResolvedValueOnce({ ...readyExport, status: "queued", filename: null })
+  mockGetExport.mockResolvedValueOnce({ ...readyExport, status: "running", filename: null })
   const user = userEvent.setup()
-  render(<InventoryPage />)
-  const documentNumber = await screen.findByText("EXPORT-0001")
-  const row = documentNumber.closest("tr")!
-  await user.click(within(row).getByRole("checkbox"))
+  const first = render(<InventoryPage />)
+  await screen.findByText("EXPORT-0001")
+  await user.click(screen.getByRole("button", { name: "全选筛选结果" }))
+  await screen.findByText(/已选 1500 张单据/)
   await user.click(screen.getByRole("button", { name: "导出Excel" }))
 
-  expect(downloadUrls).toHaveLength(1)
-  expect(new URL(downloadUrls[0]).searchParams.get("ids")).toBe("1")
+  expect(mockSubmitExport).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    ids, exclude_document_type: "进货订单", completion_status: "completed",
+  }))
+  await screen.findByText("正在生成 Excel…")
+  expect(screen.getByRole("button", { name: "导出Excel" })).toBeDisabled()
+  const signal = mockGetExport.mock.lastCall?.[1] as AbortSignal
+  first.unmount()
+  expect(signal.aborted).toBe(true)
+  render(<InventoryPage />)
+  expect(await screen.findByRole("link", { name: "下载 Excel" })).toHaveAttribute("href", "/api/inventory/export/jobs/export-1/download")
+  expect(mockSubmitExport).toHaveBeenCalledOnce()
 })
 
 test("aligns inventory totals with their table headers", async () => {

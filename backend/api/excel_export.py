@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 
+from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+EXCEL_MAX_DATA_ROWS = 1_048_575
 
 DEFAULT_TEXT_HEADER_KEYWORDS = (
     "ID",
@@ -176,3 +178,60 @@ def style_excel_worksheet(
 def style_excel_workbook(workbook, **kwargs) -> None:
     for worksheet in workbook.worksheets:
         style_excel_worksheet(worksheet, **kwargs)
+
+
+def append_export_sheets(workbook, title: str, headers: list[str], rows: Iterable[Sequence[object]]) -> None:
+    """Write large tables without storing or traversing an in-memory cell grid."""
+    header_font = Font(name="宋体", size=10, bold=True)
+    header_fill = PatternFill("solid", fgColor="F2F2F2")
+    header_alignment = Alignment(horizontal="center", vertical="center")
+    body_font = Font(name="宋体", size=10)
+    alignments = {key: Alignment(horizontal=key, vertical="center") for key in ("left", "center", "right")}
+    text_columns = [_header_matches(header, DEFAULT_TEXT_HEADER_KEYWORDS) for header in headers]
+    last_column = get_column_letter(len(headers))
+
+    def new_sheet(number: int):
+        sheet = workbook.create_sheet(title if number == 1 else f"{title}{number}")
+        sheet.freeze_panes = "A2"
+        sheet.sheet_format.defaultRowHeight = 20
+        sheet.row_dimensions[1].height = 24
+        cells = []
+        for index, header in enumerate(headers, 1):
+            column = sheet.column_dimensions[get_column_letter(index)]
+            column.width = DEFAULT_WIDTH_BY_HEADER.get(header, 7 if header.isdigit() else max(12, _display_width(header) + 4))
+            column.font = body_font
+            if text_columns[index - 1]:
+                column.number_format = "@"
+                column.alignment = alignments["left"]
+            elif _header_matches(header, DEFAULT_NUMERIC_HEADER_KEYWORDS):
+                column.alignment = alignments["right"]
+            elif _header_matches(header, DEFAULT_DATE_HEADER_KEYWORDS):
+                column.alignment = alignments["center"]
+            else:
+                column.alignment = alignments["left"]
+            cell = WriteOnlyCell(sheet, value=header)
+            cell.font, cell.fill, cell.alignment = header_font, header_fill, header_alignment
+            cells.append(cell)
+        sheet.append(cells)
+        return sheet
+
+    sheet_number = 1
+    worksheet = new_sheet(sheet_number)
+    row_count = 0
+    for row in rows:
+        if row_count == EXCEL_MAX_DATA_ROWS:
+            worksheet.auto_filter.ref = f"A1:{last_column}{row_count + 1}"
+            worksheet.close()
+            sheet_number += 1
+            worksheet = new_sheet(sheet_number)
+            row_count = 0
+        values = list(row)
+        for index, value in enumerate(values):
+            if isinstance(value, str) and value.startswith(("=", "#")):
+                cell = WriteOnlyCell(worksheet, value=value)
+                cell.data_type = "s"
+                values[index] = cell
+        worksheet.append(values)
+        row_count += 1
+    worksheet.auto_filter.ref = f"A1:{last_column}{row_count + 1}"
+    worksheet.close()

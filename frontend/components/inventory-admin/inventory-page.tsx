@@ -75,7 +75,10 @@ import {
   type PurchaseImportPreview,
   listPurchaseOrderRequirements,
   updatePurchaseOrderRequirement,
-  buildInventoryExportUrl,
+  buildInventoryExportDownloadUrl,
+  getInventoryExportJob,
+  submitInventoryExportJob,
+  type InventoryExportJob,
   buildPurchaseImportTemplateUrl,
   listInventoryAccountSubjects,
   listGeneralCustomerBrands,
@@ -798,6 +801,45 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
 
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set())
   const [isSelectingAll, setIsSelectingAll] = useState(false)
+  const [exportJobId, setExportJobId] = useSessionQueryState<string | null>(`inventory:${mode}:exportJob`, null)
+  const [exportJob, setExportJob] = useState<InventoryExportJob | null>(null)
+  const [exportNotice, setExportNotice] = useState("")
+  const [isSubmittingExport, setIsSubmittingExport] = useState(false)
+  const exportUserId = user?.id
+  const currentExportJob = exportJob?.id === exportJobId ? exportJob : null
+  const isExporting = isSubmittingExport || Boolean(exportJobId && (!currentExportJob || ["queued", "running"].includes(currentExportJob.status)))
+
+  useEffect(() => {
+    if (exportUserId === undefined || !exportJobId) return
+    const jobId = exportJobId
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    let interval = 1_000
+    async function check() {
+      try {
+        const job = await getInventoryExportJob(jobId, controller.signal)
+        if (controller.signal.aborted) return
+        setExportJob(job)
+        setExportNotice("")
+        if (job.status === "ready" || job.status === "failed") return
+      } catch (error) {
+        if (controller.signal.aborted) return
+        if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
+          setExportJobId(null)
+          setExportNotice(getErrorMessage(error))
+          return
+        }
+        setExportNotice("暂时连不上导出服务，正在重试…")
+      }
+      interval = Math.min(interval * 2, 10_000)
+      timer = setTimeout(check, interval)
+    }
+    void check()
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [exportUserId, exportJobId, setExportJobId])
   const [isAllMatchingSelected, setIsAllMatchingSelected] = useState(false)
   const selectionRequestRef = useRef(0)
   const [batchDeleteIds, setBatchDeleteIds] = useState<number[]>([])
@@ -1959,20 +2001,32 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
   }
 
   const handleExport = async (purchaseExportMode?: PurchaseExportMode) => {
+    if (isExporting || isSelectingAll) return
+    const params = {
+      ...selectionFilters,
+      purchase_export_mode: isPurchaseOrderTab ? purchaseExportMode ?? "summary" : undefined,
+    }
+    if (selectedIds.size > 100_000 || (!selectedIds.size && !isPurchaseDetailSearch && total > 100_000)) {
+      showMessage("导出范围过大", "单次最多导出 100,000 张单据，请缩小日期或其他筛选范围后重试。")
+      return
+    }
     try {
       const selectedExportIds = Array.from(selectedIds)
-      const a = document.createElement("a")
-      a.href = buildInventoryExportUrl({
-        ids: selectedExportIds.length > 0 ? selectedExportIds : undefined,
-        ...selectionFilters,
-        purchase_export_mode: isPurchaseOrderTab ? purchaseExportMode ?? "summary" : undefined,
+      setExportNotice("")
+      setIsSubmittingExport(true)
+      const job = await submitInventoryExportJob({
+        ...params, ids: selectedExportIds.length > 0 ? selectedExportIds : undefined,
       })
-      a.rel = "noopener"
-      a.click()
+      setExportJob(job)
+      setExportJobId(job.id)
     } catch (err) {
       showMessage("导出失败", getErrorMessage(err))
+    } finally {
+      setIsSubmittingExport(false)
     }
   }
+
+  const exportDisabled = total === 0 || isLoading || isSelectingAll || isExporting
 
   const handleDownloadPurchaseTemplate = () => {
     const a = document.createElement("a")
@@ -2251,15 +2305,15 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
             </Button>}
             {isPurchaseOrderTab ? (
               <>
-                <Button variant="outline" size="sm" onClick={() => handleExport("summary")} disabled={total === 0 || isLoading} className="cursor-pointer">
+                <Button variant="outline" size="sm" onClick={() => handleExport("summary")} disabled={exportDisabled} className="cursor-pointer">
                   <Download className="h-4 w-4" />
                   <span className="ml-2 hidden sm:inline">汇总导出</span>
                 </Button>
-                <Button variant="outline" size="sm" onClick={() => handleExport("size_rows")} disabled={total === 0 || isLoading} className="cursor-pointer">
+                <Button variant="outline" size="sm" onClick={() => handleExport("size_rows")} disabled={exportDisabled} className="cursor-pointer">
                   <Download className="h-4 w-4" />
                   <span className="ml-2 hidden sm:inline">尺码明细导出</span>
                 </Button>
-                <Button variant="outline" size="sm" onClick={() => handleExport("production_order")} disabled={total === 0 || isLoading} className="cursor-pointer">
+                <Button variant="outline" size="sm" onClick={() => handleExport("production_order")} disabled={exportDisabled} className="cursor-pointer">
                   <Download className="h-4 w-4" />
                   <span className="ml-2 hidden sm:inline">生产采购单导出</span>
                 </Button>
@@ -2269,10 +2323,21 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
                 </Button>
               </>
             ) : (
-              <Button variant="outline" size="sm" onClick={() => handleExport()} disabled={total === 0 || isLoading} className="cursor-pointer">
+              <Button variant="outline" size="sm" onClick={() => handleExport()} disabled={exportDisabled} className="cursor-pointer">
                 <Download className="h-4 w-4" />
                 <span className="ml-2 hidden sm:inline">导出Excel</span>
               </Button>
+            )}
+            {(exportNotice || isExporting || currentExportJob) && (
+              <span role="status" className="text-sm text-muted-foreground">
+                {exportNotice || (isSubmittingExport ? "正在提交导出…" :
+                  currentExportJob?.status === "ready" ? (
+                    <a className="text-primary underline underline-offset-2" href={buildInventoryExportDownloadUrl(currentExportJob.id)} download={currentExportJob.filename || true}>
+                      下载 Excel
+                    </a>
+                  ) : currentExportJob?.status === "failed" ? currentExportJob.error || "生成 Excel 失败" :
+                    currentExportJob?.status === "queued" ? "导出排队中…" : "正在生成 Excel…")}
+              </span>
             )}
             <Button
               variant="outline"
@@ -2530,7 +2595,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
                       variant="outline"
                       size="sm"
                       onClick={() => void handleExport(purchaseDetailView)}
-                      disabled={total === 0 || isLoading}
+                      disabled={exportDisabled}
                       className="h-8 cursor-pointer gap-1.5 px-2.5 text-xs"
                       title={`导出当前${purchaseDetailView === "summary" ? "明细汇总" : "尺码明细"}`}
                     >

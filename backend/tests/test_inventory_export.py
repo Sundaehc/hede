@@ -40,10 +40,17 @@ def _detail(document_id=1, amount="1000"):
 
 def _repository(records, details):
     repository = Mock(spec=InventoryRepository)
-    repository.list_records.return_value = {"items": records, "total": len(records)}
+    def list_records(*, record_ids=None, **_):
+        matching = records if record_ids is None else [record for record in records if record["id"] in record_ids]
+        return {"items": matching, "total": len(matching)}
+
+    repository.list_records.side_effect = list_records
     repository.list_details_for_documents.side_effect = lambda document_ids: [
         detail for detail in details if detail["document_id"] in document_ids
     ]
+    repository.iter_ledger_export_details.side_effect = lambda document_ids: (
+        detail for detail in details if detail["document_id"] in document_ids
+    )
     return repository
 
 
@@ -86,7 +93,7 @@ def test_export_all_types_with_fine_filter_keeps_all_accounting_records():
         assert "交货日期" not in detail_rows[0]
     finally:
         workbook.close()
-    repository.list_details_for_documents.assert_called_once_with(list(range(1, 31)))
+    repository.iter_ledger_export_details.assert_called_once_with(list(range(1, 31)))
     filters = repository.list_records.call_args.kwargs
     assert filters["summary"] == "罚款"
     assert filters["completion_status"] == "completed"
@@ -121,7 +128,7 @@ def test_export_selected_accounting_records_limits_both_sheets():
         assert [row["单据编号"] for row in _rows(workbook["单据明细"])] == ["TEST-0002"]
     finally:
         workbook.close()
-    repository.list_details_for_documents.assert_called_once_with([2])
+    repository.iter_ledger_export_details.assert_called_once_with([2])
 
 
 def test_export_passes_document_number_filter_to_repository():

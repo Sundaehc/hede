@@ -10,8 +10,11 @@ from collections.abc import Iterator, Mapping
 from decimal import Decimal, InvalidOperation
 from datetime import date, datetime, timedelta
 from math import isfinite
+from pathlib import Path
+from tempfile import SpooledTemporaryFile
+from time import perf_counter
 from typing import Annotated, Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import xlrd
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
@@ -20,14 +23,17 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from sqlalchemy import MetaData, desc, or_, select as sa_select
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from api.excel_export import style_excel_workbook, style_excel_worksheet
+from api.excel_export import append_export_sheets, style_excel_workbook, style_excel_worksheet
 from api.counterparty_ledger_sort import LedgerSortKey, LedgerSortDirection, sort_counterparty_ledger
 from api.detail_export_selection import DetailExportSelection, ensure_selection_complete
 from api.detail_report_filters import purchase_detail_filters
 from api.inventory_import_tasks import submit_inventory_import, task_response, task_user_id
-from api.inventory_selection import InventorySelectionFilters
+from api.inventory_selection import (
+    INVENTORY_EXPORT_DOCUMENT_LIMIT, InventoryExportRequest, InventoryExportSelection, InventorySelectionFilters,
+)
 from storage.inventory_import_tasks import complete_inventory_import
 from storage.inventory_purchase_price_backfill import backfill_purchase_prices
 from api.operation_log_utils import (
@@ -2290,17 +2296,33 @@ def _append_purchase_production_order_export(
 
 
 def _stream_excel_workbook(workbook: Workbook, filename: str) -> StreamingResponse:
-    buf = io.BytesIO()
-    workbook.save(buf)
+    buf = SpooledTemporaryFile(max_size=4 * 1024 * 1024, mode="w+b")
+    try:
+        workbook.save(buf)
+        size = buf.tell()
+    except BaseException:
+        buf.close()
+        raise
+    finally:
+        workbook.close()
     buf.seek(0)
 
     quoted_filename = urllib.parse.quote(filename)
+
+    def chunks():
+        try:
+            yield from iter(lambda: buf.read(256 * 1024), b"")
+        finally:
+            buf.close()
+
     return StreamingResponse(
-        buf,
+        chunks(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        background=BackgroundTask(buf.close),
         headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{quoted_filename}",
-            "Content-Length": str(buf.getbuffer().nbytes),
+            "Content-Length": str(size),
+            "X-Accel-Buffering": "no",
             "X-Content-Type-Options": "nosniff",
             "Cache-Control": "no-store",
         },
@@ -4990,6 +5012,7 @@ def export_inventory(
     purchase_export_mode: str | None = None,
     purchase_colors: list[str] | None = Query(None),
 ):
+    started_at = perf_counter()
     repository = request.app.state.inventory_repository
     document_type = normalize_document_type(document_type) if document_type else None
     exclude_document_type = normalize_document_type(exclude_document_type) if exclude_document_type else None
@@ -5009,11 +5032,16 @@ def export_inventory(
             if not raw_id:
                 continue
             try:
-                selected_ids.add(int(raw_id))
+                record_id = int(raw_id)
+                if not 0 < record_id <= 9223372036854775807:
+                    raise ValueError
+                selected_ids.add(record_id)
             except ValueError:
                 raise HTTPException(status_code=400, detail="导出单据 ID 格式错误") from None
         if not selected_ids:
-            selected_ids = None
+            raise HTTPException(status_code=400, detail="请选择要导出的单据")
+    if selected_ids is not None and len(selected_ids) > INVENTORY_EXPORT_DOCUMENT_LIMIT:
+        raise HTTPException(status_code=400, detail="单次最多导出 100,000 张单据，请缩小筛选范围后重试")
     result = repository.list_records(
         date_start=date_start,
         date_end=date_end,
@@ -5031,25 +5059,112 @@ def export_inventory(
         product_code=product_code,
         handler=handler,
         completion_status=completion_status,
+        **({"record_ids": sorted(selected_ids)} if selected_ids is not None else {}),
         page=1,
-        page_size=100_000,
+        page_size=INVENTORY_EXPORT_DOCUMENT_LIMIT,
     )
-    items = result["items"]
-    if selected_ids is not None:
-        items = [item for item in items if int(item.get("id") or 0) in selected_ids]
-    details = _list_inventory_export_details(
-        repository,
-        items,
-        document_type=document_type,
-        product_code=product_code,
+    if result["total"] > INVENTORY_EXPORT_DOCUMENT_LIMIT:
+        raise HTTPException(status_code=400, detail="筛选结果超过 100,000 张单据，请缩小日期或其他筛选范围后导出")
+    return _export_inventory_workbook(
+        repository, result["items"], document_type=document_type, document_types=normalized_document_types,
+        product_code=product_code, purchase_colors=_query_values(purchase_colors),
+        purchase_export_mode=purchase_export_mode, query_started_at=started_at,
     )
+
+
+@router.post("/inventory/export")
+def export_selected_inventory(request: Request, selection: InventoryExportSelection):
+    return _generate_inventory_export(request.app.state.inventory_repository, selection)
+
+
+def _export_owner(request: Request) -> int:
+    user = getattr(request.state, "current_user", None) or {}
+    if not user.get("id"):
+        raise HTTPException(401, "未登录")
+    if not {"*", "inventory.export", "purchase.export"}.intersection(user.get("permissions") or ()):
+        raise HTTPException(403, "权限不足")
+    return int(user["id"])
+
+
+@router.post("/inventory/export/jobs", status_code=202, include_in_schema=False)
+def submit_inventory_export_job(request: Request, selection: InventoryExportRequest):
+    owner = _export_owner(request)
+    repository = request.app.state.inventory_repository
+    jobs = request.app.state.inventory_export_jobs
+    result = jobs.submit(owner, lambda path: _generate_inventory_export(repository, selection, output_path=path))
+    return JSONResponse(result, status_code=202, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/inventory/export/jobs/{job_id}", include_in_schema=False)
+def get_inventory_export_job(request: Request, job_id: UUID):
+    result = request.app.state.inventory_export_jobs.status(_export_owner(request), job_id)
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/inventory/export/jobs/{job_id}/download", include_in_schema=False)
+def download_inventory_export_job(request: Request, job_id: UUID):
+    return request.app.state.inventory_export_jobs.download(_export_owner(request), job_id)
+
+
+def _generate_inventory_export(repository, selection: InventoryExportSelection | InventoryExportRequest, *, output_path: Path | None = None):
+    started_at = perf_counter()
+    filters = selection.repository_filters(exclude={"ids", "purchase_export_mode"})
+    result = repository.list_records(
+        **filters, record_ids=list(dict.fromkeys(selection.ids)) if selection.ids is not None else None,
+        page=1, page_size=INVENTORY_EXPORT_DOCUMENT_LIMIT,
+    )
+    if result["total"] > INVENTORY_EXPORT_DOCUMENT_LIMIT:
+        raise HTTPException(400, "筛选结果超过 100,000 张单据，请缩小日期或其他筛选范围后导出")
+    return _export_inventory_workbook(
+        repository, result["items"], document_type=filters["document_type"],
+        document_types=filters["document_types"], product_code=selection.product_code,
+        purchase_colors=selection.purchase_colors, purchase_export_mode=selection.purchase_export_mode,
+        query_started_at=started_at, output_path=output_path,
+    )
+
+
+def _export_inventory_workbook(
+    repository,
+    items: list[dict[str, object]],
+    *,
+    document_type: str | None,
+    document_types: list[str],
+    product_code: str | None,
+    purchase_colors: list[str],
+    purchase_export_mode: str | None,
+    query_started_at: float,
+    output_path: Path | None = None,
+):
     is_purchase_detail_export = document_type == "进货订单"
-    selected_colors = set(_query_values(purchase_colors))
+    has_purchase_orders = any(item.get("document_type") == "进货订单" for item in items)
+    if is_purchase_detail_export or has_purchase_orders:
+        details = _list_inventory_export_details(
+            repository, items, document_type=document_type, product_code=product_code,
+        )
+    else:
+        details = repository.iter_ledger_export_details([int(item["id"]) for item in items])
+    selected_colors = set(purchase_colors)
     if is_purchase_detail_export and product_code and selected_colors:
         details = [detail for detail in details if _purchase_detail_color_label(detail) in selected_colors]
         matching_ids = {detail["document_id"] for detail in details}
         items = [item for item in items if item["id"] in matching_ids]
     records_by_id = {item["id"]: item for item in items}
+
+    workbook_started_at = perf_counter()
+
+    def download(workbook: Workbook, filename: str):
+        if output_path is not None:
+            try:
+                workbook.save(output_path)
+            finally:
+                workbook.close()
+            return filename
+        response = _stream_excel_workbook(workbook, filename)
+        response.headers["Server-Timing"] = (
+            f"prepare;dur={(workbook_started_at - query_started_at) * 1000:.1f}, "
+            f"xlsx;dur={(perf_counter() - workbook_started_at) * 1000:.1f}"
+        )
+        return response
 
     if is_purchase_detail_export:
         normalized_purchase_export_mode = str(purchase_export_mode or "summary").strip() or "summary"
@@ -5062,19 +5177,17 @@ def export_inventory(
         if normalized_purchase_export_mode == PURCHASE_PRODUCTION_ORDER_EXPORT_MODE:
             requirement_templates = repository.get_purchase_order_requirement_template_map()
             _append_purchase_production_order_export(wb, details, records_by_id, supplier_lookup, requirement_templates)
-            return _stream_excel_workbook(wb, "生产采购单.xlsx")
+            return download(wb, "生产采购单.xlsx")
         if normalized_purchase_export_mode == "size_rows":
             ws.title = "尺码明细"
             _append_purchase_size_rows_export(ws, repository, details, records_by_id, supplier_lookup)
-            return _stream_excel_workbook(wb, "进货订单尺码明细.xlsx")
+            return download(wb, "进货订单尺码明细.xlsx")
 
         ws.title = "汇总明细"
         _append_purchase_summary_export(ws, details, records_by_id, supplier_lookup)
-        return _stream_excel_workbook(wb, "进货订单汇总明细.xlsx")
+        return download(wb, "进货订单汇总明细.xlsx")
 
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "经营历程"
+    wb = Workbook(write_only=True)
 
     # The UI submits the multi-value document_types filter. Selected exports
     # may further narrow that result, so derive labels from the exported rows
@@ -5082,7 +5195,7 @@ def export_inventory(
     export_document_types = (
         {normalize_document_type(item.get("document_type")) for item in items}
         if items
-        else set(normalized_document_types or ([document_type] if document_type else []))
+        else set(document_types or ([document_type] if document_type else []))
     )
     export_document_type = next(iter(export_document_types)) if len(export_document_types) == 1 else None
     has_accounting_documents = any(item.get("document_type") in ACCOUNTING_DOCUMENT_TYPES for item in items)
@@ -5118,19 +5231,16 @@ def export_inventory(
         else INVENTORY_EXPORT_LABELS.get(column, column)
         for column in export_columns
     ]
-    ws.append(headers)
+    def summary_rows():
+        for item in items:
+            is_transfer = item.get("document_type") in TRANSFER_DOCUMENT_TYPES
+            yield [
+                (item.get("supplier") if is_transfer else None) if column == "outbound_warehouse"
+                else None if column == "supplier" and is_transfer
+                else item.get(column)
+                for column in export_columns
+            ]
 
-    for item in items:
-        is_transfer = item.get("document_type") in TRANSFER_DOCUMENT_TYPES
-        row = [
-            (item.get("supplier") if is_transfer else None) if column == "outbound_warehouse"
-            else None if column == "supplier" and is_transfer
-            else item.get(column)
-            for column in export_columns
-        ]
-        ws.append(row)
-
-    detail_ws = wb.create_sheet("单据明细")
     detail_headers = [
         "单据编号",
         "日期" if is_accounting_export else "订货日期",
@@ -5153,48 +5263,42 @@ def export_inventory(
         "金额",
         "备注",
     ]
-    detail_ws.append(detail_headers)
-    for detail in details:
-        record = records_by_id.get(detail.get("document_id"), {})
-        extra_fields = record.get("extra_fields") or {}
-        if not isinstance(extra_fields, dict):
-            extra_fields = {}
-        size_quantities = detail.get("size_quantities") or {}
-        if not isinstance(size_quantities, dict):
-            size_quantities = {}
-        detail_extra_fields = detail.get("extra_fields") or {}
-        if not isinstance(detail_extra_fields, dict):
-            detail_extra_fields = {}
-        common_values = [
-            record.get("document_number") or record.get("id") or "",
-            record.get("date") or "",
-            *([] if is_accounting_export else [extra_fields.get("delivery_date") or ""]),
-            record.get("document_type") or "",
-            "" if record.get("document_type") in TRANSFER_DOCUMENT_TYPES else record.get("supplier") or "",
-            *([
-                (record.get("supplier") or "") if record.get("document_type") in TRANSFER_DOCUMENT_TYPES else "",
-            ] if has_outbound_warehouse else []),
-            record.get("warehouse") or "",
-            record.get("handler") or "",
-            record.get("summary") or "",
-        ]
-        detail_ws.append([
-            *common_values,
-            *([detail.get("product_name") or ""] if is_accounting_export else [
-                detail.get("product_code") or "",
-                detail.get("product_name") or "",
-                detail.get("color_barcode") or "",
-                detail.get("color_name") or detail.get("color_spec") or "",
-                *[size_quantities.get(size, "") for size in PURCHASE_EXPORT_SIZE_LABELS],
-                detail.get("quantity") or "",
-                detail.get("unit_price") or "",
-            ]),
-            _excel_number(detail.get("amount")),
-            detail.get("remark") or "",
-        ])
+    def detail_rows():
+        for detail in details:
+            record = records_by_id.get(detail.get("document_id"), {})
+            extra_fields = _dict_or_empty(record.get("extra_fields"))
+            size_quantities = _dict_or_empty(detail.get("size_quantities"))
+            is_transfer = record.get("document_type") in TRANSFER_DOCUMENT_TYPES
+            yield [
+                record.get("document_number") or record.get("id") or "",
+                record.get("date") or "",
+                *([] if is_accounting_export else [extra_fields.get("delivery_date") or ""]),
+                record.get("document_type") or "",
+                "" if is_transfer else record.get("supplier") or "",
+                *([(record.get("supplier") or "") if is_transfer else ""] if has_outbound_warehouse else []),
+                record.get("warehouse") or "",
+                record.get("handler") or "",
+                record.get("summary") or "",
+                *([detail.get("product_name") or ""] if is_accounting_export else [
+                    detail.get("product_code") or "",
+                    detail.get("product_name") or "",
+                    detail.get("color_barcode") or "",
+                    detail.get("color_name") or detail.get("color_spec") or "",
+                    *[size_quantities.get(size, "") for size in PURCHASE_EXPORT_SIZE_LABELS],
+                    detail.get("quantity") or "",
+                    detail.get("unit_price") or "",
+                ]),
+                _excel_number(detail.get("amount")),
+                detail.get("remark") or "",
+            ]
 
-    style_excel_workbook(wb)
-    return _stream_excel_workbook(wb, "进销存数据.xlsx")
+    append_export_sheets(wb, "经营历程", headers, summary_rows())
+    try:
+        append_export_sheets(wb, "单据明细", detail_headers, detail_rows())
+    finally:
+        if not has_purchase_orders:
+            details.close()
+    return download(wb, "进销存数据.xlsx")
 
 
 @router.get("/inventory/ending-balance")

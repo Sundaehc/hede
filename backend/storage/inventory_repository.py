@@ -14,7 +14,8 @@ import orjson
 from openpyxl import load_workbook
 from psycopg import Error as PsycopgError, sql
 from psycopg.types.json import Json
-from sqlalchemy import JSON, MetaData, Table, Text, and_, case, cast, create_engine, delete, desc, func, insert, inspect, literal, or_, select, text, true, tuple_, union_all, update
+from sqlalchemy import JSON, MetaData, Table, Text, and_, any_, case, cast, create_engine, delete, desc, func, insert, inspect, literal, or_, select, text, true, tuple_, union_all, update
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
 
@@ -97,6 +98,12 @@ def _json_serializer(value: object) -> str:
     return orjson.dumps(value).decode("utf-8")
 
 
+def _document_id_condition(column, ids: list[int], dialect_name: str):
+    if dialect_name == "postgresql":
+        return column == any_(literal(ids, type_=ARRAY(column.type)))
+    return column.in_(ids)
+
+
 class InventoryRepository:
     def __init__(self, database_url: str):
         self.engine = create_engine(
@@ -129,6 +136,7 @@ class InventoryRepository:
         product_code: str | None = None,
         handler: str | None = None,
         completion_status: str | None = None,
+        record_ids: list[int] | None = None,
         sort_by: str | None = None,
         sort_direction: str = "desc",
         sort_rules: list[tuple[str, str]] | None = None,
@@ -173,6 +181,8 @@ class InventoryRepository:
             handler=handler,
             completion_status=completion_status,
         )
+        if record_ids is not None:
+            conditions.append(_document_id_condition(table.c.id, record_ids, self.engine.dialect.name))
         if conditions:
             criterion = conditions[0] if len(conditions) == 1 else and_(*conditions)
             items_statement = items_statement.where(criterion)
@@ -4054,11 +4064,25 @@ class InventoryRepository:
         statement = (
             select(table, identity.c.original_sku.label("original_sku"))
             .select_from(table.outerjoin(identity, identity.c.id == table.c.product_identity_id))
-            .where(table.c.document_id.in_(document_ids))
+            .where(_document_id_condition(table.c.document_id, document_ids, self.engine.dialect.name))
             .order_by(table.c.document_id, table.c.id)
         )
         with self.engine.connect() as connection:
             return [dict(row) for row in connection.execute(statement).mappings()]
+
+    def iter_ledger_export_details(self, document_ids: list[int]):
+        if not document_ids:
+            return
+        detail = INVENTORY_DETAIL_TABLE
+        statement = select(
+            detail.c.document_id, detail.c.product_code, detail.c.product_name, detail.c.color_barcode,
+            detail.c.color_name, detail.c.color_spec, detail.c.size_quantities, detail.c.quantity,
+            detail.c.unit_price, detail.c.amount, detail.c.remark,
+        ).where(
+            _document_id_condition(detail.c.document_id, document_ids, self.engine.dialect.name)
+        ).order_by(detail.c.document_id, detail.c.id)
+        with self.engine.connect() as connection:
+            yield from connection.execution_options(yield_per=1000).execute(statement).mappings()
 
     @staticmethod
     def purchase_order_product_identity_scope(
@@ -4162,7 +4186,7 @@ class InventoryRepository:
             select(detail, identity.c.original_sku.label("original_sku"))
             .select_from(detail.outerjoin(identity, identity.c.id == detail.c.product_identity_id))
             .where(
-                detail.c.document_id.in_(document_ids),
+                _document_id_condition(detail.c.document_id, document_ids, self.engine.dialect.name),
                 or_(
                     detail.c.product_code.ilike(product_like),
                     detail.c.product_code.in_(

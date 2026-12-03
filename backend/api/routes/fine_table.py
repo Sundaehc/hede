@@ -52,6 +52,7 @@ from domain.vip_schema import (
     VIP_OPS_TABLE,
     JST_MONTHLY_ORDERS_TABLE,
 )
+from storage.fine_table_compass import COMPASS_PERIODS, COMPASS_REPORT_TYPE, compass_metric_column, daily_report_recency
 from storage.fine_table_snapshot_dedup import (
     DYNAMIC_KEYS,
     load_optimized_snapshot_rows,
@@ -357,32 +358,9 @@ def _fine_table_filter_conditions(
     ]
 
 
-def _compass_filter_column(sku_column, field: str):
-    # Match _compass_metric exactly: take the latest row of each period
-    # before falling back from an empty value to the next period.
-    values = []
-    for period in ("1d", "3d", "7d", "30d"):
-        latest_value = (
-            select(VIP_DAILY_TABLE.c[field])
-            .where(VIP_DAILY_TABLE.c.goods_code == sku_column)
-            .where(VIP_DAILY_TABLE.c.report_type == "罗盘")
-            .where(VIP_DAILY_TABLE.c.period == period)
-            .order_by(
-                desc(VIP_DAILY_TABLE.c.report_end_date),
-                desc(VIP_DAILY_TABLE.c.updated_at),
-                desc(VIP_DAILY_TABLE.c.id),
-            )
-            .limit(1)
-            .correlate_except(VIP_DAILY_TABLE)
-            .scalar_subquery()
-        )
-        values.append(func.nullif(latest_value, ""))
-    return func.coalesce(*values)
-
-
 def _fine_table_live_filter_conditions(sku_column, filters: tuple[FineTableFilter, ...]) -> list:
     return [
-        _fine_table_filter_condition(_compass_filter_column(sku_column, item.field), item.operator, item.values)
+        _fine_table_filter_condition(compass_metric_column(sku_column, item.field), item.operator, item.values)
         for item in filters
     ]
 
@@ -699,8 +677,8 @@ def _daily_metric_with_original_fallback(
 
 
 def _compass_metric(daily: dict[tuple[str, str], dict[str, Any]], field: str) -> Any:
-    for period in ("1d", "3d", "7d", "30d"):
-        value = _daily_report_metric(daily, "罗盘", period, field)
+    for period in COMPASS_PERIODS:
+        value = _daily_report_metric(daily, COMPASS_REPORT_TYPE, period, field)
         if value not in (None, ""):
             return value
     return None
@@ -2269,7 +2247,7 @@ def list_fine_table(
         for row in conn.execute(_latest_fine_table_metrics(
             conn, VIP_DAILY_TABLE, daily_lookup_codes,
             (daily.goods_code, func.coalesce(daily.report_type, ""), func.coalesce(daily.period, "")),
-            (daily.report_end_date.desc(), daily.updated_at.desc(), daily.id.desc()),
+            daily_report_recency(),
         )).mappings():
             sku = str(row["goods_code"])
             key = _period_key(row.get("report_type"), row.get("period"))

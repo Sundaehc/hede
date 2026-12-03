@@ -55,6 +55,7 @@ import type { AutoAssignmentRule, ClearanceDecision, PortfolioDetail, PortfolioF
 import type { QualityReportList } from "@/lib/product-quality-reports"
 import type { ArrivalBoard, ArrivalScope, ArrivalWrite, OrderLinkWrite, Campaign, CampaignWrite, ClearanceRecovery, ClearanceWeek, PlanFilters, Quantities, StockPlan } from "@/lib/stock-planning"
 import type { ReplenishmentFilters, ReplenishmentResponse, ReplenishmentRule, ReplenishmentRuleResponse } from "@/lib/stock-replenishment"
+import type { StockingReport } from "@/lib/new-product-stocking"
 import type { StockAlertTask, TaskAssignee, TaskCreate, TaskEventsResponse, TaskFilters, TaskListResponse, TaskUpdate } from "@/lib/stock-alert-tasks"
 import type { TaskBatchCreate, TaskBatchResult, TaskBatchUpdate } from "@/lib/stock-alert-tasks"
 
@@ -66,6 +67,12 @@ import type {
 
 const API_PREFIX = "/api"
 const SESSION_CHECK_EXCLUDED_PATHS = new Set(["/auth/login", "/auth/logout", "/auth/register", "/auth/me"])
+
+export function getNewProductStocking(signal: AbortSignal, refresh: boolean) {
+  return request<StockingReport>(`/stock-alerts/new-product-stocking${refresh ? "?refresh=true" : ""}`, { signal, cache: "no-store" })
+}
+
+export const newProductStockingExportUrl = `${API_PREFIX}/stock-alerts/new-product-stocking/export`
 
 export function getStockAlertTasks(filters: TaskFilters, signal?: AbortSignal) {
   const search = new URLSearchParams()
@@ -2178,32 +2185,38 @@ export function importInventory(file: File) {
   })
 }
 
-export function buildInventoryExportUrl(
-  params: {
-    ids?: number[]
-    date_start?: string
-    date_end?: string
-    supplier?: string
-    suppliers?: string[]
-    brands?: string[]
-    warehouse?: string
-    warehouses?: string[]
-    document_type?: string
-    document_types?: string[]
-    exclude_document_type?: string
-    document_number?: string
-    summary?: string
-    original_sku?: string
-    product_code?: string
-    purchase_colors?: string[]
-    handler?: string
-    completion_status?: string
-    purchase_export_mode?: "summary" | "size_rows" | "production_order"
-  } = {}
-) {
+type InventoryExportFilters = InventorySelectionFilters & {
+  purchase_export_mode?: "summary" | "size_rows" | "production_order"
+}
+
+export type InventoryExportJob = {
+  id: string
+  status: "queued" | "running" | "ready" | "failed"
+  filename: string | null
+  error: string | null
+}
+
+export function submitInventoryExportJob(params: InventoryExportFilters & { ids?: number[] }) {
+  return request<InventoryExportJob>("/inventory/export/jobs", {
+    method: "POST",
+    body: JSON.stringify(params),
+    cache: "no-store",
+  })
+}
+
+export function getInventoryExportJob(id: string, signal: AbortSignal) {
+  return request<InventoryExportJob>(`/inventory/export/jobs/${encodeURIComponent(id)}`, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+    cache: "no-store",
+  })
+}
+
+export function buildInventoryExportDownloadUrl(id: string) {
+  return `${API_PREFIX}/inventory/export/jobs/${encodeURIComponent(id)}/download`
+}
+
+export function buildInventoryExportUrl(params: InventoryExportFilters = {}) {
   const search = new URLSearchParams()
-  if (params.ids && params.ids.length > 0)
-    search.set("ids", params.ids.join(","))
   if (params.date_start) search.set("date_start", params.date_start)
   if (params.date_end) search.set("date_end", params.date_end)
   if (params.supplier) search.set("supplier", params.supplier)
@@ -2231,34 +2244,6 @@ export function buildInventoryExportUrl(
 
 export function buildPurchaseImportTemplateUrl() {
   return `${API_PREFIX}/inventory/import-purchase/template`
-}
-
-export function exportInventory(
-  params: {
-    ids?: number[]
-    date_start?: string
-    date_end?: string
-    supplier?: string
-    warehouse?: string
-    document_type?: string
-    exclude_document_type?: string
-    document_number?: string
-    summary?: string
-    original_sku?: string
-    product_code?: string
-    handler?: string
-    completion_status?: string
-    purchase_export_mode?: "summary" | "size_rows" | "production_order"
-  } = {}
-) {
-  return fetch(buildInventoryExportUrl(params), {
-    credentials: "include",
-  }).then(async (response) => {
-    if (!response.ok) {
-      throw new ApiError(response.status, await readApiError(response))
-    }
-    return response
-  })
 }
 
 export function listGeneralCustomerShops(signal?: AbortSignal) {

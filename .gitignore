@@ -41,6 +41,8 @@ backend/scripts/*
 tests/
 !backend/tests/
 backend/tests/*
+!backend/tests/test_inventory_export_jobs.py
+!backend/tests/test_new_product_stocking.py
 !backend/tests/test_inventory_import_product_validation.py
 !backend/tests/test_shared_product_archive_daily.py
 !backend/tests/test_stock_overview.py

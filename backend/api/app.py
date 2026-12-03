@@ -11,9 +11,11 @@ from fastapi import FastAPI
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 
 from api.auth_middleware import auth_middleware
 from api.inventory_import_tasks import configure_inventory_import_tasks
+from api.inventory_export_jobs import InventoryExportJobs
 from api.request_rate_limit import RequestRateLimitMiddleware
 from api.routes.auth import router as auth_router
 from api.routes.auth_feishu import admin_router as feishu_admin_router, feishu_config, router as feishu_auth_router
@@ -36,6 +38,7 @@ from storage.stock_alert_tasks import StockAlertTaskRepository
 from storage.stock_quality_reports import StockQualityReports
 from storage.stock_operating_rules import StockOperatingRepository
 from api.routes.stock_replenishment import router as stock_replenishment_router
+from api.routes.new_product_stocking import router as new_product_stocking_router
 from storage.stock_replenishment_rules import StockReplenishmentRuleRepository
 from api.routes.product_copywriting import router as product_copywriting_router
 from api.routes.product_goods import (
@@ -95,6 +98,7 @@ def _warm_default_product_goods_page(app: FastAPI) -> None:
 
 @asynccontextmanager
 async def _app_lifespan(app: FastAPI):
+    app.state.inventory_export_jobs = InventoryExportJobs()
     inventory_monitor = getattr(app.state, "inventory_import_monitor", None)
     supplier_review_notifier = getattr(app.state, "supplier_review_notifier", None)
     if inventory_monitor is not None:
@@ -110,6 +114,7 @@ async def _app_lifespan(app: FastAPI):
     try:
         yield
     finally:
+        await run_in_threadpool(app.state.inventory_export_jobs.close)
         if supplier_review_notifier is not None:
             supplier_review_notifier.stop()
         executor = getattr(app.state, "product_copywriting_executor", None)
@@ -273,6 +278,7 @@ def create_app(*, settings, repository=None, image_matchers=None, inventory_repo
     app.include_router(stock_phase_two_router)
     app.include_router(stock_alert_tasks_router)
     app.include_router(stock_replenishment_router)
+    app.include_router(new_product_stocking_router)
     app.include_router(product_copywriting_router)
     app.include_router(product_goods_router)
     app.include_router(fine_table_router)

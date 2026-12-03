@@ -71,8 +71,9 @@ def test_inventory_history_readonly_preserves_purchase_management(monkeypatch):
     purchase_record = {"id": 2, "document_type": "进货订单"}
     repository.get_record.side_effect = {1: history_record, 2: purchase_record}.get
     repository.get_records_by_ids.return_value = [history_record, purchase_record]
-    repository.list_records.return_value = {"items": [history_record]}
+    repository.list_records.return_value = {"items": [history_record], "total": 1}
     repository.list_details_for_documents.return_value = []
+    repository.iter_ledger_export_details.side_effect = lambda _: (detail for detail in ())
     repository.update_record.return_value = purchase_record
     client = TestClient(app)
 
