@@ -14,6 +14,7 @@ from domain.operation_log_schema import OPERATION_LOG_TABLE
 from domain.product_archive_identity_schema import PRODUCT_ARCHIVE_IDENTITY_TABLE
 from domain.product_archive_naming import manual_product_table_name
 from domain.schema import PRODUCT_ARCHIVE_TABLES, build_product_archive_table
+from storage.operation_log_repository import clean_payload
 
 
 def backfill_purchase_prices(repository, document_types):
@@ -64,7 +65,7 @@ def backfill_purchase_prices(repository, document_types):
     candidates = (
         select(
             detail.c.id, detail.c.document_id, detail.c.product_identity_id, detail.c.product_code,
-            detail.c.quantity, detail.c.size_quantities, record.c.document_type, record.c.document_number,
+            detail.c.quantity, detail.c.unit_price, detail.c.size_quantities, record.c.document_type, record.c.document_number,
             document_date.label("business_date"), cast(detail.c.size_quantities, Text).label("sizes_snapshot"),
             detail.c.updated_at.label("detail_updated_at"), record.c.updated_at.label("document_updated_at"),
             identity.c.id.label("resolved_identity_id"), identity.c.source_table, identity.c.source_product_id,
@@ -117,6 +118,7 @@ def backfill_purchase_prices(repository, document_types):
                         saved_id = connection.execute(
                             update(detail).where(
                                 detail.c.id == row["id"], detail.c.document_id == document_id, missing_price,
+                                detail.c.unit_price.is_not_distinct_from(row["unit_price"]),
                                 detail.c.product_identity_id.is_not_distinct_from(row["product_identity_id"]),
                                 detail.c.product_code.is_not_distinct_from(row["product_code"]),
                                 detail.c.quantity.is_not_distinct_from(row["quantity"]),
@@ -135,14 +137,26 @@ def backfill_purchase_prices(repository, document_types):
                             ).values(unit_price=price, amount=amount).returning(detail.c.id)
                         ).scalar_one_or_none()
                         if saved_id is not None:
-                            changes.append({"detail_id": saved_id, "unit_price": str(price), "amount": str(amount)})
+                            changes.append({
+                                "detail_id": saved_id,
+                                "document_id": document_id,
+                                "document_number": row["document_number"],
+                                "date": row["business_date"],
+                                "document_type": row["document_type"],
+                                "product_code": row["product_code"],
+                                "quantity": row["quantity"],
+                                "old_unit_price": row["unit_price"],
+                                "new_unit_price": price,
+                                "new_amount": amount,
+                                "price_source": "历史采购单价" if row["historical_price"] else "工厂出货价",
+                            })
                     if changes:
                         repository._update_template_totals(connection, [document_id], coalesce_empty=True)
                         connection.execute(OPERATION_LOG_TABLE.insert().values(
                             module="inventory", action="auto_fill_purchase_cost", entity_type="document",
                             entity_id=str(document_id), entity_label=by_document[document_id][0][0]["document_number"],
                             display_name="系统自动补价", summary=f"未完成单据自动补齐 {len(changes)} 条明细单价",
-                            after_data={"details": changes},
+                            after_data={"details": clean_payload(changes)},
                         ))
             except (ValueError, DBAPIError) as error:
                 # Numeric overflow belongs to this document. Other database

@@ -72,6 +72,35 @@ test("expands a saved inventory batch price log into per-document price changes"
   expect(screen.queryByRole("table", { name: "批量改价明细" })).not.toBeInTheDocument()
 })
 
+test.each([false, true])("shows auto-price detail snapshots and labels older data (%s)", async (legacy) => {
+  const user = userEvent.setup()
+  mockListOperationLogs.mockResolvedValue({
+    items: [{
+      ...logItem,
+      module: "inventory",
+      action: "auto_fill_purchase_cost",
+      entity_type: "product",
+      after_data: {
+        legacy_details: legacy,
+        details: [{
+          detail_id: 44, document_number: "JHTHD-2026-11-25-0028", document_type: "进货退货单",
+          date: "2026-11-25", product_code: "SKU-NI", quantity: "5", old_unit_price: null,
+          new_unit_price: "260.5", new_amount: "1302.5", price_source: "工厂出货价",
+        }],
+      },
+    }], total: 1, page: 1, page_size: 20,
+  })
+
+  render(<OperationLogDialog module="inventory" open title="经营历程操作日志" onOpenChange={vi.fn()} />)
+  await user.click(await screen.findByRole("button", { name: "查看补价明细（1）" }))
+  const table = within(screen.getByRole("table", { name: "自动补价明细" }))
+  const row = within(table.getByRole("row", { name: /JHTHD-2026-11-25-0028/ }))
+  expect(row.getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
+    "SKU-NI", "5", legacy ? "—" : "空", "260.5", "1302.5", "工厂出货价",
+  ])
+  expect(Boolean(screen.queryByText(/参考现存记录/))).toBe(legacy)
+})
+
 test("shows changed NI size prices in the import details", async () => {
   mockListOperationLogs.mockResolvedValue({
     items: [{

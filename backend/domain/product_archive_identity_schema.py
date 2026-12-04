@@ -431,6 +431,7 @@ def install_inventory_purchase_cost_backfill_function(connection: Connection) ->
             candidate_document_ids bigint[];
             changed_document_ids bigint[];
             filled_detail_count bigint;
+            filled_details json;
         BEGIN
             IF new_cost IS NULL OR NOT (new_cost > 0 AND new_cost < 'Infinity'::numeric) THEN
                 RETURN;
@@ -475,19 +476,37 @@ def install_inventory_purchase_cost_backfill_function(connection: Connection) ->
                 RETURN;
             END IF;
 
-            WITH filled AS (
+            WITH missing AS (
+                SELECT id, unit_price AS old_unit_price
+                FROM inventory_details
+                WHERE document_id = ANY(candidate_document_ids)
+                  AND product_identity_id = archive_identity_id
+                  AND (unit_price IS NULL OR unit_price = 0)
+                FOR UPDATE
+            ), filled AS (
                 UPDATE inventory_details AS detail
                 SET unit_price = new_cost,
                     amount = round(COALESCE(detail.quantity, 0) * new_cost, 2),
                     updated_at = date_trunc('minute', now())
-                WHERE detail.document_id = ANY(candidate_document_ids)
+                FROM missing
+                WHERE detail.id = missing.id
+                  AND detail.document_id = ANY(candidate_document_ids)
                   AND detail.product_identity_id = archive_identity_id
                   AND (detail.unit_price IS NULL OR detail.unit_price = 0)
-                RETURNING detail.document_id
+                RETURNING detail.id, detail.document_id, detail.product_code, detail.quantity,
+                          missing.old_unit_price, detail.unit_price, detail.amount
             )
-            SELECT array_agg(DISTINCT filled.document_id), count(*)
-            INTO changed_document_ids, filled_detail_count
-            FROM filled;
+            SELECT array_agg(DISTINCT filled.document_id), count(*),
+                json_agg(json_build_object(
+                    'detail_id', filled.id, 'document_id', filled.document_id,
+                    'document_number', record.document_number, 'document_type', record.document_type,
+                    'date', COALESCE(record.date_value::text, record.date),
+                    'product_code', filled.product_code, 'quantity', filled.quantity::text,
+                    'old_unit_price', filled.old_unit_price::text, 'new_unit_price', filled.unit_price::text,
+                    'new_amount', filled.amount::text, 'price_source', '工厂出货价'
+                ) ORDER BY filled.document_id, filled.id)
+            INTO changed_document_ids, filled_detail_count, filled_details
+            FROM filled JOIN inventory_records AS record ON record.id = filled.document_id;
 
             UPDATE inventory_records AS record
             SET amount = CASE WHEN record.document_type = '进货退货单'
@@ -513,7 +532,7 @@ def install_inventory_purchase_cost_backfill_function(connection: Connection) ->
                     json_build_object(
                         'brand', archive_brand, 'product_identity_id', archive_identity_id,
                         'unit_price', new_cost, 'filled_details', filled_detail_count,
-                        'document_ids', changed_document_ids
+                        'document_ids', changed_document_ids, 'details', filled_details
                     ),
                     '商品成本价自动补齐'
                 );

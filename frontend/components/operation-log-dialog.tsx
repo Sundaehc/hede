@@ -439,40 +439,46 @@ function ProductBatchDeleteDetails({ item }: { item: OperationLogItem }) {
   )
 }
 
-function BatchPriceChangeTable({ rows }: { rows: Record<string, unknown>[] }) {
+function PriceChangeTable({ rows, automatic, legacy }: { rows: Record<string, unknown>[]; automatic: boolean; legacy: boolean }) {
+  const title = automatic ? "自动补价明细" : "批量改价明细"
   return (
-    <div tabIndex={0} role="region" aria-label="改价明细列表" className="max-h-72 overflow-auto rounded-lg border border-border bg-background focus-visible:outline-ring">
-      <table aria-label="批量改价明细" className="w-full min-w-[640px] text-left text-xs">
+    <div tabIndex={0} role="region" aria-label={title} className="max-h-72 overflow-auto rounded-lg border border-border bg-background focus-visible:outline-ring">
+      {legacy && <p className="border-b border-border px-3 py-2 text-xs text-muted-foreground">
+        历史日志未完整保存明细。单据信息和可匹配的明细字段参考现存记录，缺失字段显示为「—」。
+      </p>}
+      <table aria-label={title} className="w-full min-w-[640px] text-left text-xs">
         <thead className="sticky top-0 bg-muted text-muted-foreground">
           <tr>
             <th scope="col" className="px-3 py-2 font-medium">单据编号</th>
             <th scope="col" className="px-3 py-2 font-medium">货号</th>
             <th scope="col" className="px-3 py-2 text-right font-medium">数量</th>
             <th scope="col" className="px-3 py-2 text-right font-medium">原单价</th>
-            <th scope="col" className="px-3 py-2 text-right font-medium">新单价</th>
-            <th scope="col" className="px-3 py-2 text-right font-medium">改后金额</th>
+            <th scope="col" className="px-3 py-2 text-right font-medium">{automatic ? "补入单价" : "新单价"}</th>
+            <th scope="col" className="px-3 py-2 text-right font-medium">{automatic ? "补价后金额" : "改后金额"}</th>
+            {automatic && <th scope="col" className="px-3 py-2 font-medium">取价来源</th>}
           </tr>
         </thead>
         <tbody className="divide-y divide-border">
           {rows.map((row, index) => {
             const documentLabel = [row.date, row.document_type].filter(Boolean).join(" · ")
-            const quantity = formatOperationLogPrimitive(row.quantity)
+            const quantity = row.quantity == null && legacy ? "—" : formatOperationLogPrimitive(row.quantity)
             const displayedQuantity = /^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i.test(quantity)
               ? batchPriceQuantityFormat.format(quantity as `${number}`)
               : quantity
             return (
-              <tr key={String(row.detail_id ?? index)} className="hover:bg-muted/35">
+              <tr key={row.detail_id != null ? `detail-${row.detail_id}` : `row-${index}`} className="hover:bg-muted/35">
                 <th scope="row" className="px-3 py-2 text-left font-medium">
                   {formatOperationLogPrimitive(row.document_number)}
                   {documentLabel ? (
                     <p className="mt-0.5 font-normal text-muted-foreground">{documentLabel}</p>
                   ) : null}
                 </th>
-                <td className="px-3 py-2 font-medium">{formatOperationLogPrimitive(row.product_code)}</td>
+                <td className="px-3 py-2 font-medium">{row.product_code == null && legacy ? "—" : formatOperationLogPrimitive(row.product_code)}</td>
                 <td className="px-3 py-2 text-right tabular-nums">{displayedQuantity}</td>
-                <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">{formatOperationLogPrimitive(row.old_unit_price)}</td>
+                <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">{legacy ? "—" : formatOperationLogPrimitive(row.old_unit_price)}</td>
                 <td className="px-3 py-2 text-right font-semibold tabular-nums">{formatOperationLogPrimitive(row.new_unit_price)}</td>
-                <td className="px-3 py-2 text-right tabular-nums">{formatOperationLogPrimitive(row.new_amount)}</td>
+                <td className="px-3 py-2 text-right tabular-nums">{row.new_amount == null && legacy ? "—" : formatOperationLogPrimitive(row.new_amount)}</td>
+                {automatic && <td className="px-3 py-2">{row.price_source ? formatOperationLogPrimitive(row.price_source) : "—"}</td>}
               </tr>
             )
           })}
@@ -665,8 +671,11 @@ export function OperationLogDialog({
               ) : null}
               {items.map((item) => {
                 const isBatchPriceChange = item.module === "inventory" && item.action === "batch_update_costs"
-                const priceResult = isBatchPriceChange ? recordValue(recordValue(item.after_data)?.result) : null
-                const priceRows = Array.isArray(priceResult?.items) ? priceResult.items.filter(isOperationLogRecord) : []
+                const isAutoPriceChange = item.module === "inventory" && item.action === "auto_fill_purchase_cost"
+                const data = isBatchPriceChange || isAutoPriceChange ? recordValue(item.after_data) : null
+                const priceResult = isBatchPriceChange ? recordValue(data?.result) : null
+                const savedRows = isAutoPriceChange ? data?.details : priceResult?.items
+                const priceRows = Array.isArray(savedRows) ? savedRows.filter(isOperationLogRecord) : []
                 const priceLogExpanded = expandedPriceLogId === item.id && priceRows.length > 0
                 return (
                   <Fragment key={item.id}>
@@ -717,12 +726,12 @@ export function OperationLogDialog({
                             onClick={() => setExpandedPriceLogId(priceLogExpanded ? null : item.id)}
                             className="group/price"
                           >
-                            查看改价明细（{priceRows.length}）
+                            {isAutoPriceChange ? "查看补价明细" : "查看改价明细"}（{priceRows.length}）
                             <ChevronDown aria-hidden="true" className="transition-transform group-aria-expanded/price:rotate-180" />
                           </Button>
-                        ) : isBatchPriceChange ? (
+                        ) : isBatchPriceChange || isAutoPriceChange ? (
                           <span className="text-xs text-muted-foreground">
-                            {priceResult?.updated_details === 0 ? "没有更新明细" : "该日志未保存改价明细"}
+                            {priceResult?.updated_details === 0 ? "没有更新明细" : isAutoPriceChange ? "该日志未保存补价明细" : "该日志未保存改价明细"}
                           </span>
                         ) : (
                           <LogDetails item={item} />
@@ -732,7 +741,7 @@ export function OperationLogDialog({
                     {priceRows.length > 0 ? (
                       <tr id={`batch-price-log-${item.id}`} hidden={!priceLogExpanded}>
                         <td colSpan={6} className="bg-muted/25 px-4 py-3">
-                          {priceLogExpanded ? <BatchPriceChangeTable rows={priceRows} /> : null}
+                          {priceLogExpanded ? <PriceChangeTable rows={priceRows} automatic={isAutoPriceChange} legacy={data?.legacy_details === true} /> : null}
                         </td>
                       </tr>
                     ) : null}

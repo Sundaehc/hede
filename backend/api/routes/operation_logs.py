@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from api.operation_log_utils import localize_mcp_token_log_item
 from api.routes.auth import get_current_user_from_request, require_permission, user_has_permission
 from api.product_cost_access import redact_product_cost_log_item, user_can_view_product_cost
+from storage.inventory_price_log_details import enrich_legacy_purchase_price_logs
 
 
 router = APIRouter(prefix="/operation-logs")
@@ -68,7 +69,8 @@ def list_operation_logs(
             raise HTTPException(status_code=403, detail=f"{module_label}操作日志仅限商品部、开发部、财务部和超级管理员查看")
     page = max(1, page)
     page_size = min(max(1, page_size), 100)
-    result = request.app.state.operation_log_repository.list_logs(
+    repository = request.app.state.operation_log_repository
+    result = repository.list_logs(
         module=module,
         query=query,
         page=page,
@@ -79,4 +81,6 @@ def list_operation_logs(
         result["items"] = [redact_product_cost_log_item(item) for item in result["items"]]
     elif module == "user":
         result["items"] = [localize_mcp_token_log_item(item) for item in result["items"]]
+    elif module == "inventory":
+        enrich_legacy_purchase_price_logs(repository, result["items"])
     return result
