@@ -5,6 +5,7 @@ import logging
 import re
 import urllib.parse
 import unicodedata
+from collections import defaultdict
 from collections.abc import Iterator
 from datetime import date as date_type
 from datetime import datetime, time, timedelta
@@ -32,6 +33,12 @@ from domain.fields import PRODUCT_FIELDS, PRODUCT_MARKET_PRICE_FIELD
 from domain.gj_schema import GJ_MERGED_PRODUCT_INFO_TABLE
 from domain.inventory_schema import SUPPLIER_BRAND_TABLE
 from domain.product_archive_features import has_product_market_price, has_womens_product_style_fields
+from domain.product_auxiliary_attribute_schema import (
+    AUXILIARY_ATTRIBUTE_SCOPE_LABELS,
+    PRODUCT_AUXILIARY_ATTRIBUTE_FIELDS,
+    PRODUCT_AUXILIARY_ATTRIBUTE_TABLE,
+    product_auxiliary_attribute_scope,
+)
 from domain.schema import PRODUCT_ARCHIVE_TABLES
 from domain.product_defaults import apply_product_defaults
 from domain.product_import_validation import raise_product_import_errors
@@ -449,6 +456,11 @@ def _build_product_import_template() -> io.BytesIO:
     instructions.append(["颜色代码", "NS 选填", "其他品牌须填写颜色代码。NS 更新已有商品时，留空会保留原有颜色代码。", "01"])
     instructions.append(["供应商名", "按需填写", "更新已有商品时，导入供应商必须与档案中的现有供应商一致", "温州示例鞋业"])
     instructions.append(["尺码段", "按需填写", "填写的尺码段名称必须已存在于尺码组管理中", "女鞋34-40"])
+    instructions.append([
+        "辅助属性", "按需填写",
+        "填写的品名、产品型号、鞋面材质、内里材质、大底材质、鞋垫材质和执行标准须在对应品牌范围的辅助属性管理中维护。千百度赫锦与千百度女鞋共用选项。",
+        "鞋面材质：牛皮革",
+    ])
     instructions.append(["国际码", "按需填写", "按文本填写，保留前导零；不参与商品匹配或条码拼接", "0012345678905"])
     instructions.append(["市场价", "选填（仅笑脸/NI）", "支持市场价、吊牌价或 market_price 列名；非负且不超过99999999.99，最多2位小数；空白保留原值，其他品牌忽略此列", "299.00"])
     instructions.append(["跟高/后跟高", "分别填写", "跟高与后跟高是两个独立字段；后跟高仅在千百度女鞋档案中展示和导出", "中跟 / 5cm"])
@@ -1559,17 +1571,40 @@ def _product_import_code(value: object) -> str:
     return str(int(value)) if isinstance(value, float) and value.is_integer() else str(value).strip()
 
 
-def _product_import_color_errors(iterator, headers: list[str], aliases: dict[str, str], *, brand: str, sheet_name: str) -> list[dict[str, object]]:
+def _load_import_auxiliary_options(repository, scope: str) -> defaultdict[str, set[object]]:
+    table = PRODUCT_AUXILIARY_ATTRIBUTE_TABLE
+    fields = PRODUCT_AUXILIARY_ATTRIBUTE_FIELDS
+    options: defaultdict[str, set[object]] = defaultdict(set)
+    with repository.engine.connect() as connection:
+        rows = connection.execute(
+            select(table.c.attribute_type, table.c.attribute_name)
+            .where(table.c.brand_scope == scope, table.c.attribute_type.in_(tuple(fields)))
+        )
+        for attribute_type, name in rows:
+            field = fields[attribute_type]
+            options[field].add(normalize_admin_field(field, name))
+    return options
+
+
+def _validate_product_import_rows(
+    repository, iterator, headers: list[str], aliases: dict[str, str], *, brand: str, sheet_name: str,
+) -> None:
     """Validate uploaded cells before defaults, existing records or any writes."""
     required_fields = [("color", "颜色")]
     if brand != "ns":
         required_fields.append(("color_code", "颜色代码"))
+    auxiliary_fields = PRODUCT_AUXILIARY_ATTRIBUTE_FIELDS
+    scope = product_auxiliary_attribute_scope(brand)
+    scope_label = AUXILIARY_ATTRIBUTE_SCOPE_LABELS[scope]
+    fields_to_validate = {"sku", "original_sku", "color", "color_code", *auxiliary_fields.values()}
+    relevant_headers = {header: aliases[header] for header in headers if aliases.get(header) in fields_to_validate}
+    allowed_values = None
+    has_auxiliary_errors = False
     errors = []
     for row_number, row in enumerate(iterator, start=2):
+        uploaded_cells = {header: value for header, value in zip(headers, row) if header in relevant_headers}
         fields = {
-            aliases[header]: value
-            for header, value in zip(headers, row)
-            if aliases.get(header) in {"sku", "original_sku", "color", "color_code"}
+            relevant_headers[header]: value for header, value in uploaded_cells.items()
         }
         sku = _product_import_code(fields.get("sku"))
         original_sku = _product_import_code(fields.get("original_sku"))
@@ -1579,12 +1614,33 @@ def _product_import_color_errors(iterator, headers: list[str], aliases: dict[str
             label for field, label in required_fields
             if normalize_admin_field(field, fields.get(field)) is None
         ]
-        if missing:
+        reasons = [f"{'、'.join(missing)}不能为空"] if missing else []
+        unknown = []
+        for label, field in auxiliary_fields.items():
+            raw_value = fields.get(field)
+            value = normalize_admin_field(field, raw_value)
+            if value is None:
+                continue
+            if allowed_values is None:
+                allowed_values = _load_import_auxiliary_options(repository, scope)
+            if value not in allowed_values[field]:
+                unknown.append(f"{label}“{str(raw_value).strip()}”")
+        if unknown:
+            has_auxiliary_errors = True
+            reasons.append(f"辅助属性管理（{scope_label}）中不存在：{'、'.join(unknown)}")
+        if reasons:
             errors.append({
                 "row_number": row_number, "product_code": sku or original_sku, "brand": brand,
-                "summary": sheet_name, "reason": f"{'、'.join(missing)}不能为空",
+                "summary": sheet_name, "reason": "；".join(reasons),
             })
-    return errors
+    if not errors:
+        return
+    if has_auxiliary_errors:
+        message = f"发现 {len(errors)} 行商品资料有误，请按清单修正 Excel 或维护缺少的辅助属性后重新导入；本次未导入任何数据。"
+    else:
+        required_colors = "颜色" if brand == "ns" else "颜色或颜色代码"
+        message = f"发现 {len(errors)} 行商品的{required_colors}为空，请补齐后重新导入；本次未导入任何数据。"
+    raise_product_import_errors(errors, message=message)
 
 
 @router.post("/import")
@@ -1623,16 +1679,10 @@ async def import_products(
         reverse_aliases[en_field] = en_field
 
     try:
-        color_errors = _product_import_color_errors(iterator, headers, reverse_aliases, brand=brand, sheet_name=ws.title)
+        _validate_product_import_rows(repository, iterator, headers, reverse_aliases, brand=brand, sheet_name=ws.title)
     except Exception:
         wb.close()
         raise
-    if color_errors:
-        wb.close()
-        required_colors = "颜色" if brand == "ns" else "颜色或颜色代码"
-        raise_product_import_errors(color_errors, message=(
-            f"发现 {len(color_errors)} 行商品的{required_colors}为空，请补齐后重新导入；本次未导入任何数据。"
-        ))
     # A fresh read-only iterator avoids buffering the entire workbook in memory.
     iterator = ws.iter_rows(min_row=2, values_only=True)
 

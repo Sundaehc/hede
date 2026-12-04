@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from api.excel_export import style_excel_worksheet
 from api.operation_log_utils import build_changed_fields, summarize_changes, write_operation_log
 from domain.product_auxiliary_attribute_schema import (
+    AUXILIARY_ATTRIBUTE_SCOPE_LABELS,
     PRODUCT_AUXILIARY_ATTRIBUTE_FIELDS,
     PRODUCT_AUXILIARY_ATTRIBUTE_TABLE,
 )
@@ -23,10 +24,6 @@ router = APIRouter(
     tags=["product-auxiliary-attributes"],
 )
 
-AUXILIARY_ATTRIBUTE_SCOPE_LABELS = {
-    "cbanner_womens": "千百度女鞋",
-    "other": "其他品牌",
-}
 AUXILIARY_ATTRIBUTE_FIELD_LABELS = {
     "brand_scope": "适用品牌",
     "attribute_type": "属性类型",

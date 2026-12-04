@@ -43,7 +43,6 @@ CONFIG_FILE_NAME = "config.json"
 PRINT_JOB_RETENTION_SECONDS = 3600
 MAX_TRACKED_PRINT_JOBS = 512
 PRINT_BATCH_SIZE = 50
-LABEL_INTERVAL_SECONDS = 0.62
 PRINT_DISPATCH_TIMEOUT_SECONDS = 900
 QUEUE_POLL_INTERVAL_SECONDS = 0.2
 QUEUE_CANCEL_TIMEOUT_SECONDS = 2
@@ -697,19 +696,16 @@ def send_raw_to_printer(
         winspool.ClosePrinter(printer_handle)
 
 
-def _wait_for_batch(printer_name: str, job: PrintJob, earliest_next: float, deadline: float) -> None:
+def _wait_for_batch(printer_name: str, job: PrintJob, deadline: float) -> None:
     winspool, handle = _open_printer(printer_name)
     try:
         while not job.cancelled.is_set():
             status = _spooled_job_status(winspool, handle, job.spooler_id, job.document_name)
             if status is not None and status & (JOB_STATUS_DELETING | JOB_STATUS_DELETED):
                 raise PrintCancelled()
-            now = time.monotonic()
-            if now >= deadline:
+            if time.monotonic() >= deadline:
                 raise OSError("Windows 打印队列等待超时，已停止发送剩余标签，请检查打印机和队列")
-            # Some USB drivers release a job as soon as the device buffers it.
-            # Pace the next batch even if Windows reports completion early.
-            if (status is None or status & (JOB_STATUS_PRINTED | JOB_STATUS_COMPLETE)) and now >= earliest_next:
+            if status is None or status & (JOB_STATUS_PRINTED | JOB_STATUS_COMPLETE):
                 return
             job.cancelled.wait(QUEUE_POLL_INTERVAL_SECONDS)
         raise PrintCancelled()
@@ -737,7 +733,7 @@ def dispatch_paced_print(printer_name: str, bitmaps: list[bytes], config: AgentC
                                          invert_bitmap=config.invert_bitmap)
                 send_raw_to_printer(printer_name, payload, job, registry,
                                     more_batches=offset + len(batch) < len(bitmaps))
-                _wait_for_batch(printer_name, job, time.monotonic() + len(batch) * LABEL_INTERVAL_SECONDS, deadline)
+                _wait_for_batch(printer_name, job, deadline)
     finally:
         registry.dispatch_lock.release()
 
@@ -771,7 +767,7 @@ class PrintAgentServer(ThreadingHTTPServer):
 class PrintAgentHandler(BaseHTTPRequestHandler):
     server: PrintAgentServer
     protocol_version = "HTTP/1.1"
-    server_version = "HedePrintAgent/1.8"
+    server_version = "HedePrintAgent/1.10"
 
     def _origin(self) -> str | None:
         return self.headers.get("Origin")

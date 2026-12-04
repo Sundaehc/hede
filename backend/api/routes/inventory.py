@@ -79,6 +79,7 @@ from domain.inventory_sources import (
 from domain.schema import PRODUCT_ARCHIVE_TABLES, PRODUCT_TABLES, build_product_archive_table
 from domain.product_archive_naming import manual_product_table_name
 from domain.size_group_schema import SIZE_GROUP_ITEMS_TABLE, SIZE_GROUPS_TABLE
+from domain.sources import CBANNER_HEJIN_BRAND
 from domain.vip_schema import JST_PRICE_TABLE
 from storage.purchase_execution_standards import enrich_purchase_archive_fields, enrich_purchase_product_remarks
 from storage.date_normalization import parse_date
@@ -383,6 +384,7 @@ PURCHASE_PRODUCTION_ORDER_TITLE_BRAND_LABELS = {
 PURCHASE_LABEL_BRAND_NAMES = {
     CBANNER_MENS_BRAND: "C°BANNER",
     CBANNER_WOMENS_BRAND: "C°BANNER",
+    CBANNER_HEJIN_BRAND: "C°BANNER",
     EBLAN_BRAND: "EBLAN",
     YANDOU_BRAND: "TRUMPPIPE",
     SMILEY_BRAND: "SMILEY",

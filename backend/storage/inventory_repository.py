@@ -21,6 +21,7 @@ from sqlalchemy.exc import DBAPIError
 
 from domain.gj_schema import GJ_MERGED_PRODUCT_INFO_TABLE
 from domain.inventory_schema import GENERAL_CUSTOMER_BRAND_TABLE, GENERAL_CUSTOMER_SHOP_TABLE, GENERAL_CUSTOMER_SORT_PREFERENCE_TABLE, GENERAL_CUSTOMER_UNIT_TABLE, INVENTORY_ACCOUNT_SUBJECT_TABLE, INVENTORY_DETAIL_TABLE, INVENTORY_TABLE, JST_STOCK_TABLE, PURCHASE_ORDER_REQUIREMENT_TABLE, PURCHASE_PRINT_TEMPLATE_TABLE, SUPPLIER_BRAND_TABLE, SUPPLIER_TABLE, WAREHOUSE_BRAND_TABLE, WAREHOUSE_TABLE
+from domain.inventory_schema import POSTGRES_NORMALIZED_SUMMARY, SUMMARY_SEARCH_WHITESPACE
 from domain.inventory_sources import ACCOUNTING_DOCUMENT_TYPES, ACCOUNT_SUBJECT_CATEGORIES
 from domain.inventory_template_import import validate_template_document_numbers
 from domain.supplier_change_schema import SUPPLIER_CHANGE_TABLE, SUPPLIER_REVIEW_NOTICE_TABLE, SupplierChangeConflict, SupplierNameExists
@@ -45,6 +46,7 @@ from storage.product_archive_table_names import allocate_product_table_name
 from storage.detail_selection import selected_detail_values
 from storage.inventory_import_tasks import complete_inventory_import
 from storage.warehouse_inventory_cache import MAX_GROUPS, MAX_BARCODE_GROUPS, CompressedInventoryGroups, InventoryGroups, WarehouseInventoryCache
+from storage.inventory_totals_cache import InventoryTotals, InventoryTotalsCache
 from domain.warehouse_inventory_revision_schema import CAPABILITIES_SQL, VERSION_SQL
 from domain.inventory_import_task_schema import INVENTORY_IMPORT_TASK_TABLE
 
@@ -87,7 +89,8 @@ GENERAL_CUSTOMER_ROOT_SORT_PARENT_ID = 0
 TEMPLATE_DETAIL_WRITE_BATCH_SIZE = 5000
 TEMPLATE_DETAIL_COPY_MIN_ROWS = 100
 TEMPLATE_TOTALS_BATCH_SIZE = 1000
-SUMMARY_SEARCH_WHITESPACE = " \t\r\n\v\f\u00a0\u3000"
+SUMMARY_SEARCH_TRANSLATION = str.maketrans("", "", SUMMARY_SEARCH_WHITESPACE)
+MAX_CACHED_INCOMPLETE_RECORD_IDS = 256
 
 # Parse and validate concurrently, but wait for the local writer before opening
 # a transaction. The PostgreSQL advisory lock below still protects other processes.
@@ -113,6 +116,7 @@ class InventoryRepository:
         )
         self._product_identity_schema_ready = False
         self._warehouse_inventory_cache = WarehouseInventoryCache()
+        self._inventory_totals_cache = InventoryTotalsCache()
         self.create_tables()
 
     # ── Inventory Records ──────────────────────────────────────────
@@ -144,23 +148,6 @@ class InventoryRepository:
         page_size: int,
     ) -> dict[str, object]:
         table = INVENTORY_TABLE
-        totals_statement = select(
-            func.count().label("record_count"),
-            func.coalesce(
-                func.sum(case(
-                    (table.c.document_type == "进货退货单", func.abs(func.coalesce(table.c.total_count, 0))),
-                    else_=func.coalesce(table.c.total_count, 0),
-                )),
-                0,
-            ).label("total_count"),
-            func.coalesce(
-                func.sum(case(
-                    (table.c.document_type == "进货退货单", func.abs(func.coalesce(table.c.amount, 0))),
-                    else_=func.coalesce(table.c.amount, 0),
-                )),
-                0,
-            ).label("amount"),
-        ).select_from(table)
         items_statement = select(table)
 
         conditions = self._record_filter_conditions(
@@ -183,10 +170,15 @@ class InventoryRepository:
         )
         if record_ids is not None:
             conditions.append(_document_id_condition(table.c.id, record_ids, self.engine.dialect.name))
-        if conditions:
-            criterion = conditions[0] if len(conditions) == 1 else and_(*conditions)
-            items_statement = items_statement.where(criterion)
-            totals_statement = totals_statement.where(criterion)
+        items_statement = items_statement.where(*conditions)
+        totals_statement = self._inventory_totals_statement(table).where(*conditions)
+        is_postgres = self.engine.dialect.name == "postgresql"
+        broad_history_query = (
+            exclude_document_type == "进货订单"
+            and not any((date_start, date_end, supplier, suppliers, brands, warehouse, warehouses,
+                         document_type, document_types, document_number, summary, original_sku, product_code, handler))
+            and record_ids is None
+        )
 
         sort_columns = {
             "document_number": table.c.document_number,
@@ -224,24 +216,61 @@ class InventoryRepository:
             order_by = [desc(table.c.id)]
         else:
             order_by.append(desc(table.c.id))
-        items_statement = items_statement.order_by(*order_by).offset((page - 1) * page_size).limit(page_size)
+        offset = (page - 1) * page_size
+        page_statement = items_statement.order_by(*order_by).offset(offset).limit(page_size)
 
+        cache = getattr(self, "_inventory_totals_cache", None)
+        use_totals_cache = cache is not None and is_postgres and broad_history_query and page_size <= 200
         with self.engine.connect() as connection:
+            cache_key = None
+            all_totals = None
+            cached = None
+            incomplete_ids = None
+            if use_totals_cache:
+                # Resolve revision, totals and current page from one snapshot.
+                connection = connection.execution_options(isolation_level="REPEATABLE READ")
+                if connection.execute(CAPABILITIES_SQL).mappings().one()["revisions_ready"]:
+                    revision = connection.execute(VERSION_SQL).scalar_one()
+                    cache_key = (revision, exclude_document_type, completion_status)
+                    cached = cache.get(cache_key)
+                    if cached is not None:
+                        all_totals = cached.totals
             # Selective searches and incomplete documents often need to inspect
             # every candidate even for the first page. Share that work between
             # totals and pagination, materializing only IDs and numeric/sort data.
             share_matches = bool(
                 product_code or original_sku
-                or (summary or "").translate(str.maketrans("", "", SUMMARY_SEARCH_WHITESPACE)).strip()
+                or (summary or "").translate(SUMMARY_SEARCH_TRANSLATION).strip()
+                or (document_number and document_number.strip())
                 or completion_status == "incomplete"
             )
-            if share_matches:
-                matches = select(
-                    table.c.id.label("record_id"), table.c.document_type,
-                    table.c.total_count, table.c.amount,
-                    *(column.label(f"sort_{index}") for index, (column, _) in enumerate(sort_expressions)),
-                ).where(*conditions).cte("inventory_record_matches")
-                if connection.dialect.name == "postgresql":
+            cache_miss = all_totals is None
+            completion_matches = None
+            if cache_miss and is_postgres and broad_history_query and completion_status in ("completed", "incomplete"):
+                # Disjoint cases expose semi/anti joins to the planner while the
+                # ordinary completed page still uses the primary key index.
+                history_conditions = self._record_filter_conditions(exclude_document_type=exclude_document_type)
+                completion_matches = self._inventory_completion_matches(history_conditions, completion_status)
+                if completion_status == "completed":
+                    totals_statement = self._inventory_totals_statement(completion_matches.subquery())
+            if share_matches and cache_miss:
+                if completion_matches is not None:
+                    # Incomplete matches are normally few. Attach sort fields only to these IDs.
+                    matches_query = completion_matches
+                    if sort_expressions:
+                        matched = completion_matches.subquery()
+                        matches_query = select(
+                            matched,
+                            *(column.label(f"sort_{index}") for index, (column, _) in enumerate(sort_expressions)),
+                        ).join(table, table.c.id == matched.c.record_id)
+                else:
+                    matches_query = select(
+                        table.c.id.label("record_id"), table.c.document_type,
+                        table.c.total_count, table.c.amount,
+                        *(column.label(f"sort_{index}") for index, (column, _) in enumerate(sort_expressions)),
+                    ).where(*conditions)
+                matches = matches_query.cte("inventory_record_matches")
+                if is_postgres:
                     matches = matches.prefix_with("MATERIALIZED")
                 matched_order = [
                     (matches.c[f"sort_{index}"].asc() if ascending else matches.c[f"sort_{index}"].desc()).nulls_last()
@@ -249,38 +278,45 @@ class InventoryRepository:
                 ] + [matches.c.record_id.desc()]
                 page_matches = (
                     select(matches).order_by(*matched_order)
-                    .offset((page - 1) * page_size).limit(page_size).cte("inventory_record_page")
+                    .offset(offset).limit(page_size).cte("inventory_record_page")
                 )
-                matched_totals = select(
-                    func.count().label("record_count"),
-                    func.coalesce(func.sum(case(
-                        (matches.c.document_type == "进货退货单", func.abs(func.coalesce(matches.c.total_count, 0))),
-                        else_=func.coalesce(matches.c.total_count, 0),
-                    )), 0).label("quantity_total"),
-                    func.coalesce(func.sum(case(
-                        (matches.c.document_type == "进货退货单", func.abs(func.coalesce(matches.c.amount, 0))),
-                        else_=func.coalesce(matches.c.amount, 0),
-                    )), 0).label("amount_total"),
-                ).select_from(matches).subquery("inventory_record_totals")
                 page_order = [
                     (page_matches.c[f"sort_{index}"].asc() if ascending else page_matches.c[f"sort_{index}"].desc()).nulls_last()
                     for index, (_, ascending) in enumerate(sort_expressions)
                 ] + [page_matches.c.record_id.desc()]
+                matched_totals = self._inventory_totals_statement(matches)
+                if cache_key is not None and completion_matches is not None:
+                    id_sample = select(matches.c.record_id).limit(MAX_CACHED_INCOMPLETE_RECORD_IDS + 1).subquery()
+                    matched_totals = matched_totals.add_columns(
+                        select(func.array_agg(id_sample.c.record_id)).scalar_subquery().label("record_ids")
+                    )
+                matched_totals = matched_totals.subquery("inventory_record_totals")
                 statement = select(
                     table, matched_totals.c.record_count,
-                    matched_totals.c.quantity_total, matched_totals.c.amount_total,
+                    matched_totals.c.total_count.label("quantity_total"), matched_totals.c.amount.label("amount_total"),
                 ).select_from(
                     matched_totals.outerjoin(page_matches, true())
                     .outerjoin(table, table.c.id == page_matches.c.record_id)
                 ).order_by(*page_order)
+                if "record_ids" in matched_totals.c:
+                    statement = statement.add_columns(matched_totals.c.record_ids)
                 rows = connection.execute(statement).mappings().all()
                 total = int(rows[0]["record_count"])
-                all_totals = {"total_count": rows[0]["quantity_total"], "amount": rows[0]["amount_total"]}
+                all_totals = {"record_count": total, "total_count": rows[0]["quantity_total"], "amount": rows[0]["amount_total"]}
+                if "record_ids" in rows[0] and total <= MAX_CACHED_INCOMPLETE_RECORD_IDS:
+                    incomplete_ids = tuple(rows[0]["record_ids"] or ())
                 items = [{column.name: row[column.name] for column in table.c} for row in rows if row["id"] is not None]
             else:
-                all_totals = connection.execute(totals_statement).mappings().one()
+                if all_totals is None:
+                    all_totals = dict(connection.execute(totals_statement).mappings().one())
                 total = int(all_totals["record_count"])
-                items = [dict(row) for row in connection.execute(items_statement).mappings()] if (page - 1) * page_size < total else []
+                if cached is not None and cached.record_ids is not None:
+                    page_statement = select(table).where(
+                        _document_id_condition(table.c.id, list(cached.record_ids), self.engine.dialect.name)
+                    ).order_by(*order_by).offset(offset).limit(page_size)
+                items = [dict(row) for row in connection.execute(page_statement).mappings()] if offset < total else []
+            if cache_key is not None and cache_miss:
+                cache.put(cache_key, InventoryTotals(all_totals, incomplete_ids))
         for item in items:
             self._clear_accounting_record_summary(item)
             if item.get("document_type") == "进货退货单":
@@ -315,8 +351,18 @@ class InventoryRepository:
         }
 
     @staticmethod
-    def _record_completion_condition(completion_status: str):
-        """Share the ledger's completion rules with warehouse stock queries."""
+    def _inventory_totals_statement(source):
+        quantity, amount = (func.coalesce(column, 0) for column in (source.c.total_count, source.c.amount))
+        purchase_return = source.c.document_type == "进货退货单"
+        return select(
+            func.count().label("record_count"),
+            func.coalesce(func.sum(case((purchase_return, func.abs(quantity)), else_=quantity)), 0).label("total_count"),
+            func.coalesce(func.sum(case((purchase_return, func.abs(amount)), else_=amount)), 0).label("amount"),
+        ).select_from(source)
+
+    @staticmethod
+    def _record_completion_parts():
+        """Return the common completion checks used by ledger and warehouse queries."""
         table = INVENTORY_TABLE
         detail = INVENTORY_DETAIL_TABLE.alias("completion_detail")
         internal_customer_names = union_all(
@@ -341,6 +387,13 @@ class InventoryRepository:
         has_missing_price = detail_query.where(or_(detail.c.unit_price.is_(None), detail.c.unit_price == 0)).exists()
         is_accounting_document = table.c.document_type.in_(ACCOUNTING_DOCUMENT_TYPES)
         is_product_document = or_(table.c.document_type.is_(None), ~is_accounting_document)
+        return always_completed, has_details, has_missing_amount, has_missing_price, is_accounting_document, is_product_document
+
+    @staticmethod
+    def _record_completion_condition(completion_status: str):
+        always_completed, has_details, has_missing_amount, has_missing_price, is_accounting_document, is_product_document = (
+            InventoryRepository._record_completion_parts()
+        )
         if completion_status == "incomplete":
             return and_(
                 ~always_completed,
@@ -359,6 +412,26 @@ class InventoryRepository:
                     and_(is_product_document, ~has_missing_price),
                 ),
             ),
+        )
+
+    @staticmethod
+    def _inventory_completion_matches(conditions, completion_status: str):
+        table = INVENTORY_TABLE
+        rows = select(table.c.id.label("record_id"), table.c.document_type, table.c.total_count, table.c.amount).where(*conditions)
+        always_completed, has_details, has_missing_amount, has_missing_price, is_accounting_document, is_product_document = (
+            InventoryRepository._record_completion_parts()
+        )
+        ordinary = rows.where(~always_completed)
+        if completion_status == "incomplete":
+            return union_all(
+                ordinary.where(~has_details),
+                ordinary.where(is_accounting_document, has_missing_amount),
+                ordinary.where(is_product_document, has_missing_price),
+            )
+        return union_all(
+            rows.where(always_completed),
+            ordinary.where(is_accounting_document, has_details, ~has_missing_amount),
+            ordinary.where(is_product_document, has_details, ~has_missing_price),
         )
 
     def _record_filter_conditions(
@@ -444,11 +517,14 @@ class InventoryRepository:
             conditions.append(or_(table.c.document_type.is_(None), table.c.document_type != exclude_document_type))
         if document_number and document_number.strip():
             conditions.append(table.c.document_number.ilike(f"%{document_number.strip()}%"))
-        normalized_summary = (summary or "").translate(str.maketrans("", "", SUMMARY_SEARCH_WHITESPACE)).strip()
+        normalized_summary = (summary or "").translate(SUMMARY_SEARCH_TRANSLATION).strip()
         if normalized_summary:
-            summary_column = table.c.summary
-            for whitespace in SUMMARY_SEARCH_WHITESPACE:
-                summary_column = func.replace(summary_column, whitespace, "")
+            if self.engine.dialect.name == "postgresql" and len(normalized_summary) >= 3:
+                summary_column = POSTGRES_NORMALIZED_SUMMARY
+            else:
+                summary_column = table.c.summary
+                for whitespace in SUMMARY_SEARCH_WHITESPACE:
+                    summary_column = func.replace(summary_column, whitespace, "")
             conditions.append(summary_column.ilike(f"%{normalized_summary}%"))
         handler_values = list(dict.fromkeys(
             value.strip() for value in re.split(r"[,，;；、\r\n]+", handler or "") if value.strip()

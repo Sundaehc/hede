@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    literal_column,
 )
 
 from domain.inventory_sources import (
@@ -350,6 +351,10 @@ def build_general_customer_sort_preference_table() -> Table:
 
 
 INVENTORY_TABLE = build_inventory_table()
+SUMMARY_SEARCH_WHITESPACE = " \t\r\n\v\f\u00a0\u3000"
+POSTGRES_NORMALIZED_SUMMARY = func.translate(
+    INVENTORY_TABLE.c.summary, literal_column(r"E' \t\r\n\013\f\u00a0\u3000'"), literal_column("''")
+)
 INVENTORY_DETAIL_TABLE = build_inventory_detail_table()
 INVENTORY_ACCOUNT_SUBJECT_TABLE = build_inventory_account_subject_table()
 PURCHASE_ORDER_REQUIREMENT_TABLE = build_purchase_order_requirement_table()

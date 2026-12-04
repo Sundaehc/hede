@@ -38,7 +38,11 @@ from domain.ni_gendered_costs import FEMALE_KEY, MALE_KEY, GENDER_COSTS_FIELD, n
 from domain.excluded_skus import is_excluded_sku
 from domain.product_archive_features import has_womens_product_style_fields
 from domain.posted_product_change import posted_product_changes, posted_product_change_warning
-from domain.product_auxiliary_attribute_schema import PRODUCT_AUXILIARY_ATTRIBUTE_FIELDS, PRODUCT_AUXILIARY_ATTRIBUTE_TABLE
+from domain.product_auxiliary_attribute_schema import (
+    PRODUCT_AUXILIARY_ATTRIBUTE_FIELDS,
+    PRODUCT_AUXILIARY_ATTRIBUTE_TABLE,
+    product_auxiliary_attribute_scope,
+)
 from domain.schema import PRODUCT_ARCHIVE_TABLES
 from domain.size_group_schema import SIZE_GROUPS_TABLE
 from storage.product_repository import _product_list_conditions
@@ -306,7 +310,7 @@ def list_product_auxiliary_options(request: Request, brand: ProductArchiveBrandK
     repository = request.app.state.repository
     if not repository.is_product_archive_brand(brand):
         raise HTTPException(status_code=400, detail=f"Invalid brand: {brand}")
-    brand_scope = "cbanner_womens" if has_womens_product_style_fields(brand) else "other"
+    brand_scope = product_auxiliary_attribute_scope(brand)
     with repository.engine.connect() as connection:
         rows = connection.execute(
             sa_select(

@@ -2,7 +2,18 @@ from __future__ import annotations
 
 from sqlalchemy import BigInteger, Column, DateTime, Identity, Index, Table, Text, UniqueConstraint, func
 
+from domain.product_archive_features import has_womens_product_style_fields
 from domain.schema import METADATA
+
+
+AUXILIARY_ATTRIBUTE_SCOPE_LABELS = {
+    "cbanner_womens": "千百度女鞋",
+    "other": "其他品牌",
+}
+
+
+def product_auxiliary_attribute_scope(brand: str) -> str:
+    return "cbanner_womens" if has_womens_product_style_fields(brand) else "other"
 
 
 PRODUCT_AUXILIARY_ATTRIBUTE_FIELDS = {
