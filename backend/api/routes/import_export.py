@@ -32,6 +32,7 @@ from domain.excluded_skus import is_excluded_sku, not_excluded_sku_condition
 from domain.fields import PRODUCT_FIELDS, PRODUCT_MARKET_PRICE_FIELD
 from domain.gj_schema import GJ_MERGED_PRODUCT_INFO_TABLE
 from domain.inventory_schema import SUPPLIER_BRAND_TABLE
+from domain.ni_gendered_costs import GENDER_COSTS_FIELD, NI_COST_FIELDS, ni_cost_values, price_for_sizes, store_ni_cost_values
 from domain.product_archive_features import has_product_market_price, has_womens_product_style_fields
 from domain.product_auxiliary_attribute_schema import (
     AUXILIARY_ATTRIBUTE_SCOPE_LABELS,
@@ -59,6 +60,7 @@ from transform.rows import (
     build_admin_record,
     filter_extra_fields,
     normalize_admin_field,
+    normalize_archive_price,
     normalize_market_price,
 )
 
@@ -67,6 +69,7 @@ logger = logging.getLogger(__name__)
 
 EXPORT_LABELS = {field.name: field.label for field in PRODUCT_FIELDS}
 EXPORT_LABELS[PRODUCT_MARKET_PRICE_FIELD.name] = PRODUCT_MARKET_PRICE_FIELD.label
+EXPORT_LABELS.update({field: label for field, (_, label) in NI_COST_FIELDS.items()})
 # Keep the existing export wording for this field while using the canonical field labels elsewhere.
 EXPORT_LABELS["toe_shape"] = "鞋头款式"
 
@@ -81,6 +84,7 @@ CBANNER_WOMENS_ONLY_EXPORT_COLUMNS = {
 }
 CN_TO_FIELD = {cn: en for cn, en in COLUMN_ALIASES.items() if en in EXPORT_COLUMNS}
 CN_TO_FIELD.update({label: PRODUCT_MARKET_PRICE_FIELD.name for label in PRODUCT_MARKET_PRICE_FIELD.all_labels})
+CN_TO_FIELD.update({label: field for field, (_, label) in NI_COST_FIELDS.items()})
 SIZE_EXPORT_MODE = "with_sizes"
 PRICE_EXPORT_MODE = "price"
 PRICE_EXPORT_HEADERS = ["货号", "商品全名", "主供应商", "预设售价", "工厂货号"]
@@ -192,7 +196,7 @@ def _product_export_sheet_title(title: str) -> str:
 
 
 def _backfill_product_export_costs(repository, brand: str, items: list[dict[str, object]]) -> None:
-    if brand not in PRODUCT_ARCHIVE_TABLES:
+    if brand == "ni" or brand not in PRODUCT_ARCHIVE_TABLES:
         return
     missing_cost_items = [item for item in items if item.get("cost") in (None, "")]
     if missing_cost_items:
@@ -207,7 +211,12 @@ def _export_columns_for_brand(brand: str, *, include_cost: bool = True) -> list[
     )
     if not has_product_market_price(brand):
         columns.remove(PRODUCT_MARKET_PRICE_FIELD.name)
-    return columns if include_cost else [column for column in columns if column not in {"cost", "cost_price"}]
+    if not include_cost:
+        return [column for column in columns if column not in {"cost", "cost_price"}]
+    if brand == "ni":
+        index = columns.index("cost")
+        columns[index:index + 1] = NI_COST_FIELDS
+    return columns
 
 
 def _export_label(column: str, brand: str | None = None) -> str:
@@ -319,6 +328,14 @@ def _resolve_activity_export_range(
     return start, end
 
 
+def _overview_export_columns(include_cost: bool) -> list[str]:
+    columns = [column for column in EXPORT_COLUMNS if include_cost or column not in {"cost", "cost_price"}]
+    if include_cost:
+        index = columns.index("cost") + 1
+        columns[index:index] = NI_COST_FIELDS
+    return columns
+
+
 def _iter_all_export_rows(
     repository,
     *,
@@ -332,7 +349,7 @@ def _iter_all_export_rows(
     supplier_name: str | None = None,
     include_cost: bool = True,
 ) -> Iterator[tuple[str, list[object]]]:
-    export_columns = [column for column in EXPORT_COLUMNS if include_cost or column not in {"cost", "cost_price"}]
+    export_columns = _overview_export_columns(include_cost)
     for brand in repository.product_archive_brands():
         table = repository._table_for_brand(brand)
         conditions = _active_product_export_conditions(table)
@@ -351,8 +368,11 @@ def _iter_all_export_rows(
             conditions.append(prefix_condition)
         query_columns = [
             column for column in export_columns
-            if column != PRODUCT_MARKET_PRICE_FIELD.name or has_product_market_price(brand)
+            if column not in NI_COST_FIELDS
+            and (column != PRODUCT_MARKET_PRICE_FIELD.name or has_product_market_price(brand))
         ]
+        if brand == "ni" and include_cost:
+            query_columns.append("extra_fields")
         statement = select(*(table.c[column] for column in query_columns)).where(*conditions).order_by(desc(table.c.id))
         with repository.engine.connect() as connection:
             items = [dict(row) for row in connection.execute(statement).mappings()]
@@ -363,6 +383,9 @@ def _iter_all_export_rows(
         if include_cost:
             _backfill_product_export_costs(repository, brand, items)
         for item in items:
+            if brand == "ni" and include_cost:
+                item.update(ni_cost_values(item))
+                item["cost"] = None
             yield brand, [item.get(column) for column in export_columns]
 
 
@@ -400,7 +423,10 @@ def _excel_streaming_response(buf: io.BytesIO, filename: str) -> StreamingRespon
 
 
 def _build_product_import_template() -> io.BytesIO:
-    headers = [EXPORT_LABELS.get(column, column) for column in EXPORT_COLUMNS]
+    columns = list(EXPORT_COLUMNS)
+    price_index = columns.index("cost") + 1
+    columns[price_index:price_index] = NI_COST_FIELDS
+    headers = [EXPORT_LABELS.get(column, column) for column in columns]
     workbook = Workbook()
     worksheet = workbook.active
     worksheet.title = "商品导入模板"
@@ -463,6 +489,7 @@ def _build_product_import_template() -> io.BytesIO:
     ])
     instructions.append(["国际码", "按需填写", "按文本填写，保留前导零；不参与商品匹配或条码拼接", "0012345678905"])
     instructions.append(["市场价", "选填（仅笑脸/NI）", "支持市场价、吊牌价或 market_price 列名；非负且不超过99999999.99，最多2位小数；空白保留原值，其他品牌忽略此列", "299.00"])
+    instructions.append(["女码出货价 / 男码出货价", "选填（仅 NI）", "分别填金额，最多两位小数；更新时空白保留原价。填写任一栏时，工厂出货价一栏请留空。", "178.00 / 190.00"])
     instructions.append(["跟高/后跟高", "分别填写", "跟高与后跟高是两个独立字段；后跟高仅在千百度女鞋档案中展示和导出", "中跟 / 5cm"])
     instructions.append(["其他空白单元格", "按需填写", "更新已有商品时，留空的选填单元格会保留档案中的原值", ""])
     instructions.append(["图片", "无需填写", "图片不通过模板导入，系统按货号或原始货号从品牌图片目录自动匹配", ""])
@@ -498,7 +525,7 @@ def _export_all_products(
 ) -> StreamingResponse:
     include_cost = request_can_view_product_cost(request)
     brand_labels = _product_export_brand_labels(repository)
-    export_columns = [column for column in EXPORT_COLUMNS if include_cost or column not in {"cost", "cost_price"}]
+    export_columns = _overview_export_columns(include_cost)
     headers = ["品牌"] + [EXPORT_LABELS.get(c, c) for c in export_columns]
     wb = Workbook(write_only=True)
     export_label = _activity_export_label(activity_date_start, activity_date_end)
@@ -944,6 +971,7 @@ def _size_export_profiles_from_size_groups(
                 "_archive_sku": _cell_text(item.get("sku")),
                 "color_name": _cell_text(item.get("color")),
                 "size_barcode": size_barcode,
+                "size_name": size_item["size_name"],
                 "raw_payload": _dict_or_empty(item.get("raw_payload")),
             })
     return profiles, source_codes_with_size_groups
@@ -1163,6 +1191,13 @@ def _export_products_with_sizes(
             if brand not in PRODUCT_ARCHIVE_TABLES
             else _first_text(raw_payload.get("品牌"), context["brand"], brand_label)
         )
+        cost = _first_text(context["cost"], raw_payload.get("成本价"), raw_payload.get("成本"))
+        if brand == "ni" and include_cost:
+            archive = archive_rows.get(archive_sku) or archive_rows.get(product_code) or archive_rows.get(style_code) or {}
+            gender_costs = _dict_or_empty(archive.get("extra_fields")).get(GENDER_COSTS_FIELD)
+            if isinstance(gender_costs, dict):
+                size_name = _first_text(profile.get("size_name"), size_barcode)
+                cost = _cell_text(price_for_sizes(gender_costs, {size_name: 1}))
         row = [
             _first_text(context["supplier_name"], raw_payload.get("供应商名"), raw_payload.get("供应商")),
             product_code,
@@ -1182,7 +1217,7 @@ def _export_products_with_sizes(
             export_brand,
             f"{color_name};{size_barcode}" if color_name or size_barcode else "",
             category,
-            _first_text(context["cost"], raw_payload.get("成本价"), raw_payload.get("成本")),
+            cost,
             logo,
             context["international_code"],
         ]
@@ -1257,7 +1292,14 @@ def _export_product_prices(
     workbook = Workbook()
     worksheet = workbook.active
     worksheet.title = "物价"
-    worksheet.append(PRICE_EXPORT_HEADERS)
+    price_headers = list(PRICE_EXPORT_HEADERS)
+    size_price_labels = [label for _, label in NI_COST_FIELDS.values()]
+    if brand == "ni":
+        price_headers[3:4] = size_price_labels
+    elif brand == "all":
+        price_headers.extend(size_price_labels)
+    price_headers.append("备注")
+    worksheet.append(price_headers)
     brands = repository.product_archive_brands() if brand == "all" else [brand]
     selected_ids = _parse_id_list(ids) if brand != "all" and not activity_date_start else []
     exported_rows = 0
@@ -1283,24 +1325,37 @@ def _export_product_prices(
             table.c.supplier_name,
             table.c.cost,
             table.c.factory_sku,
+            table.c.remark,
+            *([table.c.extra_fields] if archive_brand == "ni" else []),
         ).where(*conditions).order_by(desc(table.c.id))
         with repository.engine.connect() as connection:
             for item in connection.execute(statement).mappings():
                 sku = _cell_text(item.get("sku"))
                 color = _cell_text(item.get("color"))
-                worksheet.append([
+                size_prices = list(ni_cost_values(item).values()) if archive_brand == "ni" else [None, None]
+                row = [
                     _excel_cell_value(sku),
                     _excel_cell_value(f"{sku}{color}"),
                     _excel_cell_value(item.get("supplier_name")),
                     item.get("cost"),
                     _excel_cell_value(item.get("factory_sku")),
-                ])
+                ]
+                if brand == "ni":
+                    row[3:4] = size_prices
+                elif brand == "all":
+                    if archive_brand == "ni":
+                        row[3] = None
+                    row.extend(size_prices)
+                remark = _excel_cell_value(item.get("remark"))
+                worksheet.append([*row, remark])
+                if isinstance(remark, str):
+                    worksheet.cell(row=worksheet.max_row, column=len(price_headers)).data_type = "s"
                 exported_rows += 1
     style_excel_worksheet(
         worksheet,
-        text_headers={"货号", "商品全名", "主供应商", "工厂货号"},
-        numeric_headers={"预设售价"},
-        width_by_header={"主供应商": 26, "预设售价": 14},
+        text_headers={"货号", "商品全名", "主供应商", "工厂货号", "备注"},
+        numeric_headers={"预设售价", *size_price_labels},
+        width_by_header={"主供应商": 26, "预设售价": 14, "备注": 24},
     )
     buffer = io.BytesIO()
     workbook.save(buffer)
@@ -1435,14 +1490,14 @@ def export_products(
     brand_label = _product_export_brand_labels(repository).get(brand, brand)
     ws.title = _product_export_sheet_title(brand_label)
 
-    export_columns = _export_columns_for_brand(
-        brand,
-        include_cost=request_can_view_product_cost(request),
-    )
+    include_cost = request_can_view_product_cost(request)
+    export_columns = _export_columns_for_brand(brand, include_cost=include_cost)
     headers = [_export_label(column, brand) for column in export_columns]
     ws.append(headers)
 
     for item in items:
+        if brand == "ni" and include_cost:
+            item = {**item, **ni_cost_values(item)}
         row = [_excel_cell_value(item.get(column)) for column in export_columns]
         ws.append(row)
 
@@ -1696,13 +1751,19 @@ async def import_products(
     updated_items: list[dict[str, object]] = []
     updated_product_identity_ids: set[int] = set()
 
-    def import_log_item(item: dict[str, object], fallback_sku: str) -> dict[str, object]:
-        return {
+    def import_log_item(item: dict[str, object], fallback_sku: str, *, before=None, size_prices=False) -> dict[str, object]:
+        result = {
             "sku": str(item.get("sku") or fallback_sku).strip(),
             "original_sku": str(item.get("original_sku") or "").strip(),
             "product_name": str(item.get("product_name") or "").strip(),
         }
+        if size_prices:
+            old_prices = ni_cost_values(before) if before else {}
+            for field, price in ni_cost_values(item).items():
+                result[field] = {"before": old_prices.get(field), "after": price}
+        return result
 
+    include_cost = request_can_view_product_cost(request)
     with repository.engine.begin() as connection:
         for row_number, row in enumerate(iterator, start=2):
             try:
@@ -1721,6 +1782,8 @@ async def import_products(
                             payload[field] = value
                     elif key and key not in known_fields:
                         if key in EXCLUDED_EXTRA_FIELD_KEYS:
+                            continue
+                        if key == GENDER_COSTS_FIELD:
                             continue
                         normalized = normalize_admin_field(key, value)
                         if normalized is not None and str(normalized).strip():
@@ -1754,6 +1817,18 @@ async def import_products(
                             raise HTTPException(status_code=400, detail=str(error)) from error
                         if market_price is not None:
                             payload[PRODUCT_MARKET_PRICE_FIELD.name] = market_price
+                size_prices = {}
+                for field, (_, label) in NI_COST_FIELDS.items():
+                    value = payload.pop(field, None)
+                    if value is None or value == "" or brand != "ni":
+                        continue
+                    price = normalize_archive_price(value, label=label, positive=True)
+                    if price is not None:
+                        if not include_cost:
+                            raise HTTPException(status_code=403, detail="没有维护工厂出货价的权限")
+                        size_prices[field] = price
+                if size_prices and str(payload.get("cost") or "").strip():
+                    raise HTTPException(status_code=400, detail="填写男女码出货价时，请将工厂出货价留空")
                 if extra_fields:
                     payload["extra_fields"] = extra_fields
 
@@ -1828,6 +1903,17 @@ async def import_products(
                         import_fields["image_path"] = found_path
 
                 if existing is not None:
+                    if brand == "ni" and (size_prices or "cost" in import_fields):
+                        existing = repository.get_product(
+                            brand, int(existing["id"]), connection=connection, for_update=True, include_deleted=True,
+                        )
+                        if existing is None:
+                            raise HTTPException(status_code=409, detail="商品已变更，请重新导入")
+                        if (
+                            "cost" in import_fields and import_fields["cost"] != existing.get("cost")
+                            and GENDER_COSTS_FIELD in (existing.get("extra_fields") or {})
+                        ):
+                            raise HTTPException(status_code=400, detail="该 NI 商品已分价，请分别填写女码和男码出货价")
                     merged = {key: value for key, value in existing.items() if value is not None}
                     merged.update(import_fields)
                     existing_extra = filter_extra_fields(existing.get("extra_fields")) or {}
@@ -1839,6 +1925,7 @@ async def import_products(
                         "source_sheet": existing["source_sheet"],
                         "source_row_number": existing["source_row_number"],
                     })
+                    store_ni_cost_values(record, size_prices, existing=existing)
                     _validate_import_size_group(repository, record.get("size_range"))
                     saved_item = repository.update_product(
                         brand,
@@ -1860,14 +1947,17 @@ async def import_products(
                             updated_product_identity_ids.add(product_identity_id)
                     if saved_item is not None:
                         imported_product_ids.append(int(saved_item["id"]))
-                    updated_items.append(import_log_item(saved_item or existing, sku_val or original_sku_val))
+                    updated_items.append(import_log_item(
+                        saved_item or existing, sku_val or original_sku_val, before=existing, size_prices=bool(size_prices),
+                    ))
                     updated += 1
                 else:
                     record = build_admin_record(brand, payload)
+                    store_ni_cost_values(record, size_prices)
                     _validate_import_size_group(repository, record.get("size_range"))
                     saved_item = repository.create_product(brand, record, connection=connection)
                     imported_product_ids.append(int(saved_item["id"]))
-                    created_items.append(import_log_item(saved_item, sku_val or original_sku_val))
+                    created_items.append(import_log_item(saved_item, sku_val or original_sku_val, size_prices=bool(size_prices)))
                     created += 1
             except HTTPException as error:
                 row_prefix = f"第 {row_number} 行导入失败："

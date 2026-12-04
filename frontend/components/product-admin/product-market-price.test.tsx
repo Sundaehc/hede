@@ -16,6 +16,8 @@ const sampleItem = {
   cost: "118.00",
   cost_price: "136.50",
   gender_costs: { female: "111.11", male: "222.22" },
+  female_cost: "111.11",
+  male_cost: "222.22",
   market_price: "299.90",
   factory_code: "FACTORY-001",
   barcode: "BARCODE-001",
@@ -49,12 +51,20 @@ describe.each(["smiley", "ni"])("%s archive market price display", (brand) => {
     expect(screen.getAllByText("市场价")).toHaveLength(1)
     expect(screen.getAllByRole("heading", { level: 3 }).slice(0, 3).map((heading) => heading.textContent)).toEqual(["基础信息", "物价信息", "材质信息"])
     if (showCost) {
-      expect(within(section).getByText("工厂出货价")).toBeInTheDocument()
       expect(within(section).getByText("成本价")).toBeInTheDocument()
-      expect(within(section).getByText("女码 111.11 / 男码 222.22")).toBeInTheDocument()
+      if (brand === "ni") {
+        expect(within(section).getByText("女码出货价")).toBeInTheDocument()
+        expect(within(section).getByText("111.11")).toBeInTheDocument()
+        expect(within(section).getByText("男码出货价")).toBeInTheDocument()
+        expect(within(section).getByText("222.22")).toBeInTheDocument()
+        expect(within(section).queryByText("工厂出货价")).not.toBeInTheDocument()
+      } else {
+        expect(within(section).getByText("工厂出货价")).toBeInTheDocument()
+        expect(within(section).getByText("女码 111.11 / 男码 222.22")).toBeInTheDocument()
+      }
       expect(within(section).getByText("136.50")).toBeInTheDocument()
     } else {
-      expect(screen.getByRole("dialog")).not.toHaveTextContent(/工厂出货价|成本价|118\.00|136\.50|111\.11|222\.22/)
+      expect(screen.getByRole("dialog")).not.toHaveTextContent(/工厂出货价|女码出货价|男码出货价|成本价|118\.00|136\.50|111\.11|222\.22/)
     }
     if (brand === "smiley") {
       const extras = screen.getByRole("heading", { name: "笑脸商品信息" }).closest("section")!
@@ -71,12 +81,18 @@ describe.each(["smiley", "ni"])("%s archive market price display", (brand) => {
     expect(within(section).getByText("299.90")).toBeInTheDocument()
     expect(within(card).getAllByText("市场价:")).toHaveLength(1)
     if (showCost) {
-      expect(within(section).getByText("工厂出货价:")).toBeInTheDocument()
       expect(within(section).getByText("成本价:")).toBeInTheDocument()
-      expect(within(section).getByText("女码 111.11 / 男码 222.22")).toBeInTheDocument()
+      if (brand === "ni") {
+        expect(within(section).getByText("女码出货价:").parentElement).toHaveTextContent("111.11")
+        expect(within(section).getByText("男码出货价:").parentElement).toHaveTextContent("222.22")
+        expect(within(section).queryByText("工厂出货价:")).not.toBeInTheDocument()
+      } else {
+        expect(within(section).getByText("工厂出货价:")).toBeInTheDocument()
+        expect(within(section).getByText("女码 111.11 / 男码 222.22")).toBeInTheDocument()
+      }
       expect(within(section).getByText("136.50")).toBeInTheDocument()
     } else {
-      expect(card).not.toHaveTextContent(/工厂出货价|成本价|118\.00|136\.50|111\.11|222\.22/)
+      expect(card).not.toHaveTextContent(/工厂出货价|女码出货价|男码出货价|成本价|118\.00|136\.50|111\.11|222\.22/)
     }
     if (brand === "smiley") {
       for (const label of ["工厂代码:", "商品条码:", "配件:"]) expect(within(card).getByText(label)).toBeInTheDocument()
@@ -90,7 +106,7 @@ describe.each(["smiley", "ni"])("%s archive market price display", (brand) => {
     const cardPriceSection = screen.getByText("物价信息", { selector: "p" }).parentElement!
     for (const section of [detailPriceSection, cardPriceSection]) {
       expect(within(section).getByText(market_price == null ? "—" : String(market_price))).toBeInTheDocument()
-      expect(section).not.toHaveTextContent(/工厂出货价|成本价|118\.00|136\.50|111\.11|222\.22/)
+      expect(section).not.toHaveTextContent(/工厂出货价|女码出货价|男码出货价|成本价|118\.00|136\.50|111\.11|222\.22/)
     }
   })
 })

@@ -177,22 +177,27 @@ def derive_season_category(sheet_name: str) -> str | None:
     return None
 
 
-def normalize_market_price(value: object) -> Decimal | None:
+def normalize_archive_price(value: object, *, label: str, positive: bool = False) -> Decimal | None:
     """Validate an optional archive price without silently rounding or clearing it."""
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
-    error = "市场价须为 0 至 99999999.99 的数字，最多两位小数"
+    minimum = Decimal("0.01") if positive else Decimal("0")
+    error = f"{label}须为 {minimum} 至 99999999.99 的数字，最多两位小数"
     if isinstance(value, bool):
         raise ValueError(error)
     try:
         price = Decimal(str(value).strip())
-        if not price.is_finite() or not Decimal("0") <= price <= Decimal("99999999.99"):
+        if not price.is_finite() or not minimum <= price <= Decimal("99999999.99"):
             raise ValueError(error)
         if price != price.quantize(Decimal("0.01")):
             raise ValueError(error)
     except (InvalidOperation, TypeError):
         raise ValueError(error) from None
     return price.quantize(Decimal("0.01"))
+
+
+def normalize_market_price(value: object) -> Decimal | None:
+    return normalize_archive_price(value, label="市场价")
 
 
 ADMIN_EDITABLE_COLUMNS = (

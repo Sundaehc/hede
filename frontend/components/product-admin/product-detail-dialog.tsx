@@ -24,7 +24,7 @@ import {
 } from "@/components/ui/dialog"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { PRODUCT_ARCHIVE_BRANDS, type ProductArchiveBrand } from "@/lib/brands"
-import { getProductFieldGroups, getProductFieldLabel } from "@/lib/fields"
+import { getProductFieldGroups, getProductFieldLabel, getProductFieldValue, isProductCostField } from "@/lib/fields"
 import type { ProductListItem } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -84,10 +84,7 @@ function productDetailValue(
   item: ProductListItem,
   field: keyof ProductListItem
 ) {
-  if (field === "cost" && item.gender_costs?.female && item.gender_costs.male) {
-    return `女码 ${item.gender_costs.female} / 男码 ${item.gender_costs.male}`
-  }
-  const value = item[field]
+  const value = getProductFieldValue(item, field)
   return value === null || value === undefined || value === ""
     ? "—"
     : String(value)
@@ -110,7 +107,7 @@ export function ProductDetailDialog({
       label: group.label,
       fields: group.fields
         .filter(
-          (field) => showCost || (field !== "cost" && field !== "cost_price")
+          (field) => showCost || !isProductCostField(field)
         )
         .map((field) => ({
           field,

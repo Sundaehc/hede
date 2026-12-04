@@ -23,6 +23,11 @@ PRODUCT_COST_FIELD_NAMES = {
     "预设售价3",
     "女码价格",
     "男码价格",
+    "女码出货价",
+    "男码出货价",
+    "femalecost",
+    "malecost",
+    "工厂进货价",
 }
 
 

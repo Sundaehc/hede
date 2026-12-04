@@ -1,7 +1,7 @@
 import { Check, Copy, Edit, Eye, RefreshCw, Sparkles, Trash2 } from "lucide-react"
 import { useState } from "react"
 import type { ProductListItem } from "@/lib/types"
-import { getProductFieldGroups, getProductFieldLabel } from "@/lib/fields"
+import { getProductFieldGroups, getProductFieldLabel, getProductFieldValue, isProductCostField } from "@/lib/fields"
 import { cn } from "@/lib/utils"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -117,14 +117,6 @@ function ProductImage({ item, onPreviewImage }: { item: ProductListItem; onPrevi
   )
 }
 
-function productCostText(item: ProductListItem) {
-  const genderCosts = item.gender_costs
-  if (genderCosts?.female && genderCosts.male) {
-    return `女码 ${genderCosts.female} / 男码 ${genderCosts.male}`
-  }
-  return item.cost ?? ""
-}
-
 async function copyProductCode(value: string) {
   if (navigator.clipboard?.writeText) {
     await navigator.clipboard.writeText(value)
@@ -156,7 +148,6 @@ function ProductCard({ item, selectable, showCost = true, selectedKeys, selectio
   onPreviewImage?: (item: ProductListItem) => void
 }) {
   const checked = selectedKeys.has(`${item.brand}:${item.id}`)
-  const costText = showCost ? productCostText(item) : ""
   const [copiedCode, setCopiedCode] = useState<string | null>(null)
   const handleCopyCode = async (event: React.MouseEvent<HTMLButtonElement>, value: string) => {
     event.stopPropagation()
@@ -297,7 +288,7 @@ function ProductCard({ item, selectable, showCost = true, selectedKeys, selectio
         <div className="space-y-2 border-t border-border pt-2">
           {getProductFieldGroups(item.brand).map((group) => {
             const visibleFields = group.fields.filter((field) => {
-              if (!showCost && (field === "cost" || field === "cost_price")) return false
+              if (!showCost && isProductCostField(field)) return false
               if (field === "sku" || field === "original_sku") return false
               if (field === "season_category" || field === "year" || field === "color" || field === "size_range") return false
               const value = item[field as keyof ProductListItem]
@@ -309,7 +300,7 @@ function ProductCard({ item, selectable, showCost = true, selectedKeys, selectio
                 <p className="mb-1 text-[11px] font-medium text-muted-foreground/70">{group.label}</p>
                 <div className={cn("grid gap-x-6 gap-y-0.5 text-xs sm:grid-cols-2", group.label !== "物价信息" && "lg:grid-cols-3")}>
                   {visibleFields.map((field) => {
-                    const value = field === "cost" ? costText : item[field as keyof ProductListItem]
+                    const value = getProductFieldValue(item, field)
                     return (
                       <div key={field} className="flex gap-1">
                         <span className="shrink-0 text-muted-foreground">{getProductFieldLabel(field, item.brand)}:</span>

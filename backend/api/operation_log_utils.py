@@ -4,6 +4,7 @@ from collections.abc import Mapping
 
 from fastapi import Request
 
+from domain.ni_gendered_costs import NI_COST_FIELDS
 from storage.operation_log_repository import clean_payload
 
 
@@ -18,6 +19,7 @@ PRODUCT_FIELD_LABELS = {
     "category": "分类",
     "product_level": "商品等级",
     "cost": "工厂出货价",
+    **{field: label for field, (_, label) in NI_COST_FIELDS.items()},
     "cost_manual_override": "工厂出货价手动维护标记",
     "cost_price": "成本价",
     "market_price": "市场价",

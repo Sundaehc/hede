@@ -7,7 +7,9 @@ describe("product archive field groups", () => {
   it.each(["cbanner_mens", "cbanner_womens", "smiley", "ni", "custom"])("separates prices from basic information for %s", (brand) => {
     const groups = getProductFieldGroups(brand)
     expect(groups.slice(0, 3).map((group) => group.label)).toEqual(["基础信息", "物价信息", "材质信息"])
-    expect(groups[1].fields).toEqual(brand === "smiley" || brand === "ni" ? ["cost", "cost_price", "market_price"] : ["cost", "cost_price"])
+    const shippingPriceFields = brand === "ni" ? ["female_cost", "male_cost"] : ["cost"]
+    const otherPriceFields = brand === "smiley" || brand === "ni" ? ["cost_price", "market_price"] : ["cost_price"]
+    expect(groups[1].fields).toEqual([...shippingPriceFields, ...otherPriceFields])
     expect(groups[0].fields).not.toContain("cost")
     expect(groups[0].fields).not.toContain("cost_price")
     expect(getProductFieldLabel("cost", brand)).toBe("工厂出货价")

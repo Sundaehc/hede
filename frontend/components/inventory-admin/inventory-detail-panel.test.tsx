@@ -7,12 +7,13 @@ import { PageTabs } from "@/components/auth/page-tabs"
 import { ApiError, type InventoryDetail, type InventoryRecord } from "@/lib/api"
 import { SessionQueryProvider } from "@/lib/session-query-state"
 
-const { mockListDetails, mockUpdateDetail, mockUpdateInventoryRecord, mockCreateDetail, mockReplaceDetailsFromExcel } = vi.hoisted(() => ({
+const { mockListDetails, mockUpdateDetail, mockUpdateInventoryRecord, mockCreateDetail, mockReplaceDetailsFromExcel, mockArchivePrices } = vi.hoisted(() => ({
   mockListDetails: vi.fn(),
   mockUpdateDetail: vi.fn(),
   mockUpdateInventoryRecord: vi.fn(),
   mockCreateDetail: vi.fn(),
   mockReplaceDetailsFromExcel: vi.fn(),
+  mockArchivePrices: vi.fn(),
 }))
 
 vi.mock("@/lib/api", async () => ({
@@ -22,6 +23,7 @@ vi.mock("@/lib/api", async () => ({
   updateInventoryRecord: mockUpdateInventoryRecord,
   createDetail: mockCreateDetail,
   replaceDetailsFromExcel: mockReplaceDetailsFromExcel,
+  listInventoryDetailArchivePriceOptions: mockArchivePrices,
   getPinnedPageTabs: vi.fn().mockResolvedValue({ pinned_paths: [] }),
   listInventoryAccountSubjects: vi.fn().mockResolvedValue({
     items: [{ id: 16, name: "大底收入", category: "收入类" }],
@@ -275,6 +277,50 @@ test.each(["进货订单", "进货单", "进货退货单"])("saves a manually ch
   })))
   await waitFor(() => expect(onTotalChanged).toHaveBeenCalledOnce())
   expect(screen.queryByRole("dialog", { name: "编辑明细" })).not.toBeInTheDocument()
+})
+
+test("chooses an NI archive price for the current history line and saves the recalculated amount", async () => {
+  const user = userEvent.setup()
+  const productDetail = {
+    ...detail,
+    product_code: "NI22Q3A020104",
+    quantity: "3",
+    unit_price: "323.18",
+    amount: 969.54,
+    size_quantities: { "37": "3" },
+  }
+  mockListDetails.mockResolvedValue({ items: [productDetail], total: 1, page: 1, page_size: 100 })
+  mockArchivePrices.mockResolvedValue({ items: [
+    { id: "female_cost", label: "女码出货价", value: "260.5" },
+    { id: "male_cost", label: "男码出货价", value: "280" },
+  ] })
+  mockUpdateDetail.mockResolvedValue({ item: { ...productDetail, unit_price: "260.5", amount: 781.5 } })
+  render(<InventoryDetailPanel record={{ ...record, document_type: "进货单" }} suppliers={[]} onClose={vi.fn()} onTotalChanged={vi.fn()} />)
+  await user.click(await screen.findByRole("button", { name: "编辑明细" }))
+  const dialog = within(screen.getByRole("dialog", { name: "编辑明细" }))
+  const priceField = dialog.getByLabelText("单价")
+  const archiveMenu = dialog.getByRole("button", { name: "档案价格" })
+  expect(mockArchivePrices).not.toHaveBeenCalled()
+
+  await user.click(archiveMenu)
+  expect(await dialog.findByRole("menuitem", { name: "男码出货价 280" })).toBeVisible()
+  expect(mockArchivePrices).toHaveBeenCalledWith(6787, 130839, "NI22Q3A020104", expect.any(AbortSignal))
+  expect(priceField).toHaveValue(323.18)
+  await user.keyboard("{Escape}")
+  expect(archiveMenu).toHaveAttribute("aria-expanded", "false")
+  expect(priceField).toHaveValue(323.18)
+
+  await user.click(archiveMenu)
+  const femalePrice = await dialog.findByRole("menuitem", { name: "女码出货价 260.5" })
+  await user.click(femalePrice)
+  expect(priceField).toHaveValue(260.5)
+  expect(dialog.getByLabelText("金额")).toHaveValue(781.5)
+
+  await user.click(dialog.getByRole("button", { name: "保存" }))
+  expect(mockUpdateDetail).toHaveBeenCalledWith(6787, 130839, expect.objectContaining({
+    unit_price: "260.5",
+    amount: "781.50",
+  }))
 })
 
 test("reimports NS details without overriding the document brand with the size display default", async () => {

@@ -237,7 +237,12 @@ describe("ProductFormDialog", () => {
     render(<ProductFormDialog open mode={mode} item={mode === "edit" ? { ...sampleItem, brand, market_price: 199.9, cost: "118", cost_price: "136.50" } : undefined} onOpenChange={onOpenChange} onSaved={onSaved} />)
     if (mode === "create") {
       fireEvent.change(screen.getByLabelText("品牌"), { target: { value: brand } })
-      fireEvent.change(screen.getByLabelText("工厂出货价"), { target: { value: "118" } })
+      if (brand === "ni") {
+        fireEvent.change(screen.getByLabelText("女码出货价"), { target: { value: "118" } })
+        fireEvent.change(screen.getByLabelText("男码出货价"), { target: { value: "118" } })
+      } else {
+        fireEvent.change(screen.getByLabelText("工厂出货价"), { target: { value: "118" } })
+      }
       fireEvent.change(screen.getByLabelText("成本价"), { target: { value: "136.50" } })
     }
     const marketPrice = screen.getByLabelText("市场价")
@@ -246,7 +251,11 @@ describe("ProductFormDialog", () => {
     expect(marketPrice).toHaveAttribute("inputmode", "decimal")
     fireEvent.change(marketPrice, { target: { value: " 299.90 " } })
     fireEvent.click(screen.getByRole("button", { name: "保存" }))
-    const payload = expect.objectContaining({ market_price: "299.90", cost: "118", cost_price: "136.50" })
+    const payload = expect.objectContaining({
+      market_price: "299.90",
+      cost_price: "136.50",
+      ...(brand === "ni" ? { female_cost: "118", male_cost: "118" } : { cost: "118" }),
+    })
     if (mode === "edit") {
       await waitFor(() => expect(mockUpdateProduct).toHaveBeenCalledWith(brand, 7, payload))
     } else {
@@ -254,6 +263,31 @@ describe("ProductFormDialog", () => {
     }
     expect(onSaved).toHaveBeenCalledOnce()
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it("edits NI size prices independently and preserves an explicitly empty band", async () => {
+    render(<ProductFormDialog
+      open mode="edit"
+      item={{ ...sampleItem, brand: "ni", cost: "190", female_cost: null, male_cost: "190" }}
+      onOpenChange={vi.fn()} onSaved={vi.fn()}
+    />)
+    const femalePrice = screen.getByLabelText("女码出货价")
+    const malePrice = screen.getByLabelText("男码出货价")
+    expect(femalePrice).toHaveValue("")
+    expect(malePrice).toHaveValue("190")
+    expect(screen.queryByLabelText("工厂出货价")).not.toBeInTheDocument()
+    fireEvent.change(femalePrice, { target: { value: "178.125" } })
+    fireEvent.click(screen.getByRole("button", { name: "保存" }))
+    expect(screen.getByRole("alert")).toHaveTextContent("女码出货价须为")
+    expect(mockUpdateProduct).not.toHaveBeenCalled()
+
+    fireEvent.change(femalePrice, { target: { value: "178.50" } })
+    fireEvent.change(malePrice, { target: { value: "" } })
+    fireEvent.click(screen.getByRole("button", { name: "保存" }))
+    await waitFor(() => expect(mockUpdateProduct).toHaveBeenCalledWith(
+      "ni", 7, expect.objectContaining({ female_cost: "178.50", male_cost: null }),
+    ))
+    expect(mockUpdateProduct.mock.calls[0][2]).not.toHaveProperty("cost")
   })
 
   it.each([

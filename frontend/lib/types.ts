@@ -137,6 +137,8 @@ export type ProductListItem = {
   barcode_build_rule: string | null
   launch_date: string | null
   gender_costs?: { female: string; male: string } | null
+  female_cost?: string | number | null
+  male_cost?: string | number | null
   factory_code?: string | null
   market_price?: string | number | null
   barcode?: string | null
@@ -643,6 +645,8 @@ export type ProductFormValues = {
   category: string
   product_level: string
   cost: string
+  female_cost: string
+  male_cost: string
   market_price: string
   factory_sku: string
   color: string
@@ -692,6 +696,8 @@ export type ProductMutationPayload = Record<string, unknown> & {
   category?: string | null
   product_level?: string | null
   cost?: string | null
+  female_cost?: string | null
+  male_cost?: string | null
   market_price?: string | null
   factory_sku?: string | null
   color?: string | null

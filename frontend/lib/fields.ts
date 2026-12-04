@@ -1,4 +1,25 @@
 import { hasWomensProductStyleFields } from "@/lib/brands"
+import type { ProductListItem } from "@/lib/types"
+
+export const NI_COST_FIELDS = ["female_cost", "male_cost"] as const
+const PRODUCT_COST_FIELDS = new Set<string>(["cost", "cost_price", ...NI_COST_FIELDS])
+
+export function isProductCostField(field: string) {
+  return PRODUCT_COST_FIELDS.has(field)
+}
+
+export function getProductFieldValue(item: ProductListItem, field: keyof ProductListItem) {
+  if (field === "female_cost") {
+    return item.female_cost !== undefined ? item.female_cost : item.gender_costs?.female ?? item.cost
+  }
+  if (field === "male_cost") {
+    return item.male_cost !== undefined ? item.male_cost : item.gender_costs?.male ?? item.cost
+  }
+  if (field === "cost" && item.gender_costs?.female && item.gender_costs.male) {
+    return `女码 ${item.gender_costs.female} / 男码 ${item.gender_costs.male}`
+  }
+  return item[field]
+}
 
 export const SEASON_OPTIONS = ["春季", "夏季", "秋季", "冬季", "春夏", "春秋", "秋冬"] as const
 export const BARCODE_BUILD_RULE_OPTIONS = ["货号+颜色代码+尺码", "货号+尺码"] as const
@@ -14,6 +35,8 @@ export const FIELD_LABELS: Record<string, string> = {
   category: "分类",
   product_level: "商品等级",
   cost: "工厂出货价",
+  female_cost: "女码出货价",
+  male_cost: "男码出货价",
   cost_price: "成本价",
   market_price: "市场价",
   factory_sku: "工厂货号",
@@ -108,10 +131,12 @@ export function getProductFieldGroups(brand?: string | null) {
   const hasWomensStyleFields = hasWomensProductStyleFields(brand)
   const baseGroups = FIELD_GROUPS.map((group) => ({
     ...group,
-    fields: group.fields.filter((field) =>
-      (field !== "market_price" || brand === "smiley" || brand === "ni") &&
-      (!hasWomensStyleFields || !CBANNER_WOMENS_RELOCATED_FIELDS.has(field)),
-    ),
+    fields: group.fields
+      .filter((field) =>
+        (field !== "market_price" || brand === "smiley" || brand === "ni") &&
+        (!hasWomensStyleFields || !CBANNER_WOMENS_RELOCATED_FIELDS.has(field)),
+      )
+      .flatMap((field) => field === "cost" && brand === "ni" ? NI_COST_FIELDS : [field]),
   }))
   if (!hasWomensStyleFields) return baseGroups
 
@@ -129,6 +154,7 @@ export function getProductFieldLabel(field: string, brand?: string | null) {
 export const CARD_DISPLAY_FIELDS = Array.from(new Set([
   ...FIELD_GROUPS.flatMap((group) => group.fields),
   ...CBANNER_WOMENS_STYLE_GROUP.fields,
+  ...NI_COST_FIELDS,
 ]))
 
 export const ALL_PRODUCT_FIELDS = CARD_DISPLAY_FIELDS

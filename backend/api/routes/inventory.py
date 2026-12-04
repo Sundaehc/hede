@@ -35,6 +35,8 @@ from api.inventory_import_tasks import submit_inventory_import, task_response, t
 from api.inventory_selection import (
     INVENTORY_EXPORT_DOCUMENT_LIMIT, InventoryExportRequest, InventoryExportSelection, InventorySelectionFilters,
 )
+from api.product_cost_access import is_product_cost_field, request_can_view_product_cost
+from api.routes.auth import user_has_permission
 from storage.inventory_import_tasks import complete_inventory_import
 from storage.inventory_purchase_price_backfill import backfill_purchase_prices
 from api.operation_log_utils import (
@@ -58,7 +60,7 @@ from domain.gj_schema import GJ_MERGED_PRODUCT_INFO_TABLE
 from domain.inventory_brands import inventory_brand_groups, inventory_brand_key
 from domain.inventory_schema import SUPPLIER_BRAND_TABLE, SUPPLIER_TABLE
 from domain.inventory_template_import import TEMPLATE_HEADERS, read_template_documents
-from domain.ni_gendered_costs import GENDER_COSTS_FIELD, price_for_sizes, split_sizes_by_gender
+from domain.ni_gendered_costs import GENDER_COSTS_FIELD, NI_COST_FIELDS, ni_cost_values, price_for_sizes, split_sizes_by_gender
 from domain.product_defaults import BARCODE_SIZE_RULE
 from domain.product_archive_identity_schema import PRODUCT_ARCHIVE_IDENTITY_TABLE
 from domain.product_size_code import build_product_size_code
@@ -2442,14 +2444,18 @@ def _purchase_size_from_millimeter(size_code: str, brand: str | None) -> str:
     return PURCHASE_MILLIMETER_SIZE_MAP.get(size_code, size_code)
 
 
+def _is_purchase_half_size(value: str) -> bool:
+    return bool(re.fullmatch(r"(?:3[4-9]|4[0-7])\.5", value))
+
+
 def _normalize_purchase_combined_size_label(value: object) -> str:
     """Return a canonical combined-size label when both endpoints are known shoe sizes."""
-    text = _cell_text(value).replace(" ", "")
-    match = re.fullmatch(r"(\d{2,3})[-~～－—至/／](\d{2,3})", text)
+    text = _cell_text(value).replace(" ", "").removesuffix("码")
+    match = re.fullmatch(r"(\d{2,3}(?:\.5)?)[-~～－—至/／](\d{2,3}(?:\.5)?)", text)
     if not match:
         return ""
-    start, end = (str(int(part)) for part in match.groups())
-    if start not in PURCHASE_EXPORT_SIZE_LABELS or end not in PURCHASE_EXPORT_SIZE_LABELS:
+    start, end = match.groups()
+    if not all(size in PURCHASE_EXPORT_SIZE_LABELS or _is_purchase_half_size(size) for size in (start, end)):
         return ""
     return f"{start}-{end}"
 
@@ -2549,10 +2555,11 @@ def _load_legacy_ni_combined_detail_profiles(
 def _purchase_size_header_indexes(headers: list[str]) -> dict[int, str]:
     indexes: dict[int, str] = {}
     for index, value in enumerate(headers):
-        if value in PURCHASE_EXPORT_SIZE_LABELS:
-            indexes[index] = value
+        size = value.removesuffix("码").strip()
+        if size in PURCHASE_EXPORT_SIZE_LABELS or _is_purchase_half_size(size):
+            indexes[index] = size
             continue
-        combined_size = _normalize_purchase_combined_size_label(value)
+        combined_size = _normalize_purchase_combined_size_label(size)
         if combined_size:
             indexes[index] = combined_size
     return indexes
@@ -3728,7 +3735,9 @@ def _build_purchase_detail_lookup_for_brand(connection, product_code: str, quant
     color_barcode, color_name = _purchase_detail_color_values(product_info, fallback_color_barcode, fallback_color_name)
     size_quantities = {size: _fmt_decimal(quantity)} if size and quantity else {}
     gendered_unit_price = price_for_sizes(product_info.get(GENDER_COSTS_FIELD), size_quantities)
-    unit_price = gendered_unit_price or _to_decimal(product_info.get("unit_price"))
+    unit_price = gendered_unit_price
+    if unit_price is None and not product_info.get(GENDER_COSTS_FIELD):
+        unit_price = _to_decimal(product_info.get("unit_price"))
     amount = quantity * unit_price if quantity and unit_price else Decimal("0")
     product_name = str(product_info.get("product_name") or "").strip()
     if not product_name:
@@ -3801,6 +3810,8 @@ def _build_purchase_detail_lookup(
 
 def _purchase_detail_default_price(product_info: dict[str, object], document_type: str) -> Decimal:
     if document_type in PURCHASE_COST_DOCUMENT_TYPES:
+        if product_info.get(GENDER_COSTS_FIELD):
+            return price_for_sizes(product_info[GENDER_COSTS_FIELD], product_info.get("size_quantities")) or Decimal("0")
         price = _to_decimal(product_info.get("_archive_factory_price"))
         return price if price.is_finite() and price > 0 else Decimal("0")
     return _to_decimal(product_info.get("unit_price"))
@@ -3819,6 +3830,16 @@ def _latest_document_cost(repository, product_code: str, lookup: dict[str, objec
         exclude_document_id=record.get("id"),
     )
     return next((prices[code] for code in candidates if code in prices), None)
+
+
+def _ni_sizes_cover_quantity(sizes: dict[str, object], quantity: Decimal) -> bool:
+    return not sizes or sum((_to_decimal(value) for value in sizes.values()), Decimal("0")) == quantity
+
+
+def _ni_price_for_detail(gender_costs: object, sizes: object, quantity: Decimal) -> Decimal | None:
+    if isinstance(sizes, dict) and _ni_sizes_cover_quantity(sizes, quantity):
+        return price_for_sizes(gender_costs, sizes)
+    return price_for_sizes(gender_costs, None) if not sizes else None
 
 
 def _gendered_detail_payloads(repository, record: dict[str, object], payload: dict[str, object]) -> list[dict[str, object]]:
@@ -3847,29 +3868,36 @@ def _gendered_detail_payloads(repository, record: dict[str, object], payload: di
         and _latest_document_cost(repository, product_code, lookup, record) is not None
     ):
         return [payload]
-    gender_costs = lookup.get("gender_costs")
-    gender_groups = split_sizes_by_gender(raw_sizes)
+    return _split_ni_detail_by_price(payload, lookup.get(GENDER_COSTS_FIELD)) or [payload]
+
+
+def _split_ni_detail_by_price(payload: dict[str, object], gender_costs: object) -> list[dict[str, object]]:
+    sizes = payload.get("size_quantities")
+    if not gender_costs or not isinstance(sizes, dict) or not sizes:
+        return []
+    gender_groups = split_sizes_by_gender(sizes)
     quantity = _to_decimal(payload.get("quantity"))
     recognized_quantity = sum(
         (sum(sizes.values(), Decimal("0")) for sizes in gender_groups.values()),
         Decimal("0"),
     )
-    if not gender_costs or not gender_groups or recognized_quantity != quantity:
-        return [payload]
+    if not gender_groups or recognized_quantity != quantity or not all(
+        _to_decimal(value) == 0 or any(size in group for group in gender_groups.values())
+        for size, value in sizes.items()
+    ):
+        return []
 
     result: list[dict[str, object]] = []
     for sizes in gender_groups.values():
         price = price_for_sizes(gender_costs, sizes)
-        if price is None:
-            continue
         detail = dict(payload)
         detail["size_quantities"] = {size: _fmt_decimal(value) for size, value in sizes.items()}
         detail_quantity = sum(sizes.values(), Decimal("0"))
         detail["quantity"] = _fmt_decimal(detail_quantity)
-        detail["unit_price"] = _fmt_decimal(price)
-        detail["amount"] = _fmt_decimal(detail_quantity * price)
+        detail["unit_price"] = _fmt_decimal(price) if price is not None else None
+        detail["amount"] = _fmt_decimal(detail_quantity * price) if price is not None else None
         result.append(detail)
-    return result or [payload]
+    return result
 
 
 def _apply_product_archive_cost(repository, record: dict[str, object], payload: dict[str, object]) -> dict[str, object]:
@@ -3906,7 +3934,13 @@ def _apply_product_archive_cost(repository, record: dict[str, object], payload: 
         else None
     )
     if price is None:
-        price = _to_decimal(lookup.get("unit_price"))
+        if lookup.get(GENDER_COSTS_FIELD) and document_type not in WHOLESALE_DOCUMENT_TYPES:
+            sizes = payload.get("size_quantities") or lookup.get("size_quantities")
+            price = _ni_price_for_detail(lookup[GENDER_COSTS_FIELD], sizes, _to_decimal(payload.get("quantity")))
+            if price is None:
+                return {**payload, "unit_price": None, "amount": None}
+        else:
+            price = _to_decimal(lookup.get("unit_price"))
     if price == 0:
         if (
             document_type not in WHOLESALE_DOCUMENT_TYPES
@@ -4325,24 +4359,23 @@ def _build_purchase_details_from_rows(
                 style_color_code,
                 _cell_text(raw_code),
             ))
+        gender_costs = product_info.get(GENDER_COSTS_FIELD)
         should_apply_gender_price = (
-            not use_wholesale_price_history
+            gender_costs
+            and not use_wholesale_price_history
             and recent_cost is None
             and not explicit_zero_price
             and (prefer_lookup_unit_price or not imported_unit_price)
         )
-        gendered_size_groups = (
-            split_sizes_by_gender(normalized_size_quantities)
-            if should_apply_gender_price and product_info.get(GENDER_COSTS_FIELD)
-            else {}
-        )
+        gendered_size_groups = split_sizes_by_gender(normalized_size_quantities) if should_apply_gender_price else {}
         recognized_quantity = sum(
             (sum(sizes.values(), Decimal("0")) for sizes in gendered_size_groups.values()),
             Decimal("0"),
         )
+        sizes_cover_quantity = _ni_sizes_cover_quantity(normalized_size_quantities, quantity)
         can_split_gendered_sizes = (
-            len(gendered_size_groups) > 1
-            and recognized_quantity == quantity
+            len(gendered_size_groups) > 1 and recognized_quantity == quantity and sizes_cover_quantity
+            and all(any(size in group for group in gendered_size_groups.values()) for size in normalized_size_quantities)
         )
         size_price_buckets = (
             gendered_size_groups.items()
@@ -4351,8 +4384,9 @@ def _build_purchase_details_from_rows(
         )
         for _, bucket_sizes in size_price_buckets:
             bucket_quantity = sum(bucket_sizes.values(), Decimal("0")) or quantity
-            gendered_unit_price = price_for_sizes(product_info.get(GENDER_COSTS_FIELD), bucket_sizes)
-            lookup_price = recent_cost if recent_cost is not None else gendered_unit_price or lookup_unit_price
+            gendered_unit_price = price_for_sizes(gender_costs, bucket_sizes) if sizes_cover_quantity else None
+            archive_unit_price = (gendered_unit_price or Decimal("0")) if gender_costs else lookup_unit_price
+            lookup_price = recent_cost if recent_cost is not None else archive_unit_price
             if explicit_zero_price:
                 unit_price = Decimal("0")
                 has_unit_price = True
@@ -6911,9 +6945,10 @@ def lookup_inventory_detail(
         )
     if record is not None:
         price = _latest_document_cost(repository, product_code, item, record)
-        if price is None and document_type in PURCHASE_COST_DOCUMENT_TYPES and item.get("gender_costs"):
-            # Let save price NI lines after all sizes have been entered.
-            price = price_for_sizes(item["gender_costs"], item.get("size_quantities")) or Decimal("0")
+        if price is None and item.get(GENDER_COSTS_FIELD) and document_type not in WHOLESALE_DOCUMENT_TYPES:
+            # Final sizes are submitted at save time. A lookup price would be
+            # treated like a manual price even if the user later edits sizes.
+            price = Decimal("0")
         if price is not None:
             item["unit_price"] = _fmt_decimal(price) if price else None
             quantity_value = _to_decimal(quantity)
@@ -7186,6 +7221,104 @@ def list_inventory_detail_unit_price_options(
         search=search,
         limit=limit,
     )
+
+
+def _find_detail_price_archive(connection, detail, product_code):
+    identity_id = detail.get("product_identity_id")
+    if identity_id and product_code == _cell_text(detail.get("product_code")):
+        identity = PRODUCT_ARCHIVE_IDENTITY_TABLE
+        linked_product = connection.execute(
+            sa_select(identity.c.brand, identity.c.source_table, identity.c.source_product_id)
+            .where(identity.c.id == identity_id, identity.c.is_active.is_(True))
+        ).mappings().one_or_none()
+        if linked_product:
+            table = _product_archive_table_for_brand(connection, linked_product["brand"])
+            if table is not None and table.name == linked_product["source_table"]:
+                return table, linked_product["source_product_id"]
+        return None
+
+    candidates = _load_purchase_order_archive_candidates(connection, [product_code])
+    direct_matches = candidates.get(product_code, [])
+    matches = [info for info in direct_matches if info["_archive_sku"] == product_code] or direct_matches
+    if not matches:
+        # A legacy detail can store a full barcode instead of the archive SKU.
+        infos = {
+            (info["_archive_table"], info["_archive_product_id"]): info
+            for entries in candidates.values() for info in entries
+        }.values()
+        size_groups = _load_purchase_size_group_items(connection, {info["size_range"] for info in infos})
+        matches = [
+            info for info in infos if _purchase_product_code_matches_archive(
+                info, product_code, info["_archive_brand"], size_groups.get(info["size_range"], ()),
+            )
+        ]
+    if len(matches) == 1:
+        match = matches[0]
+        table = _product_archive_table_for_brand(connection, match["_archive_brand"])
+        if table is not None:
+            return table, match["_archive_product_id"]
+    return None
+
+
+@router.get("/inventory/{record_id}/details/{detail_id}/archive-price-options")
+def list_inventory_detail_archive_price_options(
+    request: Request,
+    record_id: int,
+    detail_id: int,
+    product_code: str | None = Query(default=None, max_length=200),
+):
+    user = getattr(request.state, "current_user", None)
+    if not user_has_permission(user, "product.view") or not any(
+        user_has_permission(user, permission) for permission in ("inventory.manage", "purchase.manage")
+    ):
+        raise HTTPException(status_code=403, detail="没有查看商品档案价格的权限")
+
+    repository = request.app.state.inventory_repository
+    record = repository.get_record(record_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="单据不存在")
+    _require_inventory_history_write(request, record)
+    document_type = normalize_document_type(record.get("document_type"))
+    if document_type in ACCOUNTING_DOCUMENT_TYPES or document_type == "进货订单":
+        raise HTTPException(status_code=400, detail="该单据类型不支持选择档案价格")
+    detail = repository.get_detail(detail_id)
+    if detail is None or detail.get("document_id") != record_id:
+        raise HTTPException(status_code=404, detail="明细不存在")
+
+    code = _cell_text(product_code if product_code is not None else detail.get("product_code"))
+    product = None
+    if code:
+        with repository.engine.connect() as connection:
+            match = _find_detail_price_archive(connection, detail, code)
+            if match:
+                table, product_id = match
+                fields = [table.c.cost, table.c.cost_price, table.c.extra_fields]
+                if "market_price" in table.c:
+                    fields.append(table.c.market_price)
+                product = connection.execute(
+                    sa_select(*fields).where(table.c.id == product_id, table.c.deleted_at.is_(None))
+                ).mappings().one_or_none()
+    if product is None:
+        return {"items": [], "message": "未匹配到唯一的商品档案"}
+
+    if table is PRODUCT_ARCHIVE_TABLES["ni"]:
+        costs = ni_cost_values(product)
+        prices = [(field, label, costs[field]) for field, (_, label) in NI_COST_FIELDS.items()]
+    else:
+        prices = [("cost", "工厂出货价", product["cost"])]
+    prices.extend([
+        ("cost_price", "成本价", product["cost_price"]),
+        ("market_price", "市场价", product.get("market_price")),
+    ])
+    can_view_cost = request_can_view_product_cost(request)
+    items = []
+    for field, label, value in prices:
+        if not can_view_cost and is_product_cost_field(field):
+            continue
+        price = _to_decimal(value)
+        if price.is_finite() and price > 0:
+            items.append({"id": field, "label": label, "value": _fmt_decimal(price)})
+    return {"items": items}
 
 
 @router.get("/inventory/{record_id}/details")
@@ -7744,10 +7877,11 @@ def _import_inventory(request: Request, filename: str | None, content: bytes):
 
     known_fields = set(CN_TO_FIELD.values()) | set(CN_TO_FIELD.keys())
     detail_known_fields = set(DETAIL_CN_TO_FIELD.values()) | set(DETAIL_CN_TO_FIELD.keys())
+    size_indexes = _purchase_size_header_indexes(headers)
     repository = request.app.state.inventory_repository
 
     # Phase 1: Parse all rows and group by the append key.
-    # Each row_entry = {doc: dict, detail: dict}
+    # Each row entry holds a document and the details derived from one row.
     groups: dict[tuple[str, str, str, str] | tuple[str, int], list[dict]] = {}
     group_order: list[tuple[str, str, str, str] | tuple[str, int]] = []  # preserve insertion order
     purchase_order_rows: list[dict[str, object]] = []
@@ -7756,7 +7890,7 @@ def _import_inventory(request: Request, filename: str | None, content: bytes):
     for row_number, row in enumerate(iterator, start=2):
         row_dict = {}
         for idx, cell_value in enumerate(row):
-            if idx < len(headers) and headers[idx]:
+            if idx < len(headers) and headers[idx] and idx not in size_indexes:
                 row_dict[headers[idx]] = cell_value
 
         doc_payload: dict[str, object] = {}
@@ -7815,9 +7949,10 @@ def _import_inventory(request: Request, filename: str | None, content: bytes):
         doc_payload.setdefault("source_sheet", ws.title or "")
 
         # raw_payload stores the original row data
-        raw_payload = {}
-        for k, v in row_dict.items():
-            raw_payload[k] = str(v) if v is not None else ""
+        raw_payload = {
+            header: str(value) if value is not None else ""
+            for header, value in zip(headers, row) if header
+        }
         for rp_key, rp_value in raw_payload.items():
             if reverse_aliases.get(rp_key) == "date":
                 raw_payload[rp_key] = _normalize_date(rp_value) or rp_value
@@ -7825,7 +7960,17 @@ def _import_inventory(request: Request, filename: str | None, content: bytes):
         doc_payload["raw_payload"] = raw_payload
 
         product_code = _cell_text(detail_payload.get("product_code"))
+        priced_details = [detail_payload]
         if product_code:
+            size_quantities: dict[str, Decimal] = defaultdict(Decimal)
+            for index, size in size_indexes.items():
+                if index < len(row):
+                    size_quantities[size] += _to_decimal(row[index])
+            size_quantities = {size: quantity for size, quantity in size_quantities.items() if quantity}
+            if size_quantities:
+                detail_payload["size_quantities"] = {size: _fmt_decimal(quantity) for size, quantity in size_quantities.items()}
+                if not _cell_text(detail_payload.get("quantity")):
+                    detail_payload["quantity"] = _fmt_decimal(sum(size_quantities.values(), Decimal("0")))
             imported_brand = _purchase_import_brand_for_supplier(
                 repository,
                 _cell_text(doc_payload.get("supplier")),
@@ -7852,19 +7997,10 @@ def _import_inventory(request: Request, filename: str | None, content: bytes):
                     lookup = _build_purchase_detail_lookup(
                         connection, product_code, _to_decimal(detail_payload.get("quantity")), imported_brand,
                     )
-                gendered_lookup_price = price_for_sizes(
-                    lookup.get("gender_costs"),
-                    detail_payload.get("size_quantities"),
-                )
                 recent_cost = (
                     _latest_document_cost(repository, product_code, lookup, doc_payload)
                     if hasattr(repository, "latest_document_costs")
                     else None
-                )
-                lookup_unit_price = (
-                    recent_cost
-                    if recent_cost is not None
-                    else gendered_lookup_price or _purchase_detail_default_price(lookup, doc_type)
                 )
                 size_range = _cell_text(lookup.get("size_range"))
                 size_labels = tuple(
@@ -7876,8 +8012,21 @@ def _import_inventory(request: Request, filename: str | None, content: bytes):
                 extra_fields["size_range"] = size_range
             if size_labels:
                 extra_fields["size_labels"] = "|".join(size_labels)
-                if len(size_labels) == 1 and detail_payload.get("quantity"):
+            gender_costs = lookup.get(GENDER_COSTS_FIELD)
+            if gender_costs:
+                detail_payload["product_code"] = lookup.get("product_code") or product_code
+                if lookup.get("product_identity_id") is not None:
+                    detail_payload["product_identity_id"] = lookup["product_identity_id"]
+            if not detail_payload.get("size_quantities"):
+                if gender_costs and lookup.get("size_quantities"):
+                    detail_payload["size_quantities"] = lookup["size_quantities"]
+                elif len(size_labels) == 1 and detail_payload.get("quantity"):
                     detail_payload["size_quantities"] = {size_labels[0]: str(detail_payload["quantity"])}
+            if extra_fields:
+                detail_payload["extra_fields"] = {
+                    **(detail_payload.get("extra_fields") or {}),
+                    **extra_fields,
+                }
             imported_unit_price_text = _cell_text(detail_payload.get("unit_price"))
             imported_unit_price = _to_decimal(imported_unit_price_text)
             preserve_explicit_zero_price = (
@@ -7916,18 +8065,22 @@ def _import_inventory(request: Request, filename: str | None, content: bytes):
             elif is_wholesale_import:
                 detail_payload["unit_price"] = None
                 detail_payload["amount"] = None
-            elif doc_type in PURCHASE_COST_DOCUMENT_TYPES and imported_unit_price > 0:
+            elif imported_unit_price > 0 and (doc_type in PURCHASE_COST_DOCUMENT_TYPES or gender_costs):
                 detail_payload["unit_price"] = _fmt_decimal(imported_unit_price)
                 detail_payload["amount"] = _fmt_decimal(quantity * imported_unit_price) if quantity else None
-            elif recent_cost is not None or (imported_unit_price <= 0 and lookup_unit_price > 0):
-                detail_payload["unit_price"] = _fmt_decimal(lookup_unit_price)
-                if quantity:
-                    detail_payload["amount"] = _fmt_decimal(quantity * lookup_unit_price)
-            if extra_fields:
-                detail_payload["extra_fields"] = {
-                    **(detail_payload.get("extra_fields") or {}),
-                    **extra_fields,
-                }
+            elif gender_costs and recent_cost is None:
+                priced_details = _split_ni_detail_by_price(detail_payload, gender_costs)
+                if not priced_details:
+                    price = _ni_price_for_detail(gender_costs, detail_payload.get("size_quantities"), quantity)
+                    detail_payload["unit_price"] = _fmt_decimal(price) if price is not None else None
+                    detail_payload["amount"] = _fmt_decimal(quantity * price) if price is not None and quantity else None
+                    priced_details = [detail_payload]
+            else:
+                lookup_unit_price = recent_cost if recent_cost is not None else _purchase_detail_default_price(lookup, doc_type)
+                if recent_cost is not None or (imported_unit_price <= 0 and lookup_unit_price > 0):
+                    detail_payload["unit_price"] = _fmt_decimal(lookup_unit_price)
+                    if quantity:
+                        detail_payload["amount"] = _fmt_decimal(quantity * lookup_unit_price)
 
         summary = str(doc_payload.get("summary") or "").strip()
         append_key = (
@@ -7939,7 +8092,7 @@ def _import_inventory(request: Request, filename: str | None, content: bytes):
         if append_key not in groups:
             groups[append_key] = []
             group_order.append(append_key)
-        groups[append_key].append({"doc": doc_payload, "detail": detail_payload})
+        groups[append_key].extend({"doc": doc_payload, "detail": detail} for detail in priced_details)
 
     wb.close()
 

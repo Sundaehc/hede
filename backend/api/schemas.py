@@ -6,7 +6,8 @@ from decimal import Decimal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from domain.product_archive_features import has_product_market_price
-from transform.rows import normalize_market_price
+from transform.rows import normalize_archive_price, normalize_market_price
+from domain.ni_gendered_costs import NI_COST_FIELDS
 
 
 BrandKey = Literal["cbanner_mens", "cbanner_womens", "yandou", "eblan"]
@@ -27,6 +28,8 @@ class ProductPayload(BaseModel):
     category: str | None = None
     product_level: str | None = None
     cost: str | None = None
+    female_cost: Decimal | None = None
+    male_cost: Decimal | None = None
     cost_price: str | None = None
     market_price: Decimal | None = None
     factory_sku: str | None = None
@@ -65,6 +68,11 @@ class ProductPayload(BaseModel):
     barcode_build_rule: str | None = None
     launch_date: str | None = None
 
+    @field_validator(*NI_COST_FIELDS, mode="before")
+    @classmethod
+    def validate_ni_cost(cls, value: object, info) -> Decimal | None:
+        return normalize_archive_price(value, label=NI_COST_FIELDS[info.field_name][1], positive=True)
+
     @field_validator("market_price", mode="before")
     @classmethod
     def validate_market_price(cls, value: object) -> Decimal | None:
@@ -87,9 +95,14 @@ class ProductWriteRequest(BaseModel):
     payload: ProductPayload
 
     @model_validator(mode="after")
-    def validate_brand_market_price(self) -> ProductWriteRequest:
+    def validate_brand_prices(self) -> ProductWriteRequest:
         if self.payload.market_price is not None and not has_product_market_price(self.brand):
             raise ValueError("仅笑脸和 NI 品牌支持市场价")
+        if self.payload.model_fields_set & NI_COST_FIELDS.keys():
+            if self.brand != "ni":
+                raise ValueError("仅 NI 品牌支持女码出货价和男码出货价")
+            if self.payload.cost is not None:
+                raise ValueError("请分别填写女码出货价和男码出货价")
         return self
 
 

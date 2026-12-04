@@ -190,15 +190,17 @@ def _load_missing_price_archives(connection, rows):
 
 def _resolve_price(archive, row):
     extra_fields = archive["extra_fields"]
-    gender_costs = normalize_gender_costs(extra_fields.get(GENDER_COSTS_FIELD)) if isinstance(extra_fields, dict) else {}
-    archive_price = archive["cost"]
-    if len(set(gender_costs.values())) > 1:
-        # A saved line spanning two NI price bands cannot use one unit price.
-        sizes = row["size_quantities"]
-        if not isinstance(sizes, dict):
-            return None
-        groups = split_sizes_by_gender(sizes)
-        if len(groups) != 1 or sum(next(iter(groups.values())).values()) != row["quantity"]:
-            return None
-        archive_price = price_for_sizes(gender_costs, sizes)
-    return row["historical_price"] or archive_price
+    gender_costs = extra_fields.get(GENDER_COSTS_FIELD) if isinstance(extra_fields, dict) else None
+    if not isinstance(gender_costs, dict):
+        return row["historical_price"] or archive["cost"]
+    prices = normalize_gender_costs(gender_costs)
+    if len(prices) == 2 and len(set(prices.values())) == 1:
+        return row["historical_price"] or next(iter(prices.values()))
+    # A saved line spanning two NI price bands cannot use one unit price.
+    sizes = row["size_quantities"]
+    if not isinstance(sizes, dict):
+        return None
+    groups = split_sizes_by_gender(sizes)
+    if len(groups) != 1 or sum(next(iter(groups.values())).values()) != row["quantity"]:
+        return None
+    return row["historical_price"] or price_for_sizes(gender_costs, sizes)

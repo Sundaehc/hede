@@ -12,7 +12,9 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { listOperationLogs } from "@/lib/api"
+import { NI_COST_FIELDS } from "@/lib/fields"
 import {
+  areOperationLogValuesEqual,
   formatOperationLogPrimitive,
   formatOperationLogSummary,
   getOperationLogFieldLabel,
@@ -230,6 +232,7 @@ type ProductLogEntry = {
   sku: string
   originalSku: string
   productName: string
+  priceChanges?: { field: string; before: unknown; after: unknown }[]
 }
 
 function recordValue(value: unknown): Record<string, unknown> | null {
@@ -250,7 +253,13 @@ function productEntries(value: unknown): ProductLogEntry[] {
     const originalSku = String(record.original_sku || "").trim()
     const productName = String(record.product_name || "").trim()
     if (!sku && !originalSku) return []
-    return [{ sku: sku || originalSku, originalSku, productName }]
+    const priceChanges = NI_COST_FIELDS.flatMap((field) => {
+      const price = recordValue(record[field])
+      return price && !areOperationLogValuesEqual(price.before, price.after)
+        ? [{ field, before: price.before, after: price.after }]
+        : []
+    })
+    return [{ sku: sku || originalSku, originalSku, productName, priceChanges }]
   })
 }
 
@@ -295,6 +304,16 @@ function ProductEntryList({
           >
             {entry.productName || "未填写品名"}
           </p>
+          {entry.priceChanges?.length ? (
+            <div className="col-span-2 space-y-1">
+              {entry.priceChanges.map((change) => (
+                <div key={change.field} className="flex flex-wrap items-baseline gap-x-2">
+                  <span className="font-medium">{getOperationLogFieldLabel(change.field)}</span>
+                  <ChangeValue before={change.before} after={change.after} />
+                </div>
+              ))}
+            </div>
+          ) : null}
         </div>
       ))}
       {items.length < count ? (

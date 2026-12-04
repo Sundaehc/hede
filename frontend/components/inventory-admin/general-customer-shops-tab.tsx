@@ -87,7 +87,7 @@ export function GeneralCustomerShopsTab({ standalone = false }: GeneralCustomerS
   const [brands, setBrands] = useState<GeneralCustomerBrandItem[]>([])
   const [shops, setShops] = useState<GeneralCustomerShopItem[]>([])
   const [units, setUnits] = useState<GeneralCustomerUnitItem[]>([])
-  const [isLoading, setIsLoading] = useState(true)
+  const [isDirectoryLoading, setIsDirectoryLoading] = useState(true)
   const [queryInput, setQueryInput] = useSessionQueryState("general-customer-shops:queryInput", "")
   const [query, setQuery] = useSessionQueryState("general-customer-shops:query", "")
   const [dateRange, setDateRange] = useSessionQueryState("general-customer-shops:dateRange", () => {
@@ -98,8 +98,11 @@ export function GeneralCustomerShopsTab({ standalone = false }: GeneralCustomerS
   const [dateEndInput, setDateEndInput] = useSessionQueryState("general-customer-shops:dateEndInput", dateRange.end)
   const [refreshVersion, setRefreshVersion] = useState(0)
   const [balances, setBalances] = useState<Map<string, string>>(new Map())
-  const [loadError, setLoadError] = useState("")
-  const requestRef = useRef<AbortController | null>(null)
+  const [isBalanceLoading, setIsBalanceLoading] = useState(true)
+  const [balanceError, setBalanceError] = useState("")
+  const [directoryError, setDirectoryError] = useState("")
+  const [dateError, setDateError] = useState("")
+  const directoryRequestRef = useRef<AbortController | null>(null)
   const [selectedBrandId, setSelectedBrandId] = useSessionQueryState<number | null>("general-customer-shops:selectedBrandId", null)
 
   const [brandFormOpen, setBrandFormOpen] = useState(false)
@@ -142,82 +145,134 @@ export function GeneralCustomerShopsTab({ standalone = false }: GeneralCustomerS
   const [messageOpen, setMessageOpen] = useState(false)
   const [messageContent, setMessageContent] = useState({ title: "", description: "" })
 
-  const load = useCallback(async () => {
-    requestRef.current?.abort()
+  const loadDirectory = useCallback(async () => {
+    directoryRequestRef.current?.abort()
     const controller = new AbortController()
-    requestRef.current = controller
-    setIsLoading(true)
-    setLoadError("")
-    setBalances(new Map())
+    directoryRequestRef.current = controller
+    setIsDirectoryLoading(true)
+    setDirectoryError("")
     try {
-      const [brandResponse, shopResponse, unitResponse, balanceResponse] = await Promise.all([
+      const [brandResponse, shopResponse, unitResponse] = await Promise.all([
         listGeneralCustomerBrands(controller.signal),
         listGeneralCustomerShops(controller.signal),
         listGeneralCustomerUnits(controller.signal),
-        getGeneralCustomerBalances({ dateStart: dateRange.start, dateEnd: dateRange.end }, controller.signal),
       ])
       if (controller.signal.aborted) return
       setBrands(brandResponse.items)
       setShops(shopResponse.items)
       setUnits(unitResponse.items)
-      setBalances(new Map(balanceResponse.items.map((item) => [item.name, item.ending_balance])))
     } catch (error) {
       if (controller.signal.aborted) return
-      setBrands([])
-      setShops([])
-      setUnits([])
-      setLoadError(getErrorMessage(error))
+      setDirectoryError(getErrorMessage(error))
     } finally {
-      if (!controller.signal.aborted) setIsLoading(false)
+      if (!controller.signal.aborted) setIsDirectoryLoading(false)
     }
-  }, [dateRange.start, dateRange.end])
+  }, [])
 
   useEffect(() => {
     let active = true
-    queueMicrotask(() => { if (active) void load() })
-    return () => { active = false; requestRef.current?.abort() }
-  }, [load, refreshVersion])
+    queueMicrotask(() => { if (active) void loadDirectory() })
+    return () => { active = false; directoryRequestRef.current?.abort() }
+  }, [loadDirectory])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    queueMicrotask(async () => {
+      if (controller.signal.aborted) return
+      setIsBalanceLoading(true)
+      setBalanceError("")
+      try {
+        const response = await getGeneralCustomerBalances(
+          { dateStart: dateRange.start, dateEnd: dateRange.end }, controller.signal,
+        )
+        if (!controller.signal.aborted) {
+          setBalances(new Map(response.items.map((item) => [item.name, item.ending_balance])))
+          setIsBalanceLoading(false)
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return
+        setBalances(new Map())
+        setBalanceError(getErrorMessage(error))
+        setIsBalanceLoading(false)
+      }
+    })
+    return () => controller.abort()
+  }, [dateRange.start, dateRange.end, refreshVersion])
+
+  const refreshBalances = () => {
+    setIsBalanceLoading(true)
+    setBalanceError("")
+    setRefreshVersion((value) => value + 1)
+  }
+
+  const reload = async () => {
+    refreshBalances()
+    await loadDirectory()
+  }
 
   const submitQuery = () => {
     if (dateStartInput && dateEndInput && dateStartInput > dateEndInput) {
-      setLoadError("起始日期不能晚于截止日期")
+      setDateError("起始日期不能晚于截止日期")
       return
     }
+    const sameDates = dateStartInput === dateRange.start && dateEndInput === dateRange.end
+    setDateError("")
     setQuery(queryInput.trim())
     setDateRange({ start: dateStartInput, end: dateEndInput })
-    setRefreshVersion((value) => value + 1)
+    refreshBalances()
+    if (directoryError || (sameDates && !balanceError)) void loadDirectory()
   }
+
   const openLedger = (name: string) => {
     setLedgerQuery({ ...defaultLedgerQuery(), dateStartInput: dateRange.start, dateEndInput: dateRange.end, dateStart: dateRange.start, dateEnd: dateRange.end })
     setLedgerTargetName(name)
   }
   const balanceText = (...names: string[]) => {
-    if (isLoading) return "加载中…"
+    if (isBalanceLoading) return "加载中…"
     return formatBalanceTotal([...new Set(names)].map((name) => balances.get(name)))
   }
+
+  const shopsByBrand = useMemo(() => {
+    const groups = new Map<string, GeneralCustomerShopItem[]>()
+    for (const shop of shops) {
+      const group = groups.get(shop.customer_name)
+      if (group) group.push(shop)
+      else groups.set(shop.customer_name, [shop])
+    }
+    return groups
+  }, [shops])
+
+  const unitsByShop = useMemo(() => {
+    const groups = new Map<number, GeneralCustomerUnitItem[]>()
+    for (const unit of units) {
+      const group = groups.get(unit.shop_id)
+      if (group) group.push(unit)
+      else groups.set(unit.shop_id, [unit])
+    }
+    return groups
+  }, [units])
 
   const filteredBrands = useMemo(() => {
     const term = query.trim().toLowerCase()
     if (!term) return brands
-    return brands.filter((brand) => {
-      const brandShops = shops.filter((shop) => shop.customer_name === brand.name)
-      const brandUnits = brandShops.flatMap((shop) => units.filter((unit) => unit.shop_id === shop.id))
-      return [brand.name, ...brandShops.map((shop) => shop.shop_name), ...brandUnits.map((unit) => unit.unit_name)]
-        .some((value) => value.toLowerCase().includes(term))
-    })
-  }, [brands, query, shops, units])
+    return brands.filter((brand) =>
+      brand.name.toLowerCase().includes(term) ||
+      shopsByBrand.get(brand.name)?.some((shop) =>
+        shop.shop_name.toLowerCase().includes(term) ||
+        unitsByShop.get(shop.id)?.some((unit) => unit.unit_name.toLowerCase().includes(term)),
+      ),
+    )
+  }, [brands, query, shopsByBrand, unitsByShop])
   const activeBrand = useMemo(() => (
     filteredBrands.find((brand) => brand.id === selectedBrandId) ?? filteredBrands[0] ?? null
   ), [filteredBrands, selectedBrandId])
-  const visibleShops = useMemo(() => (
-    activeBrand ? shops.filter((shop) => shop.customer_name === activeBrand.name) : []
-  ), [activeBrand, shops])
+  const visibleShops = (activeBrand && shopsByBrand.get(activeBrand.name)) || []
 
   useEffect(() => {
-    if (isLoading) return
+    if (isDirectoryLoading || directoryError) return
     if (activeBrand && activeBrand.id !== selectedBrandId) setSelectedBrandId(activeBrand.id)
     if (!activeBrand && selectedBrandId !== null) setSelectedBrandId(null)
-  }, [activeBrand, isLoading, selectedBrandId, setSelectedBrandId])
+  }, [activeBrand, directoryError, isDirectoryLoading, selectedBrandId, setSelectedBrandId])
 
   const showMessage = (title: string, description: string) => {
     setMessageContent({ title, description })
@@ -225,7 +280,7 @@ export function GeneralCustomerShopsTab({ standalone = false }: GeneralCustomerS
   }
   const save = async (action: () => Promise<void>, setSaving: (value: boolean) => void, close: () => void) => {
     setSaving(true)
-    try { await action(); close(); await load() } catch (error) { showMessage("保存失败", getErrorMessage(error)) } finally { setSaving(false) }
+    try { await action(); close(); await reload() } catch (error) { showMessage("保存失败", getErrorMessage(error)) } finally { setSaving(false) }
   }
   const openBrand = (item?: GeneralCustomerBrandItem) => {
     setBrandFormMode(item ? "edit" : "create")
@@ -244,7 +299,7 @@ export function GeneralCustomerShopsTab({ standalone = false }: GeneralCustomerS
     setIsDeletingShop(true)
     try {
       const result = await deleteGeneralCustomerShop(deleteShopTarget.id)
-      await load()
+      await reload()
       setDeleteShopTarget(null)
       showMessage("操作成功", result.message)
     } catch (error) {
@@ -307,7 +362,7 @@ export function GeneralCustomerShopsTab({ standalone = false }: GeneralCustomerS
 
   const handleUnitDrop = async (shop: GeneralCustomerShopItem, targetId: number, placement: DropPlacement) => {
     if (isReordering || draggedUnitId === null || draggedUnitId === targetId) return
-    const shopUnits = units.filter((unit) => unit.shop_id === shop.id)
+    const shopUnits = unitsByShop.get(shop.id) ?? []
     const nextGroup = moveById(shopUnits, draggedUnitId, targetId, placement)
     setDraggedUnitId(null)
     setUnitDropTarget(null)
@@ -341,22 +396,24 @@ export function GeneralCustomerShopsTab({ standalone = false }: GeneralCustomerS
             onStartChange={setDateStartInput}
             onEndChange={setDateEndInput}
             actions={<>
-              <Button type="submit" size="lg" disabled={isLoading} className="cursor-pointer"><Search className="size-4" /><span>{isLoading ? "查询中…" : "查询"}</span></Button>
-              <Button type="button" size="lg" variant="outline" disabled={isLoading} className="cursor-pointer" onClick={() => {
-                setDateStartInput(""); setDateEndInput(""); setDateRange({ start: "", end: "" }); setRefreshVersion((value) => value + 1)
+              <Button type="submit" size="lg" disabled={isBalanceLoading && !directoryError} className="cursor-pointer"><Search className="size-4" /><span>{isBalanceLoading && !directoryError ? "查询中…" : "查询"}</span></Button>
+              <Button type="button" size="lg" variant="outline" disabled={isBalanceLoading && !directoryError} className="cursor-pointer" onClick={() => {
+                setDateStartInput(""); setDateEndInput(""); setDateError(""); setDateRange({ start: "", end: "" }); refreshBalances()
               }}><X className="size-4" /><span>清空日期</span></Button>
             </>}
           />
           <p className="text-xs text-muted-foreground">期末余额包含期初余额；店铺行汇总自身及下属单位余额，同名只计一次。点击店铺名称查看店铺自身账本，点击单位名称查看对应单位账本。</p>
-          {loadError && <p role="alert" className="text-sm text-destructive">{loadError}</p>}
+          {dateError && <p role="alert" className="text-sm text-destructive">{dateError}</p>}
+          {directoryError && <p role="alert" className="text-sm text-destructive">客户档案读取失败：{directoryError}</p>}
+          {balanceError && <p role="alert" className="text-sm text-destructive">期末余额读取失败：{balanceError}</p>}
         </form>
         <div className="grid gap-4 xl:grid-cols-[280px_minmax(0,1fr)]">
           <section className="surface-panel p-4">
             <div className="flex items-center justify-between gap-2"><p className="text-sm font-medium">品牌</p><Button size="sm" onClick={() => openBrand()} className="cursor-pointer"><Plus className="h-4 w-4" /><span className="ml-1">新增</span></Button></div>
             <form className="mt-3 flex gap-2" onSubmit={(event) => { event.preventDefault(); submitQuery() }}><div className="relative min-w-0 flex-1"><Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><Input value={queryInput} onChange={(event) => setQueryInput(event.target.value)} placeholder="搜索品牌、店铺或单位" className="pl-9" /></div>{(query || queryInput) && <Button type="button" variant="outline" size="icon" className="cursor-pointer" onClick={() => { setQuery(""); setQueryInput("") }}><X className="h-4 w-4" /></Button>}</form>
             <div className="mt-3 space-y-1.5">
-              {isLoading && <div className="py-10 text-center text-sm text-muted-foreground">加载中...</div>}
-              {!isLoading && filteredBrands.length === 0 && <div className="py-10 text-center text-sm text-muted-foreground">暂无品牌</div>}
+              {isDirectoryLoading && filteredBrands.length === 0 && <div className="py-10 text-center text-sm text-muted-foreground">加载中...</div>}
+              {!isDirectoryLoading && !directoryError && filteredBrands.length === 0 && <div className="py-10 text-center text-sm text-muted-foreground">暂无品牌</div>}
               {filteredBrands.map((brand) => (
                 <div key={brand.id} onDragOver={(event) => { if (draggedBrandId === null || draggedBrandId === brand.id) return; event.preventDefault(); const nextTarget = { id: brand.id, placement: dropPlacement(event) }; setBrandDropTarget((current) => current?.id === nextTarget.id && current.placement === nextTarget.placement ? current : nextTarget) }} onDrop={(event) => { event.preventDefault(); void handleBrandDrop(brand.id, brandDropTarget?.id === brand.id ? brandDropTarget.placement : "before") }} className={`group relative flex items-center gap-1 overflow-hidden rounded-xl border p-2 transition-all duration-150 ${brand.id === activeBrand?.id ? "border-foreground bg-muted/70" : "border-border bg-card"} ${draggedBrandId === brand.id ? "scale-[0.98] opacity-45" : ""} ${brandDropTarget?.id === brand.id && draggedBrandId !== brand.id ? brandDropTarget.placement === "before" ? "translate-y-2" : "-translate-y-2" : ""}`}>
                   {brandDropTarget?.id === brand.id && draggedBrandId !== brand.id && <span aria-hidden="true" className={`pointer-events-none absolute inset-x-2 z-10 h-0.5 rounded-full bg-primary shadow-sm ${brandDropTarget.placement === "before" ? "top-0" : "bottom-0"}`} />}
@@ -370,10 +427,10 @@ export function GeneralCustomerShopsTab({ standalone = false }: GeneralCustomerS
           <section className="surface-panel p-4">
             <div className="flex items-start justify-between gap-3"><div><p className="text-sm font-medium">{activeBrand?.name || "店铺与单位"}</p><p className="mt-1 text-xs text-muted-foreground">店铺下可维护实际往来单位</p></div><Button size="sm" disabled={!activeBrand} onClick={() => openShop()} className="cursor-pointer"><Plus className="h-4 w-4" /><span className="ml-1.5">新增店铺</span></Button></div>
             <div className="mt-3 space-y-3">
-              {!isLoading && !activeBrand && <div className="py-10 text-center text-sm text-muted-foreground">请选择品牌</div>}
-              {!isLoading && activeBrand && visibleShops.length === 0 && <div className="py-10 text-center text-sm text-muted-foreground">该品牌暂无店铺</div>}
+              {!isDirectoryLoading && !directoryError && !activeBrand && <div className="py-10 text-center text-sm text-muted-foreground">请选择品牌</div>}
+              {!isDirectoryLoading && !directoryError && activeBrand && visibleShops.length === 0 && <div className="py-10 text-center text-sm text-muted-foreground">该品牌暂无店铺</div>}
               {visibleShops.map((shop) => {
-                const shopUnits = units.filter((unit) => unit.shop_id === shop.id)
+                const shopUnits = unitsByShop.get(shop.id) ?? []
                 const isShopUnitsCollapsed = collapsedShopIds.has(shop.id)
                 return (
                   <div key={shop.id} onDragOver={(event) => { if (draggedShopId === null || draggedShopId === shop.id) return; event.preventDefault(); const nextTarget = { id: shop.id, placement: dropPlacement(event) }; setShopDropTarget((current) => current?.id === nextTarget.id && current.placement === nextTarget.placement ? current : nextTarget) }} onDrop={(event) => { event.preventDefault(); void handleShopDrop(shop.id, shopDropTarget?.id === shop.id ? shopDropTarget.placement : "before") }} className={`relative overflow-hidden rounded-lg border bg-card transition-all duration-150 ${draggedShopId === shop.id ? "scale-[0.99] opacity-45" : "border-border"} ${shopDropTarget?.id === shop.id && draggedShopId !== shop.id ? shopDropTarget.placement === "before" ? "translate-y-2 border-t-2 border-t-primary" : "-translate-y-2 border-b-2 border-b-primary" : ""}`}>
@@ -391,10 +448,10 @@ export function GeneralCustomerShopsTab({ standalone = false }: GeneralCustomerS
       <Dialog open={brandFormOpen} onOpenChange={setBrandFormOpen}><DialogContent className="max-w-md"><DialogHeader><DialogTitle>{brandFormMode === "create" ? "新增品牌" : "编辑品牌"}</DialogTitle></DialogHeader><div className="space-y-1.5 py-2"><Label>品牌名称 *</Label><Input value={brandName} onChange={(event) => setBrandName(event.target.value)} /></div><DialogFooter><Button variant="outline" className="cursor-pointer" onClick={() => setBrandFormOpen(false)} disabled={isSavingBrand}>取消</Button><Button className="cursor-pointer" disabled={isSavingBrand} onClick={() => { const name = brandName.trim(); if (!name) return showMessage("保存失败", "品牌名称不能为空"); void save(async () => { if (brandFormMode === "create") await createGeneralCustomerBrand({ name }); else if (editingBrandId !== null) await updateGeneralCustomerBrand(editingBrandId, { name }) }, setIsSavingBrand, () => setBrandFormOpen(false)) }}>{isSavingBrand ? "保存中..." : "保存"}</Button></DialogFooter></DialogContent></Dialog>
       <Dialog open={shopFormOpen} onOpenChange={setShopFormOpen}><DialogContent className="max-w-md"><DialogHeader><DialogTitle>{shopFormMode === "create" ? "新增店铺" : "编辑店铺"}</DialogTitle></DialogHeader><div className="space-y-4 py-2"><div className="space-y-1.5"><Label>所属品牌 *</Label><Input value={shopForm.customer_name} disabled /></div><div className="space-y-1.5"><Label>店铺名称 *</Label><Input value={shopForm.shop_name} onChange={(event) => setShopForm((current) => ({ ...current, shop_name: event.target.value }))} /></div></div><DialogFooter><Button variant="outline" className="cursor-pointer" onClick={() => setShopFormOpen(false)} disabled={isSavingShop}>取消</Button><Button className="cursor-pointer" disabled={isSavingShop} onClick={() => { const shop_name = shopForm.shop_name.trim(); if (!shop_name) return showMessage("保存失败", "店铺名称不能为空"); void save(async () => { const payload = { ...shopForm, shop_name }; if (shopFormMode === "create") await createGeneralCustomerShop(payload); else if (editingShopId !== null) await updateGeneralCustomerShop(editingShopId, payload) }, setIsSavingShop, () => setShopFormOpen(false)) }}>{isSavingShop ? "保存中..." : "保存"}</Button></DialogFooter></DialogContent></Dialog>
       <Dialog open={unitFormOpen} onOpenChange={setUnitFormOpen}><DialogContent className="max-w-md"><DialogHeader><DialogTitle>{unitFormMode === "create" ? "新增单位" : "编辑单位"}</DialogTitle></DialogHeader><div className="space-y-4 py-2"><div className="space-y-1.5"><Label>单位名称 *</Label><Input value={unitForm.unit_name} onChange={(event) => setUnitForm((current) => ({ ...current, unit_name: event.target.value }))} /></div></div><DialogFooter><Button variant="outline" className="cursor-pointer" onClick={() => setUnitFormOpen(false)} disabled={isSavingUnit}>取消</Button><Button className="cursor-pointer" disabled={isSavingUnit} onClick={() => { const unit_name = unitForm.unit_name.trim(); if (!unit_name) return showMessage("保存失败", "单位名称不能为空"); void save(async () => { const payload = { ...unitForm, unit_name }; if (unitFormMode === "create") await createGeneralCustomerUnit(payload); else if (editingUnitId !== null) await updateGeneralCustomerUnit(editingUnitId, payload) }, setIsSavingUnit, () => setUnitFormOpen(false)) }}>{isSavingUnit ? "保存中..." : "保存"}</Button></DialogFooter></DialogContent></Dialog>
-      <ConfirmDialog open={deleteBrandTarget !== null} title="确认删除" description={`确定删除品牌 ${deleteBrandTarget?.name}？`} confirmLabel={isDeletingBrand ? "删除中..." : "删除"} variant="destructive" onConfirm={() => { if (!deleteBrandTarget) return; setIsDeletingBrand(true); void deleteGeneralCustomerBrand(deleteBrandTarget.id).then(load).then(() => setDeleteBrandTarget(null)).catch((error) => showMessage("删除失败", getErrorMessage(error))).finally(() => setIsDeletingBrand(false)) }} onCancel={() => setDeleteBrandTarget(null)} />
+      <ConfirmDialog open={deleteBrandTarget !== null} title="确认删除" description={`确定删除品牌 ${deleteBrandTarget?.name}？`} confirmLabel={isDeletingBrand ? "删除中..." : "删除"} variant="destructive" onConfirm={() => { if (!deleteBrandTarget) return; setIsDeletingBrand(true); void deleteGeneralCustomerBrand(deleteBrandTarget.id).then(reload).then(() => setDeleteBrandTarget(null)).catch((error) => showMessage("删除失败", getErrorMessage(error))).finally(() => setIsDeletingBrand(false)) }} onCancel={() => setDeleteBrandTarget(null)} />
       <ConfirmDialog open={deleteShopTarget !== null} title={deleteShopTarget?.has_history ? "确认停用" : "确认删除"} description={deleteShopTarget?.has_history ? `店铺 ${deleteShopTarget.shop_name} 已有历史业务。停用后保留店铺、下属单位、历史单据和查账入口，但不能再用于新增业务。` : `确定删除店铺 ${deleteShopTarget?.shop_name}？其下单位会一起删除；如果已有历史业务，系统会改为停用并保留查账入口。`} confirmLabel={isDeletingShop ? "处理中..." : deleteShopTarget?.has_history ? "停用" : "删除"} variant={deleteShopTarget?.has_history ? "default" : "destructive"} onConfirm={() => { void handleShopRemoval() }} onCancel={() => setDeleteShopTarget(null)} />
-      <ConfirmDialog open={enableShopTarget !== null} title="确认启用" description={`启用店铺 ${enableShopTarget?.shop_name} 后，该店铺及下属单位可以重新用于新增业务。`} confirmLabel={isEnablingShop ? "启用中..." : "启用"} onConfirm={() => { if (!enableShopTarget) return; setIsEnablingShop(true); void setGeneralCustomerShopStatus(enableShopTarget.id, true).then(load).then(() => setEnableShopTarget(null)).catch((error) => showMessage("启用失败", getErrorMessage(error))).finally(() => setIsEnablingShop(false)) }} onCancel={() => setEnableShopTarget(null)} />
-      <ConfirmDialog open={deleteUnitTarget !== null} title="确认删除" description={`确定删除单位 ${deleteUnitTarget?.unit_name}？此操作不可撤销。`} confirmLabel={isDeletingUnit ? "删除中..." : "删除"} variant="destructive" onConfirm={() => { if (!deleteUnitTarget) return; setIsDeletingUnit(true); void deleteGeneralCustomerUnit(deleteUnitTarget.id).then(load).then(() => setDeleteUnitTarget(null)).catch((error) => showMessage("删除失败", getErrorMessage(error))).finally(() => setIsDeletingUnit(false)) }} onCancel={() => setDeleteUnitTarget(null)} />
+      <ConfirmDialog open={enableShopTarget !== null} title="确认启用" description={`启用店铺 ${enableShopTarget?.shop_name} 后，该店铺及下属单位可以重新用于新增业务。`} confirmLabel={isEnablingShop ? "启用中..." : "启用"} onConfirm={() => { if (!enableShopTarget) return; setIsEnablingShop(true); void setGeneralCustomerShopStatus(enableShopTarget.id, true).then(reload).then(() => setEnableShopTarget(null)).catch((error) => showMessage("启用失败", getErrorMessage(error))).finally(() => setIsEnablingShop(false)) }} onCancel={() => setEnableShopTarget(null)} />
+      <ConfirmDialog open={deleteUnitTarget !== null} title="确认删除" description={`确定删除单位 ${deleteUnitTarget?.unit_name}？此操作不可撤销。`} confirmLabel={isDeletingUnit ? "删除中..." : "删除"} variant="destructive" onConfirm={() => { if (!deleteUnitTarget) return; setIsDeletingUnit(true); void deleteGeneralCustomerUnit(deleteUnitTarget.id).then(reload).then(() => setDeleteUnitTarget(null)).catch((error) => showMessage("删除失败", getErrorMessage(error))).finally(() => setIsDeletingUnit(false)) }} onCancel={() => setDeleteUnitTarget(null)} />
       <MessageDialog open={messageOpen} title={messageContent.title} description={messageContent.description} onClose={() => setMessageOpen(false)} />
       <CounterpartyLedgerDialog key={ledgerTargetName || "closed"} queryState={ledgerQuery} onQueryChange={setLedgerQuery} open={ledgerTargetName !== null} counterpartyType="customer" name={ledgerTargetName || ""} onOpenChange={(open) => { if (!open) setLedgerTargetName(null) }} />
       <OperationLogDialog module="general_customer" title="一般客户操作日志" open={operationLogOpen} onOpenChange={setOperationLogOpen} />

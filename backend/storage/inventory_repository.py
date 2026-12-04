@@ -2723,22 +2723,38 @@ class InventoryRepository:
         elif date_start:
             # Opening + in-period amounts cover all dated records when no end is set.
             conditions.append(record.c.date_value.is_not(None))
-        matching_records = select(record.c.id).where(*conditions)
-        detail_amount = (
-            select(detail.c.document_id, func.coalesce(func.sum(detail.c.amount), 0).label("amount"))
-            .where(detail.c.document_id.in_(matching_records))
-            .group_by(detail.c.document_id).subquery()
-        )
-        amount = func.abs(func.coalesce(detail_amount.c.amount, record.c.amount, 0))
+        matching_records = select(record.c.id, record.c.supplier, record.c.document_type, record.c.amount).where(*conditions)
+        if self.engine.dialect.name == "postgresql":
+            # Visit nearby detail index ranges together and aggregate one document
+            # at a time instead of spilling a multi-million-row hash aggregate.
+            matching = matching_records.order_by(record.c.id).subquery()
+            detail_amount = (
+                select(func.coalesce(func.sum(detail.c.amount), 0).label("amount"))
+                .where(detail.c.document_id == matching.c.id)
+                .group_by(detail.c.document_id)
+                .lateral()
+            )
+            source = matching.outerjoin(detail_amount, true())
+        else:
+            matching = matching_records.cte("general_customer_balance_documents")
+            detail_amount = (
+                select(detail.c.document_id, func.coalesce(func.sum(detail.c.amount), 0).label("amount"))
+                .where(detail.c.document_id.in_(select(matching.c.id)))
+                .group_by(detail.c.document_id)
+                .subquery()
+            )
+            source = matching.outerjoin(detail_amount, detail_amount.c.document_id == matching.c.id)
+
+        # A document without detail rows falls back to its header. A document
+        # with detail rows whose amounts are all NULL contributes zero.
+        amount = func.abs(func.coalesce(detail_amount.c.amount, matching.c.amount, 0))
         signed_amount = case(
-            (record.c.document_type.in_(CUSTOMER_LEDGER_INCREASE_TYPES), amount),
-            (record.c.document_type.in_(CUSTOMER_LEDGER_DECREASE_TYPES), -amount),
-            else_=0,
+            (matching.c.document_type.in_(CUSTOMER_LEDGER_INCREASE_TYPES), amount),
+            else_=-amount,
         )
         totals = (
-            select(record.c.supplier.label("name"), func.sum(signed_amount).label("balance"))
-            .outerjoin(detail_amount, detail_amount.c.document_id == record.c.id)
-            .where(*conditions).group_by(record.c.supplier).subquery()
+            select(matching.c.supplier.label("name"), func.sum(signed_amount).label("balance"))
+            .select_from(source).group_by(matching.c.supplier).subquery()
         )
         statement = (
             select(names.c.name, func.coalesce(totals.c.balance, 0).label("balance"))

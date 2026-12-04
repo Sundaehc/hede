@@ -678,6 +678,7 @@ export function ProductAdminPage() {
           }}
           onSaved={handleSaved}
           brands={productArchiveBrands}
+          showCost={canViewProductCost}
         />
 
         <OperationLogDialog

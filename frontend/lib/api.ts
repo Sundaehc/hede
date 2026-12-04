@@ -2744,6 +2744,25 @@ export type InventoryDetailUnitPriceOption = {
   count: number
 }
 
+export type InventoryDetailArchivePriceOption = {
+  id: string
+  label: string
+  value: string
+}
+
+export function listInventoryDetailArchivePriceOptions(
+  documentId: number,
+  detailId: number,
+  productCode: string,
+  signal?: AbortSignal,
+) {
+  const search = new URLSearchParams({ product_code: productCode })
+  return request<{ items: InventoryDetailArchivePriceOption[]; message?: string }>(
+    `/inventory/${documentId}/details/${detailId}/archive-price-options?${search}`,
+    { signal, cache: "no-store" },
+  )
+}
+
 export function listInventoryDetailUnitPriceOptions(
   documentId: number,
   params?: { search?: string; limit?: number }

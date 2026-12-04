@@ -1030,14 +1030,16 @@ class ProductRepository:
         with self.engine.connect() as connection:
             return [dict(row) for row in connection.execute(statement).mappings()]
 
-    def get_product(self, brand: str, product_id: int, *, connection=None, for_update: bool = False) -> dict[str, object] | None:
+    def get_product(
+        self, brand: str, product_id: int, *, connection=None, for_update: bool = False,
+        include_deleted: bool = False,
+    ) -> dict[str, object] | None:
         table = self._table_for_brand(brand)
-        statement = (
-            select(table)
-            .where(table.c.id == product_id)
-            .where(table.c.deleted_at.is_(None))
-            .where(not_excluded_sku_condition(table.c.sku, table.c.original_sku))
+        statement = select(table).where(
+            table.c.id == product_id, not_excluded_sku_condition(table.c.sku, table.c.original_sku),
         )
+        if not include_deleted:
+            statement = statement.where(table.c.deleted_at.is_(None))
         if for_update:
             statement = statement.with_for_update()
         if connection is not None:

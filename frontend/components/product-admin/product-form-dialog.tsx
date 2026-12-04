@@ -21,7 +21,7 @@ import { Label } from "@/components/ui/label"
 import { Select } from "@/components/ui/select"
 import { ApiError, createProduct, listProductAuxiliaryOptions, listProductColorBarcodes, listSizeGroupOptions, listSuppliersByBrand, lookupImage, updateProduct, type SupplierItem } from "@/lib/api"
 import { PRODUCT_ARCHIVE_BRANDS, type ProductArchiveBrand, type ProductArchiveRecordBrandKey } from "@/lib/brands"
-import { ALL_PRODUCT_FIELDS, BARCODE_BUILD_RULE_OPTIONS, FIELD_LABELS, SEASON_OPTIONS, getProductFieldGroups, getProductFieldLabel } from "@/lib/fields"
+import { ALL_PRODUCT_FIELDS, BARCODE_BUILD_RULE_OPTIONS, FIELD_LABELS, NI_COST_FIELDS, SEASON_OPTIONS, getProductFieldGroups, getProductFieldLabel, getProductFieldValue, isProductCostField } from "@/lib/fields"
 import type { ImageLookupStatusState, ProductAuxiliaryOptionGroup, ProductColorBarcodeItem, ProductFormValues, ProductListItem, ProductMutationPayload, SizeGroup } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import type { PostedProductChangeWarning } from "@/lib/posted-product-change"
@@ -33,6 +33,7 @@ type ProductFormDialogProps = {
   onOpenChange: (open: boolean) => void
   onSaved: () => void | Promise<void>
   open: boolean
+  showCost?: boolean
 }
 
 const PAYLOAD_FIELDS = [...ALL_PRODUCT_FIELDS, "image_path"] as const
@@ -183,7 +184,7 @@ function toFormValues(item?: ProductListItem | null): ProductFormValues {
 
   const base = Object.fromEntries(
     PAYLOAD_FIELDS.map((f) => {
-      const raw = (item as Record<string, unknown>)[f]
+      const raw = f === "female_cost" || f === "male_cost" ? getProductFieldValue(item, f) : item[f]
       if (raw == null) return [f, ""]
       if (typeof raw === "object") return [f, raw]
       return [f, String(raw)]
@@ -200,7 +201,7 @@ function toFormValues(item?: ProductListItem | null): ProductFormValues {
   } as ProductFormValues
 }
 
-function toPayload(values: ProductFormValues): ProductMutationPayload {
+function toPayload(values: ProductFormValues, showCost: boolean): ProductMutationPayload {
   const normalize = (value: string) => {
     const trimmed = value.trim()
     return trimmed.length > 0 ? trimmed : null
@@ -212,6 +213,7 @@ function toPayload(values: ProductFormValues): ProductMutationPayload {
     "image_path",
   ]
   for (const field of payloadFields) {
+    if (values.brand === "ni" && !showCost && isProductCostField(field)) continue
     const value = values[field as keyof ProductFormValues]
     if (typeof value === "string") {
       payload[field] = normalize(value)
@@ -223,7 +225,7 @@ function toPayload(values: ProductFormValues): ProductMutationPayload {
   return payload as ProductMutationPayload
 }
 
-export function ProductFormDialog({ brands = PRODUCT_ARCHIVE_BRANDS, item, mode, onOpenChange, onSaved, open }: ProductFormDialogProps) {
+export function ProductFormDialog({ brands = PRODUCT_ARCHIVE_BRANDS, item, mode, onOpenChange, onSaved, open, showCost = true }: ProductFormDialogProps) {
   const initialValues = useMemo(() => toFormValues(item), [item])
   const [values, setValues] = useState<ProductFormValues>(initialValues)
   const [brandError, setBrandError] = useState<string | null>(null)
@@ -529,6 +531,15 @@ export function ProductFormDialog({ brands = PRODUCT_ARCHIVE_BRANDS, item, mode,
       return
     }
     setMarketPriceError(null)
+    if (values.brand === "ni" && showCost) {
+      for (const field of NI_COST_FIELDS) {
+        const value = values[field].trim()
+        if (value && (!/^\d+(?:\.\d{1,2})?$/.test(value) || Number(value) < 0.01 || Number(value) > 99999999.99)) {
+          setSubmitError(`${FIELD_LABELS[field]}须为 0.01 至 99999999.99 的数字，最多两位小数`)
+          return
+        }
+      }
+    }
     setIsSaving(true)
 
     try {
@@ -540,7 +551,7 @@ export function ProductFormDialog({ brands = PRODUCT_ARCHIVE_BRANDS, item, mode,
         finalValues.color_code = finalValues.sku.trim().slice(-4)
       }
 
-      const payload = toPayload(finalValues)
+      const payload = toPayload(finalValues, showCost)
 
       if (mode === "create") {
         await createProduct(values.brand, payload)
@@ -682,7 +693,10 @@ export function ProductFormDialog({ brands = PRODUCT_ARCHIVE_BRANDS, item, mode,
                 </div>
 
                 {getProductFieldGroups(values.brand).map((group) => {
-                  const fields = group.fields.filter((f) => f !== "sku" && f !== "original_sku")
+                  const fields = group.fields.filter((field) =>
+                    field !== "sku" && field !== "original_sku" &&
+                    (values.brand !== "ni" || showCost || !isProductCostField(field)),
+                  )
                   return (
                     <div key={group.label}>
                       <p className="mb-2 text-xs font-medium text-muted-foreground">{group.label}</p>
@@ -783,6 +797,7 @@ export function ProductFormDialog({ brands = PRODUCT_ARCHIVE_BRANDS, item, mode,
                                 id={`product-form-${field}`}
                                 value={values[field as keyof ProductFormValues] as string}
                                 placeholder={`请输入${getProductFieldLabel(field, values.brand)}`}
+                                inputMode={field === "female_cost" || field === "male_cost" ? "decimal" : undefined}
                                 onChange={(event) => handleFieldChange(field as keyof ProductFormValues, event.target.value)}
                                 autoComplete="off"
                                 spellCheck={false}
@@ -810,7 +825,7 @@ export function ProductFormDialog({ brands = PRODUCT_ARCHIVE_BRANDS, item, mode,
                   </div>
                 </div>
 
-                {submitError ? <p className="text-sm text-destructive">{submitError}</p> : null}
+                {submitError ? <p role="alert" className="text-sm text-destructive">{submitError}</p> : null}
               </div>
             </div>
           </form>

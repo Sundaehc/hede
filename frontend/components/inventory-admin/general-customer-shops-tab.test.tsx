@@ -179,13 +179,27 @@ test("cleared dates query all history and are also cleared in the opened ledger"
   expect(screen.getByText("账本区间： 至")).toBeInTheDocument()
 })
 
-test("balance failures are reported and cannot be mistaken for zero balances", async () => {
-  api.getGeneralCustomerBalances.mockRejectedValueOnce(new Error("余额读取失败"))
+test("shows the directory before balances and keeps it usable if balances fail", async () => {
+  let rejectBalances!: (reason: Error) => void
+  api.getGeneralCustomerBalances.mockReturnValueOnce(new Promise((_, reject) => { rejectBalances = reject }))
   render(<GeneralCustomerShopsTab />)
-  expect(await screen.findByRole("alert")).toHaveTextContent("余额读取失败")
-  expect(screen.queryByLabelText("单位 测试单位期末余额")).not.toBeInTheDocument()
+
+  const unit = await screen.findByRole("button", { name: "测试单位" })
+  const balance = screen.getByLabelText("单位 测试单位期末余额")
+  expect(balance).toHaveTextContent("加载中…")
+  fireEvent.click(unit)
+  expect(screen.getByText("查账：测试单位")).toBeInTheDocument()
+
+  await act(async () => rejectBalances(new Error("余额查询超时")))
+  expect(screen.getByRole("alert")).toHaveTextContent("期末余额读取失败：余额查询超时")
+  expect(unit).toBeInTheDocument()
+  expect(balance).toHaveTextContent("—")
+
   fireEvent.click(screen.getByRole("button", { name: "查询" }))
-  expect(await screen.findByText("测试单位")).toBeInTheDocument()
+  await waitFor(() => expect(balance).toHaveTextContent("-1,234.50"))
+  expect(api.listGeneralCustomerBrands).toHaveBeenCalledTimes(1)
+  expect(api.listGeneralCustomerShops).toHaveBeenCalledTimes(1)
+  expect(api.listGeneralCustomerUnits).toHaveBeenCalledTimes(1)
 })
 
 test("ignores an old balance response after leaving and reopening the page", async () => {

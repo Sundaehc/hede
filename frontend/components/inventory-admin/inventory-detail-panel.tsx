@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { AccountSubjectSelect } from "@/components/inventory-admin/account-subject-select"
+import { ArchiveUnitPriceMenu } from "@/components/inventory-admin/archive-unit-price-menu"
 import { SizeGroupSelect } from "@/components/inventory-admin/size-group-select"
 import {
   Dialog,
@@ -471,6 +472,7 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
   const [candidateOpen, setCandidateOpen] = useState(false)
   const [editingId, setEditingId] = useState<number | null>(null)
   const [isSaving, setIsSaving] = useState(false)
+  const priceArchiveCode = (formData.product_code || "").trim()
   const [subjects, setSubjects] = useState<InventoryAccountSubject[]>([])
   const [sizeGroups, setSizeGroups] = useState<SizeGroup[]>([])
 
@@ -734,6 +736,7 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
 
   const openCreate = () => {
     setFormError("")
+    setIsLookupLoading(false)
     setFormMode("create")
     setFormData({ ...EMPTY_DETAIL })
     setSizeQuantities({})
@@ -750,6 +753,7 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
 
   const openEdit = (item: InventoryDetail) => {
     setFormError("")
+    setIsLookupLoading(false)
     setFormMode("edit")
     setEditingId(item.id)
     setFormData({
@@ -787,6 +791,7 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
     lookupInputVersionRef.current += 1
     lookupSourceCodeRef.current = value
     lookupReasonRef.current = "code"
+    if (!isPurchaseOrder && formMode === "edit") setIsLookupLoading(Boolean(value.trim()))
     setLookupToken((token) => token + 1)
     setSizeQuantities({})
     setPurchaseSizeRange("")
@@ -823,6 +828,14 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
     setPurchaseSizeColumns(sizeLabels)
     setSizeQuantities({})
     setFormData((prev) => ({ ...prev, quantity: "", amount: "" }))
+  }
+
+  const changeUnitPrice = (price: string) => {
+    setFormData((prev) => ({
+      ...prev,
+      unit_price: price,
+      amount: computeAmount(prev.quantity || "", price),
+    }))
   }
 
   const handleSave = async () => {
@@ -2135,19 +2148,27 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="detail-unit-price">单价</Label>
-                <Input
-                  id="detail-unit-price"
-                  type="number"
-                  step="0.01"
-                  value={formData.unit_price || ""}
-                  onChange={(e) => {
-                    const price = e.target.value
-                    const qty = formData.quantity || ""
-                    const amount = computeAmount(qty, price)
-                    setFormData((prev) => ({ ...prev, unit_price: price, amount }))
-                  }}
-                  placeholder="0.00"
-                />
+                <div className="flex flex-wrap gap-2">
+                  <Input
+                    id="detail-unit-price"
+                    type="number"
+                    step="0.01"
+                    value={formData.unit_price || ""}
+                    onChange={(event) => changeUnitPrice(event.target.value)}
+                    placeholder="0.00"
+                    className="min-w-20 flex-1"
+                  />
+                  {formMode === "edit" && documentId !== null && editingId !== null && (
+                    <ArchiveUnitPriceMenu
+                      key={`${documentId}:${editingId}:${priceArchiveCode}`}
+                      documentId={documentId}
+                      detailId={editingId}
+                      productCode={priceArchiveCode}
+                      disabled={!priceArchiveCode || isLookupLoading || isSaving || readOnly}
+                      onSelect={changeUnitPrice}
+                    />
+                  )}
+                </div>
               </div>
             </div>
             <div className="space-y-1.5">

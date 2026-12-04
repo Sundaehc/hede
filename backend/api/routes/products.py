@@ -34,7 +34,15 @@ from domain.product_archive_identity_schema import (
     PURCHASE_PRODUCT_SYNC_FIELDS,
     product_sync_fields_changed,
 )
-from domain.ni_gendered_costs import FEMALE_KEY, MALE_KEY, GENDER_COSTS_FIELD, normalize_gender_costs
+from domain.ni_gendered_costs import (
+    FEMALE_KEY,
+    MALE_KEY,
+    GENDER_COSTS_FIELD,
+    NI_COST_FIELDS,
+    ni_cost_values,
+    normalize_gender_costs,
+    store_ni_cost_values,
+)
 from domain.excluded_skus import is_excluded_sku
 from domain.product_archive_features import has_womens_product_style_fields
 from domain.posted_product_change import posted_product_changes, posted_product_change_warning
@@ -90,7 +98,42 @@ def _with_brand_and_image(
             else None
         ),
     }
+    if brand == "ni" and include_cost:
+        result.update(ni_cost_values(item))
     return result if include_cost else redact_product_cost_item(result)
+
+
+def _product_write_record(request: Request, body: ProductWriteRequest, existing: dict | None = None) -> dict:
+    payload = body.payload
+    submitted_prices = payload.model_fields_set & NI_COST_FIELDS.keys()
+    include_cost = request_can_view_product_cost(request)
+    if submitted_prices and not include_cost:
+        raise HTTPException(status_code=403, detail="没有维护工厂出货价的权限")
+    metadata = (
+        {field: existing[field] for field in ("source_workbook", "source_sheet", "source_row_number")}
+        if existing is not None else None
+    )
+    record = build_admin_record(body.brand, payload.model_dump(exclude=NI_COST_FIELDS.keys()), existing_metadata=metadata)
+    if existing is not None:
+        record["extra_fields"] = filter_extra_fields(existing.get("extra_fields"))
+        if (
+            body.brand == "ni" and include_cost and "cost" in payload.model_fields_set
+            and GENDER_COSTS_FIELD in (record["extra_fields"] or {})
+            and record["cost"] != existing.get("cost")
+        ):
+            raise HTTPException(status_code=400, detail="该 NI 商品已分价，请分别维护女码和男码出货价")
+    if body.brand == "ni":
+        if submitted_prices or "cost" not in payload.model_fields_set or not include_cost:
+            # Keep the existing cost column out of the legacy price-sync trigger.
+            record["cost"] = existing.get("cost") if existing is not None else None
+        if not include_cost:
+            record["cost_price"] = existing.get("cost_price") if existing is not None else None
+        store_ni_cost_values(record, {field: getattr(payload, field) for field in submitted_prices}, existing=existing)
+    return record
+
+
+def _product_with_prices(item: dict, brand: str) -> dict:
+    return {**item, "brand": brand, **(ni_cost_values(item) if brand == "ni" else {})}
 
 
 def _validate_size_group(request: Request, size_range: object) -> None:
@@ -483,7 +526,7 @@ def product_quality_report_file(
 def create_product(request: Request, body: ProductWriteRequest):
     if not request.app.state.repository.is_product_archive_brand(body.brand):
         raise HTTPException(status_code=400, detail=f"Invalid brand: {body.brand}")
-    record = build_admin_record(body.brand, body.payload.model_dump(exclude_none=False))
+    record = _product_write_record(request, body)
     _validate_size_group(request, record.get("size_range"))
     if is_excluded_sku(record.get("sku"), record.get("original_sku")):
         raise HTTPException(status_code=400, detail="该货号已在永久排除清单中")
@@ -503,9 +546,12 @@ def create_product(request: Request, body: ProductWriteRequest):
         entity_id=label,
         entity_label=label,
         summary=f"新增商品 {label}",
-        after_data={**item, "brand": body.brand},
+        after_data=_product_with_prices(item, body.brand),
     )
-    return {"item": {**item, "brand": body.brand}, "message": "Product created"}
+    response_item = _product_with_prices(item, body.brand)
+    if not request_can_view_product_cost(request):
+        response_item = redact_product_cost_item(response_item)
+    return {"item": response_item, "message": "Product created"}
 
 
 @router.put("/products/{brand}/{product_id}")
@@ -521,15 +567,7 @@ def update_product(request: Request, brand: ProductArchiveBrandKey, product_id: 
         existing = repository.get_product(brand, product_id, connection=connection, for_update=True)
         if existing is None:
             raise HTTPException(status_code=404, detail="Product not found")
-        record = build_admin_record(
-            brand,
-            body.payload.model_dump(exclude_none=False),
-            existing_metadata={
-                "source_workbook": existing["source_workbook"],
-                "source_sheet": existing["source_sheet"],
-                "source_row_number": existing["source_row_number"],
-            },
-        )
+        record = _product_write_record(request, body, existing)
         if "international_code" not in body.payload.model_fields_set:
             record["international_code"] = existing.get("international_code")
         if "remark" not in body.payload.model_fields_set:
@@ -537,7 +575,6 @@ def update_product(request: Request, brand: ProductArchiveBrandKey, product_id: 
         if "market_price" in record and "market_price" not in body.payload.model_fields_set:
             record["market_price"] = existing.get("market_price")
         _validate_size_group(request, record.get("size_range"))
-        record["extra_fields"] = filter_extra_fields(existing.get("extra_fields"))
         if is_excluded_sku(record.get("sku"), record.get("original_sku")):
             raise HTTPException(status_code=400, detail="该货号已在永久排除清单中")
         guarded_changes = posted_product_changes(existing, record)
@@ -597,7 +634,16 @@ def update_product(request: Request, brand: ProductArchiveBrandKey, product_id: 
             **PRODUCT_FIELD_LABELS,
             "upper_height": "鞋帮高度",
         }
-    changes = build_changed_fields(existing, item, field_labels)
+    before_data = _product_with_prices(existing, brand)
+    after_data = _product_with_prices(item, brand)
+    changes = build_changed_fields(before_data, after_data, field_labels)
+    if brand == "ni":
+        before_extra = dict(existing.get("extra_fields") or {})
+        after_extra = dict(item.get("extra_fields") or {})
+        before_extra.pop(GENDER_COSTS_FIELD, None)
+        after_extra.pop(GENDER_COSTS_FIELD, None)
+        if before_extra == after_extra:
+            changes = [change for change in changes if change["field"] != "extra_fields"]
     sync_summary = ""
     if document_product_sync["details"]:
         sync_summary = (
@@ -613,11 +659,13 @@ def update_product(request: Request, brand: ProductArchiveBrandKey, product_id: 
         entity_label=label,
         summary=f"{summarize_changes('编辑商品', label, changes)}{sync_summary}",
         changed_fields=changes,
-        before_data={**existing, "brand": brand},
-        after_data={**item, "brand": brand},
+        before_data=before_data,
+        after_data=after_data,
     )
+    if not request_can_view_product_cost(request):
+        after_data = redact_product_cost_item(after_data)
     return {
-        "item": {**item, "brand": brand},
+        "item": after_data,
         "purchase_order_sync": purchase_order_sync,
         "document_product_sync": document_product_sync,
         "message": (

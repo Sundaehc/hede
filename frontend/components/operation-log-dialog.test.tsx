@@ -33,6 +33,32 @@ const logItem: OperationLogItem = {
 beforeEach(() => mockListOperationLogs.mockReset())
 afterEach(cleanup)
 
+test("shows changed NI size prices in the import details", async () => {
+  mockListOperationLogs.mockResolvedValue({
+    items: [{
+      ...logItem,
+      module: "product",
+      action: "import",
+      entity_type: "product_import",
+      after_data: {
+        updated_items: [{
+          sku: "NI-001",
+          female_cost: { before: "178", after: "180" },
+          male_cost: { before: "190", after: "190" },
+        }],
+      },
+    }],
+    total: 1,
+    page: 1,
+    page_size: 20,
+  })
+
+  render(<OperationLogDialog module="product" open title="商品操作日志" onOpenChange={vi.fn()} />)
+  const details = (await screen.findByText("查看导入明细（1）")).closest("details")!
+  expect(within(details).getByText("女码出货价").parentElement).toHaveTextContent("178 → 180")
+  expect(within(details).queryByText("男码出货价")).not.toBeInTheDocument()
+})
+
 test.each(["warehouse", "general_customer"] as const)(
   "displays reorder actions in Chinese for %s logs",
   async (module) => {
