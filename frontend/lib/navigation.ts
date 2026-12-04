@@ -22,7 +22,7 @@ import {
 import { hasProductGoodsDepartmentAccess } from "@/lib/product-goods-access"
 import type { AuthUser } from "@/lib/types"
 
-const NAV_ITEMS = [
+export const NAV_ITEMS = [
   {
     section: "商品档案",
     items: [
@@ -183,7 +183,7 @@ const NAV_ITEMS = [
 ]
 
 export function getVisibleNavigation(
-  user: Pick<AuthUser, "role_code" | "department_code"> | null,
+  user: Pick<AuthUser, "role_code" | "department_code" | "page_access"> | null,
   hasPermission: (permission: string) => boolean
 ) {
   const canAccessProductGoods = hasProductGoodsDepartmentAccess(user)
@@ -202,11 +202,12 @@ export function getVisibleNavigation(
   const hasReadOnlyHistoryAccess = hasPermission("inventory.history_readonly")
   return NAV_ITEMS.map((group) => ({
     ...group,
-    items: group.items.filter(
-      (item) =>
-        (item.href === "/scheduled-tasks"
+    items: group.items.filter((item) => {
+      const override = user?.role_code === "super_admin" ? undefined : user?.page_access?.[item.href]
+      return override !== "deny" &&
+        (override === "allow" || (item.href === "/scheduled-tasks"
           ? canAccessScheduledTasks
-          : hasPermission(item.permission)) &&
+          : hasPermission(item.permission))) &&
         (!["/product-goods", "/factory-channel-dashboard"].includes(
           item.href
         ) ||
@@ -217,7 +218,7 @@ export function getVisibleNavigation(
           canAccessAuxiliaryAttributes) &&
         (item.href !== "/product-tags" || canAccessProductTags) &&
         (item.href !== "/scheduled-tasks" || canAccessScheduledTasks) &&
-        (!isProductDepartment ||
+        (override === "allow" || !isProductDepartment ||
           (item.href === "/inventory" && hasReadOnlyHistoryAccess) ||
           ![
             "/inventory",
@@ -227,6 +228,22 @@ export function getVisibleNavigation(
             "/general-customer-shops",
             "/account-subjects",
           ].includes(item.href))
-    ),
+    }),
   })).filter((group) => group.items.length > 0)
+}
+
+export function isPageAccessDenied(user: AuthUser, pathname: string) {
+  if (user.role_code === "super_admin" || !user.page_access) return false
+  const page = NAV_ITEMS.flatMap((group) => group.items)
+    .find((item) => pathname === item.href || pathname.startsWith(item.href + "/"))
+  if (!page || !user.page_access[page.href]) return false
+  if (user.page_access[page.href] === "deny") return true
+  const hasPermission = (permission: string) => user.permissions?.includes("*") || user.permissions?.includes(permission) || false
+  return !getVisibleNavigation(user, hasPermission).some((group) => group.items.some((item) => item.href === page.href))
+}
+
+export function getDefaultPage(user: AuthUser) {
+  const permissions = user.permissions ?? []
+  return getVisibleNavigation(user, (permission) => permissions.includes("*") || permissions.includes(permission))[0]?.items[0]?.href
+    || "/account-settings"
 }

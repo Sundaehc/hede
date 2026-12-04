@@ -31,6 +31,7 @@ import type {
   AuthDepartment,
   AuthRole,
   AuthUser,
+  PageAccessSettings,
   FineTableResponse,
   FineTableSnapshotListResponse,
   FineTableSnapshotResponse,
@@ -395,6 +396,20 @@ export function updateAdminUser(
       body: JSON.stringify(payload),
     }
   )
+}
+
+export function updateAdminUserPageAccess(
+  userId: number,
+  settings: PageAccessSettings,
+  expected: PageAccessSettings,
+) {
+  return request<{ item: AuthUser; message: string }>(`/auth/admin/users/${userId}/page-access`, {
+    method: "PUT",
+    body: JSON.stringify({ settings, expected }),
+  }).then((result) => {
+    requestSessionCheck(userId)
+    return result
+  })
 }
 
 export async function unbindAdminUserFeishu(id: number) {

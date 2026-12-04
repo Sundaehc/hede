@@ -33,6 +33,7 @@ class ExportJob:
     downloads: int = 0
     cancelled: Event = field(default_factory=Event)
     future: Future | None = None
+    authorize_download: Callable[[object], None] | None = None
 
     def public_status(self) -> dict:
         return {"id": str(self.id), "status": self.status, "filename": self.filename, "error": self.error}
@@ -78,7 +79,7 @@ class InventoryExportJobs:
                 continue
             del self.jobs[job_id]
 
-    def submit(self, owner: int, build: Callable[[Path, Callable[[], None]], str]) -> dict:
+    def submit(self, owner: int, build: Callable[[Path, Callable[[], None]], str], *, authorize_download: Callable[[object], None] | None = None) -> dict:
         with self.lock:
             self._purge_expired()
             if self.stopped.is_set():
@@ -88,7 +89,7 @@ class InventoryExportJobs:
                 raise HTTPException(409, "已有导出在等待或生成，请等待完成后再提交")
             if len(pending) >= MAX_PENDING_EXPORTS or len(self.jobs) >= MAX_RETAINED_EXPORTS:
                 raise HTTPException(429, "当前导出较多，请稍后再试")
-            job = ExportJob(uuid4(), owner)
+            job = ExportJob(uuid4(), owner, authorize_download=authorize_download)
             self.jobs[job.id] = job
             try:
                 job.future = self.executor.submit(self._run, job, build)
@@ -162,18 +163,20 @@ class InventoryExportJobs:
                 job.expires_at = monotonic() + EXPORT_TTL
             return job.public_status()
 
-    def download(self, owner: int, job_id: UUID) -> FileResponse:
-        return ExportDownload(self, owner, job_id)
+    def download(self, owner: int, job_id: UUID, *, user: object = None) -> FileResponse:
+        return ExportDownload(self, owner, job_id, user)
 
 
 class ExportDownload(FileResponse):
-    def __init__(self, jobs: InventoryExportJobs, owner: int, job_id: UUID):
+    def __init__(self, jobs: InventoryExportJobs, owner: int, job_id: UUID, user: object = None):
         self.jobs = jobs
         self.owner = owner
         self.job_id = job_id
         # Acquire the download lease when ASGI actually starts sending the response.
         with jobs.lock:
             job = jobs._get(owner, job_id)
+            if job.authorize_download:
+                job.authorize_download(user)
             if job.status != "ready":
                 raise HTTPException(409, "导出文件尚未生成")
             super().__init__(jobs._path(job_id), media_type=EXCEL_MEDIA_TYPE, filename=job.filename, headers=EXPORT_HEADERS)

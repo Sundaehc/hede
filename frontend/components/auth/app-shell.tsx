@@ -9,6 +9,7 @@ import { PageTabs } from "@/components/auth/page-tabs"
 import { SessionQueryProvider } from "@/lib/session-query-state"
 import { SessionScrollRestoration } from "@/lib/session-scroll-restoration"
 import { SessionPageStateBoundary } from "@/lib/session-page-state"
+import { getDefaultPage, isPageAccessDenied } from "@/lib/navigation"
 
 
 const AUTH_PATHS = new Set(["/login"])
@@ -19,6 +20,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter()
   const { loading, user } = useAuth()
   const isAuthPage = AUTH_PATHS.has(pathname)
+  const pageDenied = user ? isPageAccessDenied(user, pathname) : false
 
   useEffect(() => {
     document.body.style.pointerEvents = ""
@@ -33,9 +35,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       return
     }
     if (user && isAuthPage) {
-      router.replace("/products")
+      router.replace(getDefaultPage(user))
     }
   }, [isAuthPage, loading, router, user])
+
+  useEffect(() => {
+    if (user && pathname === "/products" && pageDenied) router.replace(getDefaultPage(user))
+  }, [pageDenied, pathname, router, user])
 
   if (loading && !isAuthPage) {
     return (
@@ -58,7 +64,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <SessionPageStateBoundary>
           <SessionQueryProvider key={user.id} userId={user.id}>
             <PageTabs key={user.id} />
-            <SessionScrollRestoration pathname={pathname} userId={user.id}>{children}</SessionScrollRestoration>
+            <SessionScrollRestoration pathname={pathname} userId={user.id}>
+              {pageDenied ? (
+                <div className="app-content"><p role="status" className="surface-panel p-8 text-sm text-muted-foreground">没有此页面的访问权限</p></div>
+              ) : children}
+            </SessionScrollRestoration>
           </SessionQueryProvider>
         </SessionPageStateBoundary>
       </main>

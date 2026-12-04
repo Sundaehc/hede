@@ -8,6 +8,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 
 from api.operation_log_utils import write_operation_log
+from api.page_access import require_page_access
 from api.stock_product_images import add_stock_product_images
 from domain.stock_alerts import select_alerts
 from storage.stock_alert_facts import load_stock_alert_facts
@@ -55,6 +56,7 @@ class RuleWrite(BaseModel):
 
 @router.put("/rules")
 def save_stock_alert_rule(request: Request, body: RuleWrite):
+    require_page_access(request, "/stock-alerts/slow-sales" if body.kind == "slow" else "/stock-alerts/new-products")
     _validate_brand(request, body.brand)
     user = getattr(request.state, "current_user", None) or {}
     try:

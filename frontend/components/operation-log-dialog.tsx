@@ -1,7 +1,7 @@
 "use client"
 
-import { useEffect, useState } from "react"
-import { History, RefreshCw, Search, X } from "lucide-react"
+import { Fragment, useEffect, useState } from "react"
+import { ChevronDown, History, RefreshCw, Search, X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -52,6 +52,10 @@ type OperationLogDialogProps = {
 }
 
 const PAGE_SIZE = 20
+const batchPriceQuantityFormat = new Intl.NumberFormat("zh-CN", {
+  useGrouping: false,
+  maximumFractionDigits: 20,
+})
 
 const ACTION_LABELS: Record<string, string> = {
   mcp_token_issue: "签发凭证",
@@ -435,6 +439,49 @@ function ProductBatchDeleteDetails({ item }: { item: OperationLogItem }) {
   )
 }
 
+function BatchPriceChangeTable({ rows }: { rows: Record<string, unknown>[] }) {
+  return (
+    <div tabIndex={0} role="region" aria-label="改价明细列表" className="max-h-72 overflow-auto rounded-lg border border-border bg-background focus-visible:outline-ring">
+      <table aria-label="批量改价明细" className="w-full min-w-[640px] text-left text-xs">
+        <thead className="sticky top-0 bg-muted text-muted-foreground">
+          <tr>
+            <th scope="col" className="px-3 py-2 font-medium">单据编号</th>
+            <th scope="col" className="px-3 py-2 font-medium">货号</th>
+            <th scope="col" className="px-3 py-2 text-right font-medium">数量</th>
+            <th scope="col" className="px-3 py-2 text-right font-medium">原单价</th>
+            <th scope="col" className="px-3 py-2 text-right font-medium">新单价</th>
+            <th scope="col" className="px-3 py-2 text-right font-medium">改后金额</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-border">
+          {rows.map((row, index) => {
+            const documentLabel = [row.date, row.document_type].filter(Boolean).join(" · ")
+            const quantity = formatOperationLogPrimitive(row.quantity)
+            const displayedQuantity = /^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i.test(quantity)
+              ? batchPriceQuantityFormat.format(quantity as `${number}`)
+              : quantity
+            return (
+              <tr key={String(row.detail_id ?? index)} className="hover:bg-muted/35">
+                <th scope="row" className="px-3 py-2 text-left font-medium">
+                  {formatOperationLogPrimitive(row.document_number)}
+                  {documentLabel ? (
+                    <p className="mt-0.5 font-normal text-muted-foreground">{documentLabel}</p>
+                  ) : null}
+                </th>
+                <td className="px-3 py-2 font-medium">{formatOperationLogPrimitive(row.product_code)}</td>
+                <td className="px-3 py-2 text-right tabular-nums">{displayedQuantity}</td>
+                <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">{formatOperationLogPrimitive(row.old_unit_price)}</td>
+                <td className="px-3 py-2 text-right font-semibold tabular-nums">{formatOperationLogPrimitive(row.new_unit_price)}</td>
+                <td className="px-3 py-2 text-right tabular-nums">{formatOperationLogPrimitive(row.new_amount)}</td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
 function LogDetails({ item }: { item: OperationLogItem }) {
   if (item.action === "import" && item.entity_type === "product_import") {
     return <ProductImportDetails item={item} />
@@ -462,6 +509,7 @@ export function OperationLogDialog({
   const [submittedQuery, setSubmittedQuery] = useState("")
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
+  const [expandedPriceLogId, setExpandedPriceLogId] = useState<number | null>(null)
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
 
   const load = async () => {
@@ -490,6 +538,7 @@ export function OperationLogDialog({
       setPage(1)
       setQueryInput("")
       setSubmittedQuery("")
+      setExpandedPriceLogId(null)
     }
   }, [open, module])
 
@@ -614,48 +663,82 @@ export function OperationLogDialog({
                   </td>
                 </tr>
               ) : null}
-              {items.map((item) => (
-                <tr key={item.id} className="align-top hover:bg-muted/35">
-                  <td className="px-4 py-3 text-xs leading-5 whitespace-pre-line text-muted-foreground">
-                    {formatDateTime(item.created_at)}
-                  </td>
-                  <td className="px-4 py-3 whitespace-nowrap">
-                    <p className="truncate font-medium" title={actorName(item)}>
-                      {actorName(item)}
-                    </p>
-                    {item.department_name ? (
-                      <p
-                        className="mt-0.5 truncate text-xs text-muted-foreground"
-                        title={item.department_name}
-                      >
-                        {item.department_name}
-                      </p>
+              {items.map((item) => {
+                const isBatchPriceChange = item.module === "inventory" && item.action === "batch_update_costs"
+                const priceResult = isBatchPriceChange ? recordValue(recordValue(item.after_data)?.result) : null
+                const priceRows = Array.isArray(priceResult?.items) ? priceResult.items.filter(isOperationLogRecord) : []
+                const priceLogExpanded = expandedPriceLogId === item.id && priceRows.length > 0
+                return (
+                  <Fragment key={item.id}>
+                    <tr className="align-top hover:bg-muted/35">
+                      <td className="px-4 py-3 text-xs leading-5 whitespace-pre-line text-muted-foreground">
+                        {formatDateTime(item.created_at)}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <p className="truncate font-medium" title={actorName(item)}>
+                          {actorName(item)}
+                        </p>
+                        {item.department_name ? (
+                          <p
+                            className="mt-0.5 truncate text-xs text-muted-foreground"
+                            title={item.department_name}
+                          >
+                            {item.department_name}
+                          </p>
+                        ) : null}
+                      </td>
+                      <td className="overflow-hidden px-4 py-3 whitespace-nowrap">
+                        <span
+                          className="inline-block max-w-full overflow-hidden rounded-md border border-border bg-background px-2 py-1 align-top text-xs text-ellipsis whitespace-nowrap"
+                          title={ACTION_LABELS[item.action] || item.action}
+                        >
+                          {ACTION_LABELS[item.action] || item.action}
+                        </span>
+                      </td>
+                      <td className="min-w-0 overflow-hidden px-4 py-3">
+                        <p
+                          className="truncate font-medium"
+                          title={item.entity_label || "-"}
+                        >
+                          {item.entity_label || "-"}
+                        </p>
+                      </td>
+                      <td className="px-4 py-3 leading-6">
+                        <p className="[overflow-wrap:anywhere]">{formatOperationLogSummary(item.summary, item.changed_fields)}</p>
+                      </td>
+                      <td className="px-4 py-3 [overflow-wrap:anywhere]">
+                        {priceRows.length > 0 ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            aria-expanded={priceLogExpanded}
+                            aria-controls={`batch-price-log-${item.id}`}
+                            onClick={() => setExpandedPriceLogId(priceLogExpanded ? null : item.id)}
+                            className="group/price"
+                          >
+                            查看改价明细（{priceRows.length}）
+                            <ChevronDown aria-hidden="true" className="transition-transform group-aria-expanded/price:rotate-180" />
+                          </Button>
+                        ) : isBatchPriceChange ? (
+                          <span className="text-xs text-muted-foreground">
+                            {priceResult?.updated_details === 0 ? "没有更新明细" : "该日志未保存改价明细"}
+                          </span>
+                        ) : (
+                          <LogDetails item={item} />
+                        )}
+                      </td>
+                    </tr>
+                    {priceRows.length > 0 ? (
+                      <tr id={`batch-price-log-${item.id}`} hidden={!priceLogExpanded}>
+                        <td colSpan={6} className="bg-muted/25 px-4 py-3">
+                          {priceLogExpanded ? <BatchPriceChangeTable rows={priceRows} /> : null}
+                        </td>
+                      </tr>
                     ) : null}
-                  </td>
-                  <td className="overflow-hidden px-4 py-3 whitespace-nowrap">
-                    <span
-                      className="inline-block max-w-full overflow-hidden rounded-md border border-border bg-background px-2 py-1 align-top text-xs text-ellipsis whitespace-nowrap"
-                      title={ACTION_LABELS[item.action] || item.action}
-                    >
-                      {ACTION_LABELS[item.action] || item.action}
-                    </span>
-                  </td>
-                  <td className="min-w-0 overflow-hidden px-4 py-3">
-                    <p
-                      className="truncate font-medium"
-                      title={item.entity_label || "-"}
-                    >
-                      {item.entity_label || "-"}
-                    </p>
-                  </td>
-                  <td className="px-4 py-3 leading-6">
-                    <p className="[overflow-wrap:anywhere]">{formatOperationLogSummary(item.summary, item.changed_fields)}</p>
-                  </td>
-                  <td className="px-4 py-3 [overflow-wrap:anywhere]">
-                    <LogDetails item={item} />
-                  </td>
-                </tr>
-              ))}
+                  </Fragment>
+                )
+              })}
             </tbody>
           </table>
         </div>

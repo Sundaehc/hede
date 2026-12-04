@@ -46,8 +46,8 @@ function DocumentStatusView({
 }
 
 export function PurchaseOrderDocumentPage({ recordId }: { recordId: string }) {
-  const { hasPermission } = useAuth()
-  const allowed = hasPermission("purchase.view")
+  const { hasPermission, user } = useAuth()
+  const allowed = hasPermission("purchase.view") || user?.page_access?.["/purchase-orders"] === "allow"
   const canEdit = hasPermission("purchase.manage") || hasPermission("inventory.manage")
   const id = purchaseDetailId(`/purchase-orders/${recordId}`)
   const validId = id !== null

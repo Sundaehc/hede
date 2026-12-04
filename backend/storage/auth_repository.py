@@ -11,6 +11,7 @@ from domain.auth_schema import (
     AUTH_DEPARTMENT_TABLE,
     AUTH_FEISHU_ATTEMPTS,
     AUTH_FEISHU_BINDINGS,
+    AUTH_PAGE_ACCESS_TABLE,
     AUTH_PINNED_PAGE_TAB_TABLE,
     AUTH_ROLE_TABLE,
     AUTH_SESSION_TABLE,
@@ -143,9 +144,11 @@ def _user_profile_statement(source=AUTH_USER_TABLE):
         user.id, user.username, user.display_name, user.department_code, user.role_code,
         user.status, user.created_at, user.updated_at, user.last_login_at,
         role.name.label("role_name"), role.permissions, department.name.label("department_name"),
+        AUTH_PAGE_ACCESS_TABLE.c.settings.label("page_access"),
     ).select_from(
         source.outerjoin(AUTH_ROLE_TABLE, user.role_code == role.code)
         .outerjoin(AUTH_DEPARTMENT_TABLE, user.department_code == department.code)
+        .outerjoin(AUTH_PAGE_ACCESS_TABLE, AUTH_PAGE_ACCESS_TABLE.c.user_id == user.id)
     )
 
 
@@ -162,6 +165,7 @@ def _serialize_user(user: Mapping[str, object]) -> dict[str, object]:
         "role_name": user.get("role_name") or role_code,
         "status": user["status"],
         "permissions": _split_permissions(user.get("permissions")),
+        "page_access": (user.get("page_access") or {}) if role_code != "super_admin" else {},
         "created_at": user.get("created_at"),
         "updated_at": user.get("updated_at"),
         "last_login_at": user.get("last_login_at"),
@@ -667,6 +671,30 @@ class AuthRepository:
             row = connection.execute(_user_profile_statement().where(AUTH_USER_TABLE.c.id == user_id)).mappings().first()
         return None if row is None else _serialize_user(row)
 
+    def update_user_page_access(
+        self, user_id: int, settings: dict[str, str], expected: dict[str, str],
+    ) -> tuple[dict[str, str], dict[str, object]] | None:
+        users, page_access = AUTH_USER_TABLE, AUTH_PAGE_ACCESS_TABLE
+        with self.engine.begin() as connection:
+            target = connection.execute(
+                select(users.c.role_code).where(users.c.id == user_id).with_for_update()
+            ).scalar_one_or_none()
+            if target is None:
+                return None
+            if target == "super_admin":
+                raise PermissionError("超级管理员拥有全部页面权限")
+            stored = connection.execute(select(page_access.c.settings).where(page_access.c.user_id == user_id)).scalar_one_or_none()
+            before = stored or {}
+            if before != expected:
+                raise ValueError("页面权限已被修改，请重新打开后再保存")
+            if before != settings:
+                if stored is None:
+                    connection.execute(insert(page_access).values(user_id=user_id, settings=settings))
+                else:
+                    connection.execute(update(page_access).where(page_access.c.user_id == user_id).values(settings=settings))
+            profile = connection.execute(_user_profile_statement().where(users.c.id == user_id)).mappings().one()
+            return before, _serialize_user(profile)
+
     def list_pinned_page_tabs(self, user_id: int) -> list[str]:
         table = AUTH_PINNED_PAGE_TAB_TABLE
         with self.engine.connect() as connection:
@@ -702,9 +730,13 @@ class AuthRepository:
             department = connection.execute(
                 select(AUTH_DEPARTMENT_TABLE).where(AUTH_DEPARTMENT_TABLE.c.code == user.get("department_code"))
             ).mappings().first()
+            page_access = connection.execute(
+                select(AUTH_PAGE_ACCESS_TABLE.c.settings).where(AUTH_PAGE_ACCESS_TABLE.c.user_id == user["id"])
+            ).scalar_one_or_none()
         return _serialize_user({
             **user,
             "role_name": role["name"] if role else None,
             "permissions": role["permissions"] if role else None,
+            "page_access": page_access,
             "department_name": department["name"] if department else None,
         })

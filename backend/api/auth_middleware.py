@@ -7,6 +7,9 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
 from api.product_image_auth import authorize_product_image_token
+from api.page_access import (
+    INVENTORY_DOCUMENT_PAGES, PAGE_DEPARTMENTS, PAGE_LABELS, api_page, is_page_data_read, is_shared_page_read, page_access,
+)
 from api.routes.auth import get_current_user_from_request, user_has_permission
 
 
@@ -119,6 +122,23 @@ async def auth_middleware(request: Request, call_next):
             return await call_next(request)
         return JSONResponse({"detail": "未登录"}, status_code=401)
 
+    page = api_page(request) if user.get("page_access") else None
+    override = page_access(user, page) if page else None
+    if page and override == "deny" and not is_shared_page_read(request):
+        return JSONResponse({"detail": f"没有{PAGE_LABELS[page]}的访问权限"}, status_code=403)
+    if page and override == "allow" and is_page_data_read(request):
+        allowed_departments = PAGE_DEPARTMENTS.get(page)
+        if allowed_departments is None or user.get("department_code") in allowed_departments:
+            request.state.current_user = user
+            return await call_next(request)
+    if page == "/inventory" and override == "allow" and request.method not in {"GET", "HEAD"}:
+        if not user_has_permission(user, "inventory.manage"):
+            return JSONResponse({"detail": "没有经营历程编辑权限"}, status_code=403)
+    if page == "/product-goods" and override == "allow" and request.method not in {"GET", "HEAD"}:
+        permission = "product.export" if path == "/product-goods/export-log" else "product.manage"
+        if not user_has_permission(user, permission):
+            return JSONResponse({"detail": "权限不足"}, status_code=403)
+
     if path.startswith("/product-goods") or path.startswith("/factory-channel-dashboard"):
         role_code = str(user.get("role_code") or "").strip()
         department_code = str(user.get("department_code") or "").strip()
@@ -186,6 +206,10 @@ async def auth_middleware(request: Request, call_next):
         allowed = any(user_has_permission(user, item) for item in permission)
     else:
         allowed = user_has_permission(user, permission)
+    if not allowed and (
+        path == "/inventory" or path == "/inventory/recycle-bin" or re.fullmatch(r"/inventory/[0-9]+(?:/details(?:/unit-price-options)?)?", path)
+    ) and request.method in {"GET", "HEAD"}:
+        allowed = any(page_access(user, item) == "allow" for item in INVENTORY_DOCUMENT_PAGES)
     if not allowed:
         return JSONResponse({"detail": "权限不足"}, status_code=403)
 
@@ -197,7 +221,7 @@ async def auth_middleware(request: Request, call_next):
             path == "/inventory/import"
             or path.startswith(("/inventory/import-template", "/inventory/import-jst-stock"))
             or (request.method not in {"GET", "HEAD"} and (
-                path == "/inventory/batch-update-costs"
+                path in {"/inventory/batch-update-costs", "/inventory/auto-fill-purchase-prices"}
                 or path.startswith(("/inventory/account-subjects", "/inventory/general-customer-"))
             ))
         )

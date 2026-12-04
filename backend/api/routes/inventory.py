@@ -36,6 +36,7 @@ from api.inventory_selection import (
     INVENTORY_EXPORT_DOCUMENT_LIMIT, InventoryExportRequest, InventoryExportSelection, InventorySelectionFilters,
 )
 from api.product_cost_access import is_product_cost_field, request_can_view_product_cost
+from api.page_access import require_inventory_document_access, restrict_inventory_filters
 from api.routes.auth import user_has_permission
 from storage.inventory_import_tasks import complete_inventory_import
 from storage.inventory_purchase_price_backfill import backfill_purchase_prices
@@ -1665,18 +1666,14 @@ def _purchase_production_order_title(brand: object) -> str:
     return f"赫德电商（{brand_label}）生产采购单" if brand_label else "赫德电商生产采购单"
 
 
-def _append_purchase_summary_export(
-    worksheet,
+def _purchase_summary_export_rows(
     details: list[dict[str, object]],
     records_by_id: dict[object, dict[str, object]],
     supplier_lookup: dict[str, list[dict[str, str]]],
     *,
     check_cancelled: Callable[[], None] | None = None,
-) -> None:
-    worksheet.append(PURCHASE_SUMMARY_EXPORT_HEADERS)
-
+) -> Iterator[list[object]]:
     groups: dict[tuple[object, str], dict[str, object]] = {}
-    ordered_keys: list[tuple[object, str]] = []
     for detail in details:
         if check_cancelled:
             check_cancelled()
@@ -1698,7 +1695,6 @@ def _append_purchase_summary_export(
                 "original_code": _cell_text(detail.get("original_sku")),
                 "factory_code": _cell_text(detail_extra_fields.get("factory_code")),
                 "product_name": _first_text(detail.get("product_name"), product_code),
-                "size_quantities": defaultdict(Decimal),
                 "quantity": Decimal("0"),
                 "amount": Decimal("0"),
                 "arrival_quantity": Decimal("0"),
@@ -1707,7 +1703,6 @@ def _append_purchase_summary_export(
                 "has_unreceived_quantity": False,
                 "completion_rate": "",
             }
-            ordered_keys.append(key)
 
         group = groups[key]
         detail_extra_fields = _dict_or_empty(detail.get("extra_fields"))
@@ -1718,12 +1713,6 @@ def _append_purchase_summary_export(
         amount = _purchase_detail_amount(detail, quantity)
         group["quantity"] = group["quantity"] + quantity
         group["amount"] = group["amount"] + amount
-
-        for size, value in size_quantities.items():
-            size_text = _cell_text(size)
-            size_quantity = _to_decimal(value)
-            if size_text and size_quantity != 0:
-                group["size_quantities"][size_text] += size_quantity
 
         arrival_text = _purchase_detail_arrival_text(detail_extra_fields)
         if arrival_text:
@@ -1739,10 +1728,9 @@ def _append_purchase_summary_export(
         if completion_text and not group["completion_rate"]:
             group["completion_rate"] = completion_text
 
-    for key in ordered_keys:
+    for group in groups.values():
         if check_cancelled:
             check_cancelled()
-        group = groups[key]
         record_context = group["record_context"]
         quantity = group["quantity"]
         amount = group["amount"]
@@ -1759,7 +1747,7 @@ def _append_purchase_summary_export(
             _fmt_completion_rate(arrival_quantity, quantity) if has_arrival else ""
         )
 
-        worksheet.append([
+        yield [
             record_context["document_type"],
             group["product_code"],
             group["original_code"],
@@ -1779,8 +1767,7 @@ def _append_purchase_summary_export(
             _fmt_export_decimal(arrival_quantity, blank_zero=True) if has_arrival else "",
             _fmt_export_decimal(unreceived_quantity, blank_zero=True),
             completion_rate,
-        ])
-    style_excel_worksheet(worksheet, check_cancelled=check_cancelled)
+        ]
 
 
 def _append_purchase_size_rows_export(
@@ -2363,6 +2350,14 @@ def _stream_excel_workbook(workbook: Workbook, filename: str) -> StreamingRespon
             "Cache-Control": "no-store",
         },
     )
+
+
+def _clean_cancelled_export_workbook(workbook: Workbook) -> None:
+    # Saving normally removes the XML files behind write-only worksheets.
+    for sheet in workbook.worksheets:
+        if not sheet.closed:
+            sheet.close()
+        sheet._writer.cleanup()
 
 
 def _build_purchase_order_import_template() -> Workbook:
@@ -4752,6 +4747,13 @@ def list_inventory(
         for value in _query_values(document_types)
         if str(value or "").strip()
     ))
+    access_filters = restrict_inventory_filters(actor_from_request(request), {
+        "document_type": document_type, "document_types": normalized_document_types,
+        "exclude_document_type": normalize_document_type(exclude_document_type) if exclude_document_type else None,
+    })
+    document_type = access_filters["document_type"]
+    normalized_document_types = access_filters["document_types"]
+    exclude_document_type = access_filters["exclude_document_type"]
     sort_rules: list[tuple[str, str]] = []
     for raw_rule in sort or []:
         key, separator, direction = str(raw_rule).partition(":")
@@ -4831,7 +4833,7 @@ def auto_fill_inventory_purchase_prices(request: Request):
 @router.post("/inventory/selection-ids")
 def list_inventory_selection_ids(request: Request, payload: InventorySelectionFilters):
     repository = request.app.state.inventory_repository
-    filters = payload.repository_filters()
+    filters = restrict_inventory_filters(actor_from_request(request), payload.repository_filters())
     ids = repository.list_record_ids(**filters)
     if payload.purchase_colors and filters["document_type"] == "进货订单" and payload.product_code:
         selected_colors = set(payload.purchase_colors)
@@ -5028,11 +5030,12 @@ def list_inventory_recycle_bin(
     repository = request.app.state.inventory_repository
     document_type = normalize_document_type(document_type) if document_type else None
     exclude_document_type = normalize_document_type(exclude_document_type) if exclude_document_type else None
+    access_filters = restrict_inventory_filters(actor_from_request(request), {"document_type": document_type, "exclude_document_type": exclude_document_type})
     return repository.list_deleted_records(
         page=page,
         page_size=page_size,
-        document_type=document_type,
-        exclude_document_type=exclude_document_type,
+        document_type=access_filters["document_type"],
+        exclude_document_type=access_filters["exclude_document_type"],
     )
 
 
@@ -5042,6 +5045,7 @@ def _list_inventory_export_details(
     *,
     document_type: str | None,
     product_code: str | None,
+    include_purchase_remarks: bool = True,
 ) -> list[dict[str, object]]:
     document_ids = [int(item["id"]) for item in items]
     normalized_product_code = _cell_text(product_code)
@@ -5052,8 +5056,9 @@ def _list_inventory_export_details(
         )
     else:
         details = repository.list_details_for_documents(document_ids)
-    purchase_ids = {item["id"] for item in items if _cell_text(item.get("document_type")) == "进货订单"}
-    enrich_purchase_product_remarks(repository, [detail for detail in details if detail.get("document_id") in purchase_ids])
+    if include_purchase_remarks:
+        purchase_ids = {item["id"] for item in items if _cell_text(item.get("document_type")) == "进货订单"}
+        enrich_purchase_product_remarks(repository, [detail for detail in details if detail.get("document_id") in purchase_ids])
     return details
 
 
@@ -5092,6 +5097,13 @@ def export_inventory(
         for value in _query_values(document_types)
         if str(value or "").strip()
     ))
+    access_filters = restrict_inventory_filters(actor_from_request(request), {
+        "document_type": document_type, "document_types": normalized_document_types,
+        "exclude_document_type": normalize_document_type(exclude_document_type) if exclude_document_type else None,
+    }, exporting=True)
+    document_type = access_filters["document_type"]
+    normalized_document_types = access_filters["document_types"]
+    exclude_document_type = access_filters["exclude_document_type"]
     selected_ids: set[int] | None = None
     if ids:
         selected_ids = set()
@@ -5142,7 +5154,8 @@ def export_inventory(
 
 @router.post("/inventory/export")
 def export_selected_inventory(request: Request, selection: InventoryExportSelection):
-    return _generate_inventory_export(request.app.state.inventory_repository, selection)
+    filters = restrict_inventory_filters(actor_from_request(request), selection.repository_filters(exclude={"ids", "purchase_export_mode"}), exporting=True)
+    return _generate_inventory_export(request.app.state.inventory_repository, selection, filters=filters)
 
 
 def _export_owner(request: Request) -> int:
@@ -5157,11 +5170,17 @@ def _export_owner(request: Request) -> int:
 @router.post("/inventory/export/jobs", status_code=202, include_in_schema=False)
 def submit_inventory_export_job(request: Request, selection: InventoryExportRequest):
     owner = _export_owner(request)
+    filters = restrict_inventory_filters(actor_from_request(request), selection.repository_filters(exclude={"ids", "purchase_export_mode"}), exporting=True)
     repository = request.app.state.inventory_repository
     jobs = request.app.state.inventory_export_jobs
+
+    def authorize_download(user):
+        if restrict_inventory_filters(user, filters, exporting=True) != filters:
+            raise HTTPException(403, "页面权限已变更，请重新导出")
+
     result = jobs.submit(owner, lambda path, check: _generate_inventory_export(
-        repository, selection, output_path=path, check_cancelled=check,
-    ))
+        repository, selection, output_path=path, check_cancelled=check, filters=filters,
+    ), authorize_download=authorize_download)
     return JSONResponse(result, status_code=202, headers={"Cache-Control": "no-store"})
 
 
@@ -5173,7 +5192,7 @@ def get_inventory_export_job(request: Request, job_id: UUID):
 
 @router.get("/inventory/export/jobs/{job_id}/download", include_in_schema=False)
 def download_inventory_export_job(request: Request, job_id: UUID):
-    return request.app.state.inventory_export_jobs.download(_export_owner(request), job_id)
+    return request.app.state.inventory_export_jobs.download(_export_owner(request), job_id, user=actor_from_request(request))
 
 
 @router.delete("/inventory/export/jobs/{job_id}", include_in_schema=False)
@@ -5185,9 +5204,11 @@ def cancel_inventory_export_job(request: Request, job_id: UUID):
 def _generate_inventory_export(
     repository, selection: InventoryExportSelection | InventoryExportRequest, *,
     output_path: Path | None = None, check_cancelled: Callable[[], None] | None = None,
+    filters: dict | None = None,
 ):
     started_at = perf_counter()
-    filters = selection.repository_filters(exclude={"ids", "purchase_export_mode"})
+    if filters is None:
+        filters = selection.repository_filters(exclude={"ids", "purchase_export_mode"})
     result = repository.list_records(
         **filters, record_ids=list(dict.fromkeys(selection.ids)) if selection.ids is not None else None,
         page=1, page_size=INVENTORY_EXPORT_DOCUMENT_LIMIT,
@@ -5218,10 +5239,12 @@ def _export_inventory_workbook(
     check_cancelled: Callable[[], None] | None = None,
 ):
     is_purchase_detail_export = document_type == "进货订单"
+    is_purchase_summary = is_purchase_detail_export and (purchase_export_mode or "summary").strip() in {"", "summary"}
     has_purchase_orders = any(item.get("document_type") == "进货订单" for item in items)
     if is_purchase_detail_export or has_purchase_orders:
         details = _list_inventory_export_details(
             repository, items, document_type=document_type, product_code=product_code,
+            include_purchase_remarks=not is_purchase_summary,
         )
         if check_cancelled:
             check_cancelled()
@@ -5257,23 +5280,29 @@ def _export_inventory_workbook(
         if normalized_purchase_export_mode not in PURCHASE_EXPORT_MODES:
             raise HTTPException(status_code=400, detail="采购单导出类型仅支持 summary、size_rows 或 production_order")
 
-        wb = Workbook()
-        ws = wb.active
         supplier_lookup = _load_supplier_export_lookup(repository, items)
+        if normalized_purchase_export_mode == "summary":
+            wb = Workbook(write_only=True)
+            try:
+                append_export_sheets(wb, "汇总明细", PURCHASE_SUMMARY_EXPORT_HEADERS, _purchase_summary_export_rows(
+                    details, records_by_id, supplier_lookup, check_cancelled=check_cancelled,
+                ))
+                return download(wb, "进货订单汇总明细.xlsx")
+            except CancelledError:
+                _clean_cancelled_export_workbook(wb)
+                raise
+
+        wb = Workbook()
         if normalized_purchase_export_mode == PURCHASE_PRODUCTION_ORDER_EXPORT_MODE:
             requirement_templates = repository.get_purchase_order_requirement_template_map()
             _append_purchase_production_order_export(
                 wb, details, records_by_id, supplier_lookup, requirement_templates, check_cancelled=check_cancelled,
             )
             return download(wb, "生产采购单.xlsx")
-        if normalized_purchase_export_mode == "size_rows":
-            ws.title = "尺码明细"
-            _append_purchase_size_rows_export(ws, repository, details, records_by_id, supplier_lookup, check_cancelled=check_cancelled)
-            return download(wb, "进货订单尺码明细.xlsx")
-
-        ws.title = "汇总明细"
-        _append_purchase_summary_export(ws, details, records_by_id, supplier_lookup, check_cancelled=check_cancelled)
-        return download(wb, "进货订单汇总明细.xlsx")
+        ws = wb.active
+        ws.title = "尺码明细"
+        _append_purchase_size_rows_export(ws, repository, details, records_by_id, supplier_lookup, check_cancelled=check_cancelled)
+        return download(wb, "进货订单尺码明细.xlsx")
 
     wb = Workbook(write_only=True)
 
@@ -5389,12 +5418,7 @@ def _export_inventory_workbook(
         append_export_sheets(wb, "单据明细", detail_headers, detail_rows())
         return download(wb, "进销存数据.xlsx")
     except CancelledError:
-        # openpyxl removes write-only worksheet files when saving a workbook.
-        # An interrupted build must also close the writers and remove those files.
-        for sheet in wb.worksheets:
-            if not sheet.closed:
-                sheet.close()
-            sheet._writer.cleanup()
+        _clean_cancelled_export_workbook(wb)
         raise
     finally:
         if not has_purchase_orders:
@@ -6996,10 +7020,13 @@ def get_inventory_record(request: Request, record_id: int):
     record = repository.get_record(record_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Record not found")
+    require_inventory_document_access(request, record)
     return record
 
 
 def _require_inventory_history_write(request: Request, *records: Mapping[str, object] | None) -> None:
+    for record in records:
+        require_inventory_document_access(request, record)
     user = getattr(request.state, "current_user", None) or {}
     permissions = user.get("permissions") or ()
     if "inventory.history_readonly" in permissions and "*" not in permissions:
@@ -7214,8 +7241,10 @@ def list_inventory_detail_unit_price_options(
     limit: int = Query(default=5000, ge=1, le=5000),
 ):
     repository = request.app.state.inventory_repository
-    if repository.get_record(record_id) is None:
+    record = repository.get_record(record_id)
+    if record is None:
         raise HTTPException(status_code=404, detail="单据不存在")
+    require_inventory_document_access(request, record)
     return repository.list_detail_unit_price_options(
         record_id,
         search=search,
@@ -7331,6 +7360,7 @@ def list_inventory_details(
 ):
     repository = request.app.state.inventory_repository
     record = repository.get_record(record_id)
+    require_inventory_document_access(request, record)
     parsed_unit_price_values: list[Decimal | None] | None = None
     if unit_price_values is not None:
         raw_values = [value.strip() for value in unit_price_values.split(",") if value.strip()]
@@ -7468,6 +7498,7 @@ def list_inventory_print_labels(
     record = repository.get_record(record_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Record not found")
+    require_inventory_document_access(request, record)
     if _cell_text(record.get("document_type")) != "进货订单":
         raise HTTPException(status_code=400, detail="仅进货订单支持打印鞋盒标签")
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from typing import Literal
 from urllib.parse import urlsplit
@@ -18,6 +19,7 @@ from api.operation_log_utils import (
     summarize_changes,
     write_operation_log,
 )
+from api.page_access import PAGE_LABELS
 from storage.auth_repository import SESSION_COOKIE_NAME, SESSION_MAX_AGE_SECONDS
 
 
@@ -86,6 +88,12 @@ class AdminUserUpdateRequest(BaseModel):
     role_code: str | None = None
     status: StatusCode | None = None
     password: str | None = Field(default=None, repr=False)
+
+class AdminPageAccessRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    settings: dict[str, Literal["allow", "deny"]] = Field(max_length=len(PAGE_LABELS))
+    expected: dict[str, Literal["allow", "deny"]] = Field(max_length=len(PAGE_LABELS))
 
 
 class AdminUserCreateRequest(BaseModel):
@@ -303,6 +311,8 @@ def admin_create_user(request: Request, body: AdminUserCreateRequest):
     payload["display_name"] = body.display_name.strip()
     payload["department_code"] = body.department_code.strip()
     payload["role_code"] = body.role_code.strip()
+    if payload["role_code"] == "super_admin" and actor.get("role_code") != "super_admin":
+        raise HTTPException(403, "只有超级管理员可以创建超级管理员账号")
 
     if len(str(payload["username"])) < 2:
         raise HTTPException(status_code=400, detail="账号至少需要 2 个字符")
@@ -366,6 +376,10 @@ def admin_update_user(request: Request, user_id: int, body: AdminUserUpdateReque
         raise HTTPException(status_code=404, detail="用户不存在")
 
     payload = body.model_dump(exclude_none=True)
+    if actor.get("role_code") != "super_admin" and (
+        before.get("role_code") == "super_admin" or str(payload.get("role_code") or "").strip() == "super_admin"
+    ):
+        raise HTTPException(403, "只有超级管理员可以管理超级管理员账号")
     password_changed = bool(str(payload.get("password") or ""))
     user = repository.update_user(user_id, payload)
     if user is None:
@@ -391,3 +405,37 @@ def admin_update_user(request: Request, user_id: int, body: AdminUserUpdateReque
         after_data=after_log,
     )
     return {"item": sanitize_user(user), "message": "用户已更新"}
+
+
+@router.put("/admin/users/{user_id}/page-access")
+def admin_update_page_access(request: Request, user_id: int, body: AdminPageAccessRequest):
+    actor = require_permission(request, "system.admin")
+    if actor.get("role_code") != "super_admin":
+        raise HTTPException(403, "只有超级管理员可以修改页面权限")
+    if (body.settings.keys() | body.expected.keys()) - PAGE_LABELS.keys():
+        raise HTTPException(400, "包含不可配置的页面")
+    request.state.current_user = actor
+    try:
+        result = request.app.state.auth_repository.update_user_page_access(user_id, body.settings, body.expected)
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    if result is None:
+        raise HTTPException(404, "用户不存在")
+    before, user = result
+    label = user_entity_label(user)
+    display = {None: "沿用默认", "allow": "允许访问", "deny": "禁止访问"}
+    changes = [
+        {"field": page, "label": page_label, "before": display.get(before.get(page), "沿用默认"), "after": display[body.settings.get(page)]}
+        for page, page_label in PAGE_LABELS.items() if before.get(page) != body.settings.get(page)
+    ]
+    if changes:
+        try:
+            write_operation_log(
+                request, module="user", action="update", entity_type="auth_user", entity_id=user_id,
+                entity_label=label, summary=f"修改 {label} 的页面权限", changed_fields=changes,
+            )
+        except Exception:
+            logging.getLogger(__name__).exception("Could not write user page access audit log")
+    return {"item": sanitize_user(user), "message": "页面权限已保存"}

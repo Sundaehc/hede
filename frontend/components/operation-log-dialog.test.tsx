@@ -1,4 +1,5 @@
 import { cleanup, render, screen, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 
 import { OperationLogDialog } from "@/components/operation-log-dialog"
@@ -32,6 +33,44 @@ const logItem: OperationLogItem = {
 
 beforeEach(() => mockListOperationLogs.mockReset())
 afterEach(cleanup)
+
+test("expands a saved inventory batch price log into per-document price changes", async () => {
+  const user = userEvent.setup()
+  mockListOperationLogs.mockResolvedValue({
+    items: [{
+      ...logItem,
+      module: "inventory",
+      action: "batch_update_costs",
+      entity_type: "inventory_detail",
+      entity_label: "2 条明细",
+      summary: "批量改成本价：更新 2 条明细，涉及 2 张单据",
+      after_data: {
+        updates: { NI22Q3A020104: "280" },
+        result: {
+          updated_details: 2,
+          updated_documents: 2,
+          items: [
+            { detail_id: 1, document_number: "JH-01", product_code: "NI22Q3A020104", quantity: "6E+1", old_unit_price: "323.18", new_unit_price: "280", new_amount: "16800" },
+            { detail_id: 2, document_number: "JH-02", product_code: "NI22Q3A020104", quantity: "1.25", old_unit_price: null, new_unit_price: "280", new_amount: "350" },
+          ],
+        },
+      },
+    }],
+    total: 1, page: 1, page_size: 20,
+  })
+
+  render(<OperationLogDialog module="inventory" open title="经营历程操作日志" onOpenChange={vi.fn()} />)
+  const toggle = await screen.findByRole("button", { name: "查看改价明细（2）" })
+  expect(screen.queryByRole("table", { name: "批量改价明细" })).not.toBeInTheDocument()
+  await user.click(toggle)
+  const table = within(screen.getByRole("table", { name: "批量改价明细" }))
+  const firstRow = within(table.getByRole("row", { name: /JH-01/ }))
+  expect(firstRow.getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["NI22Q3A020104", "60", "323.18", "280", "16800"])
+  const secondRow = within(table.getByRole("row", { name: /JH-02/ }))
+  expect(secondRow.getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["NI22Q3A020104", "1.25", "空", "280", "350"])
+  await user.click(toggle)
+  expect(screen.queryByRole("table", { name: "批量改价明细" })).not.toBeInTheDocument()
+})
 
 test("shows changed NI size prices in the import details", async () => {
   mockListOperationLogs.mockResolvedValue({

@@ -8,6 +8,7 @@ import type { AuthUser } from "@/lib/types"
 const mocks = vi.hoisted(() => ({
   listUsers: vi.fn(),
   updateUser: vi.fn(),
+  updatePageAccess: vi.fn(),
   hasPermission: () => true,
 }))
 
@@ -18,6 +19,7 @@ vi.mock("@/components/operation-log-dialog", () => ({ OperationLogDialog: () => 
 vi.mock("@/lib/api", () => ({
   createAdminUser: vi.fn(),
   updateAdminUser: mocks.updateUser,
+  updateAdminUserPageAccess: mocks.updatePageAccess,
   listAdminUsers: mocks.listUsers,
   getAuthOptions: async () => ({
     departments: [{ id: 1, code: "ops", name: "运营部" }, { id: 2, code: "finance", name: "财务部" }],
@@ -79,6 +81,27 @@ test("shows full role descriptions on demand without making rows taller", async 
   expect(description).toHaveTextContent("维护商品档案，查看和导出商品档案、精细表及采购单")
   await actor.keyboard("{Escape}")
   expect(screen.queryByRole("dialog", { name: "角色权限说明" })).not.toBeInTheDocument()
+  expect(mocks.updateUser).not.toHaveBeenCalled()
+})
+
+test("saves page access for just the selected account and reopens its saved settings", async () => {
+  const actor = userEvent.setup()
+  const table = await openTable()
+  const openAccess = table.getByRole("button", { name: "设置 陈杰 的页面权限" })
+  await actor.click(openAccess)
+  let dialog = within(screen.getByRole("dialog", { name: "页面权限 · 陈杰" }))
+  const settings = { "/inventory": "allow", "/purchase-orders": "deny" }
+  mocks.updatePageAccess.mockResolvedValue({ item: { ...users[0], page_access: settings } })
+  await actor.selectOptions(dialog.getByRole("combobox", { name: "经营历程" }), "allow")
+  await actor.selectOptions(dialog.getByRole("combobox", { name: "采购单管理" }), "deny")
+  await actor.click(dialog.getByRole("button", { name: "保存权限" }))
+  expect(mocks.updatePageAccess).toHaveBeenCalledExactlyOnceWith(1, settings, {})
+  await screen.findByText("页面权限已保存")
+
+  await actor.click(openAccess)
+  dialog = within(screen.getByRole("dialog", { name: "页面权限 · 陈杰" }))
+  expect(dialog.getByRole("combobox", { name: "经营历程" })).toHaveValue("allow")
+  expect(dialog.getByRole("combobox", { name: "采购单管理" })).toHaveValue("deny")
   expect(mocks.updateUser).not.toHaveBeenCalled()
 })
 

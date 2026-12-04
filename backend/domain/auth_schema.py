@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, MetaData, Table, Text, UniqueConstraint, func
+from sqlalchemy import JSON, Boolean, Column, DateTime, ForeignKey, Index, Integer, MetaData, Table, Text, UniqueConstraint, func
 
 
 METADATA = MetaData()
@@ -77,6 +77,13 @@ AUTH_SESSION_TABLE = Table(
     Column("created_at", DateTime(timezone=True), server_default=func.now()),
     Column("last_seen_at", DateTime(timezone=True), server_default=func.now()),
     UniqueConstraint("token_hash", name="uq_auth_sessions_token_hash"),
+)
+
+AUTH_PAGE_ACCESS_TABLE = Table(
+    "auth_page_access",
+    METADATA,
+    Column("user_id", Integer, ForeignKey("auth_users.id", ondelete="CASCADE"), primary_key=True),
+    Column("settings", JSON, nullable=False),
 )
 
 

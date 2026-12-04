@@ -19,6 +19,7 @@ import { useAuth } from "@/components/auth/auth-provider"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { login } from "@/lib/api"
+import { getDefaultPage } from "@/lib/navigation"
 
 
 export default function LoginPage() {
@@ -42,7 +43,7 @@ export default function LoginPage() {
     try {
       const response = await login({ username, password })
       setUser(response.user)
-      router.replace("/products")
+      router.replace(getDefaultPage(response.user))
     } catch (err) {
       setError(err instanceof Error ? err.message : "登录失败")
     } finally {

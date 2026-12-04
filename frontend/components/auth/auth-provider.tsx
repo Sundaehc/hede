@@ -74,7 +74,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       pending = controller
       const generation = refreshTokenRef.current
       try {
-        await getCurrentUser(controller.signal)
+        const { user: nextUser } = await getCurrentUser(controller.signal)
+        if (!controller.signal.aborted && refreshTokenRef.current === generation) {
+          setUser((current) => {
+            if (!current || current.id !== nextUser.id) return current
+            const currentAccess = [current.role_code, current.department_code, current.permissions, current.page_access]
+            const nextAccess = [nextUser.role_code, nextUser.department_code, nextUser.permissions, nextUser.page_access]
+            return JSON.stringify(currentAccess) === JSON.stringify(nextAccess) ? current : nextUser
+          })
+        }
       } catch (error) {
         if (!controller.signal.aborted && refreshTokenRef.current === generation
           && error instanceof ApiError && error.status === 401) {

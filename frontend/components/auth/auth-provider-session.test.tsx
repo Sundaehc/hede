@@ -9,7 +9,7 @@ const employee = { id: 8, display_name: "测试用户", permissions: [] }
 
 function SessionView() {
   const { user, loading } = useAuth()
-  return <p>{loading ? "正在验证登录状态" : user ? user.display_name : "请重新登录"}</p>
+  return <p>{loading ? "正在验证登录状态" : user ? user.display_name : "请重新登录"}{user?.page_access?.["/inventory"] === "deny" ? " · 经营历程已停用" : ""}</p>
 }
 
 function renderSession() {
@@ -63,6 +63,16 @@ test("revalidates the currently signed in account immediately after its Feishu b
     .mockResolvedValueOnce(response(401))
   await act(async () => { await unbindAdminUserFeishu(employee.id) })
   expect(screen.getByText("请重新登录")).toBeVisible()
+})
+
+test("refreshes a signed-in account's page access when the user returns to the tab", async () => {
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
+  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(response())
+  renderSession()
+  await screen.findByText(employee.display_name)
+  fetch.mockResolvedValueOnce(response(200, { user: { ...employee, page_access: { "/inventory": "deny" } } }))
+  await act(async () => { window.dispatchEvent(new Event("focus")) })
+  expect(screen.getByText("测试用户 · 经营历程已停用")).toBeVisible()
 })
 
 test("a protected request can trigger a check while a rejected password does not end the current session", async () => {

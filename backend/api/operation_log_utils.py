@@ -188,7 +188,7 @@ def localize_mcp_token_log_item(item: Mapping[str, object]) -> dict[str, object]
 
 
 def actor_from_request(request: Request) -> Mapping[str, object] | None:
-    user = getattr(request.state, "current_user", None)
+    user = getattr(getattr(request, "state", None), "current_user", None)
     return user if isinstance(user, Mapping) else None
 
 

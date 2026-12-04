@@ -10,6 +10,7 @@ import { Popover } from "radix-ui"
 import { useAuth } from "@/components/auth/auth-provider"
 import { ConfirmDialog } from "@/components/confirm-dialog"
 import { OperationLogDialog } from "@/components/operation-log-dialog"
+import { UserPageAccessDialog } from "@/components/admin/user-page-access-dialog"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -237,6 +238,7 @@ export function UserAdminPage() {
   const [unbinding, setUnbinding] = useState(false)
   const [message, setMessage] = useState("")
   const [operationLogOpen, setOperationLogOpen] = useState(false)
+  const [pageAccessUser, setPageAccessUser] = useState<AuthUser | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
   const [showCreatePassword, setShowCreatePassword] = useState(false)
   const [showCreateConfirmPassword, setShowCreateConfirmPassword] = useState(false)
@@ -470,6 +472,19 @@ export function UserAdminPage() {
     const selectedRole = availableRoles.find((role) => role.code === draft.role_code) ?? roleByCode[draft.role_code]
     const changed = hasDraftChanges(user, draft)
     const isSaving = savingId === user.id
+    const pageAccessButton = currentUser?.role_code === "super_admin" && user.role_code !== "super_admin" ? (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        aria-label={`设置 ${user.display_name || user.username} 的页面权限`}
+        title="页面权限"
+        onClick={() => setPageAccessUser(user)}
+      >
+        <ShieldCheck aria-hidden="true" />
+        <span>页面权限</span>
+      </Button>
+    ) : null
     const saveButton = (
       <Button
         type="button"
@@ -548,6 +563,7 @@ export function UserAdminPage() {
                 ))}
               </Select>
               <RoleDescription role={selectedRole} username={user.username} />
+              {pageAccessButton}
             </div>
           </td>
           <td className="px-3 py-2.5 align-middle">
@@ -624,6 +640,7 @@ export function UserAdminPage() {
                 ))}
               </Select>
               <RoleDescription role={selectedRole} username={user.username} />
+              {pageAccessButton}
             </div>
           </div>
           <div>
@@ -780,12 +797,12 @@ export function UserAdminPage() {
           ) : null}
 
           <div className="hidden overflow-x-auto lg:block">
-            <table aria-label="系统账号列表" className="w-full min-w-[1060px] table-fixed border-collapse text-sm">
+            <table aria-label="系统账号列表" className="w-full min-w-[1090px] table-fixed border-collapse text-sm">
               <colgroup>
                 <col className="w-[180px]" />
                 <col className="w-[120px]" />
                 <col className="w-[125px]" />
-                <col className="w-[210px]" />
+                <col className="w-[240px]" />
                 <col className="w-[100px]" />
                 <col className="w-[165px]" />
                 <col className="w-[140px]" />
@@ -1055,6 +1072,18 @@ export function UserAdminPage() {
           open={operationLogOpen}
           onOpenChange={setOperationLogOpen}
         />
+        {pageAccessUser && (
+          <UserPageAccessDialog
+            key={pageAccessUser.id}
+            user={pageAccessUser}
+            onClose={() => setPageAccessUser(null)}
+            onSaved={(updated) => {
+              setUsers((current) => current.map((item) => item.id === updated.id ? { ...item, page_access: updated.page_access } : item))
+              setPageAccessUser(null)
+              setMessage("页面权限已保存")
+            }}
+          />
+        )}
         <ConfirmDialog
           open={unbindTarget !== null}
           title="解除飞书绑定"

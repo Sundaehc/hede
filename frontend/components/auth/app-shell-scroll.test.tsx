@@ -5,7 +5,7 @@ import { AppShell } from "@/components/auth/app-shell"
 
 const { navigation, auth } = vi.hoisted(() => ({
   navigation: { pathname: "/inventory", replace: vi.fn() },
-  auth: { loading: false, user: { id: 1 } as { id: number } | null },
+  auth: { loading: false, user: { id: 1 } as { id: number; page_access?: Record<string, "allow" | "deny"> } | null },
 }))
 
 vi.mock("next/navigation", () => ({ usePathname: () => navigation.pathname, useRouter: () => ({ replace: navigation.replace }) }))
@@ -47,4 +47,12 @@ test("does not apply cached page positions to the login screen", () => {
   expect(screen.queryByTestId("scroll-scope")).not.toBeInTheDocument()
   expect(screen.queryByRole("navigation", { name: "页面标签" })).not.toBeInTheDocument()
   expect(screen.getByText("登录")).toBeInTheDocument()
+})
+
+test("blocks a direct link to a purchase order when the account page is disabled", () => {
+  navigation.pathname = "/purchase-orders/41"
+  auth.user = { id: 1, page_access: { "/purchase-orders": "deny" } }
+  render(<AppShell><p>采购单资料</p></AppShell>)
+  expect(screen.getByRole("status")).toHaveTextContent("没有此页面的访问权限")
+  expect(screen.queryByText("采购单资料")).not.toBeInTheDocument()
 })

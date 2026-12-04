@@ -9,7 +9,6 @@ import { purchaseDetailPath, usePurchaseDetailTabs } from "@/lib/purchase-detail
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react"
 import { FileSpreadsheet, ClipboardCheck, LoaderCircle, Check, Copy, Plus, Download, Upload, Trash2, Edit, Search, X, RefreshCw, List, BadgeDollarSign, FileText, History, ChevronLeft, ChevronRight, GripVertical, RotateCcw } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { CancelExportButton } from "@/components/ui/cancel-export-button"
 import { EXPORT_CANCELLED_NOTICE, useExportNotice } from "@/hooks/use-export-notice"
 import { Input } from "@/components/ui/input"
 import { DatePicker } from "@/components/ui/date-picker"
@@ -39,6 +38,7 @@ import { RecycleBinPagination } from "@/components/recycle-bin-page-jump"
 import { AccountSubjectSelect } from "@/components/inventory-admin/account-subject-select"
 import { InventoryImportUpload } from "@/components/inventory-admin/inventory-import-upload"
 import { InventoryImportError } from "@/components/inventory-admin/inventory-import-error"
+import { InventoryDownloadCenter } from "@/components/inventory-admin/inventory-download-center"
 import { PurchaseImportConflicts } from "@/components/inventory-admin/purchase-import-conflicts"
 import { PurchaseColorFilter } from "@/components/inventory-admin/purchase-color-filter"
 import { InventoryImportTaskStatus, type InventoryImportTaskNotice } from "@/components/inventory-admin/inventory-import-task-status"
@@ -77,7 +77,6 @@ import {
   type PurchaseImportPreview,
   listPurchaseOrderRequirements,
   updatePurchaseOrderRequirement,
-  buildInventoryExportDownloadUrl,
   getInventoryExportJob,
   cancelInventoryExportJob,
   submitInventoryExportJob,
@@ -758,8 +757,12 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
   const { user } = useAuth()
   const { openDetail, updateDetail } = usePurchaseDetailTabs()
   const isPurchasePage = mode === "purchase-orders"
-  const historyReadOnly = !isPurchasePage && user?.permissions?.includes("inventory.history_readonly") && !user.permissions.includes("*")
-  const canAutoFillPrices = !isPurchasePage && !historyReadOnly
+  const permissions = user?.permissions
+  const historyReadOnly = !isPurchasePage && permissions?.includes("inventory.history_readonly") && !permissions.includes("*")
+  const pageOverride = user?.page_access?.[isPurchasePage ? "/purchase-orders" : "/inventory"]
+  const pageReadOnly = historyReadOnly || (pageOverride === "allow" && !permissions?.includes("*")
+    && !permissions?.includes("inventory.manage") && !(isPurchasePage && permissions?.includes("purchase.manage")))
+  const canAutoFillPrices = !isPurchasePage && !pageReadOnly
     && Boolean(user?.permissions?.some((permission) => permission === "*" || permission === "inventory.manage"))
   const accountHandler = user?.display_name || user?.username || ""
   const [searchDateStart, setSearchDateStart] = useSessionQueryState("inventory:" + mode + ":searchDateStart", "")
@@ -805,8 +808,11 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set())
   const [isSelectingAll, setIsSelectingAll] = useState(false)
   const [exportJobId, setExportJobId] = useSessionQueryState<string | null>(`inventory:${mode}:exportJob`, null)
+  const [exportTitle, setExportTitle] = useSessionQueryState(`inventory:${mode}:exportTitle`, isPurchasePage ? "采购单导出" : "经营历程导出")
   const [exportJob, setExportJob] = useState<InventoryExportJob | null>(null)
   const [exportNotice, setExportNotice] = useExportNotice()
+  const [downloadCenterOpen, setDownloadCenterOpen] = useState(false)
+  const [exportActionError, setExportActionError] = useState("")
   const [isSubmittingExport, setIsSubmittingExport] = useState(false)
   const [isCancellingExport, setIsCancellingExport] = useState(false)
   const submitExportRef = useRef<{ cancelRequested: boolean } | null>(null)
@@ -2018,6 +2024,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
   const cancelExportJob = async (jobId: string) => {
     if (cancellingJobRef.current) return
     cancellingJobRef.current = jobId
+    setExportActionError("")
     setIsCancellingExport(true)
     try {
       const job = await cancelInventoryExportJob(jobId)
@@ -2031,7 +2038,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
         setExportJobId((current) => current === jobId ? null : current)
         setExportNotice("导出任务已过期")
       } else {
-        showMessage("取消导出失败", getErrorMessage(error))
+        setExportActionError(`取消失败：${getErrorMessage(error)}`)
       }
     } finally {
       cancellingJobRef.current = null
@@ -2062,8 +2069,15 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
     submitExportRef.current = submission
     try {
       const selectedExportIds = Array.from(selectedIds)
+      setExportTitle(isPurchaseOrderTab
+        ? params.purchase_export_mode === "production_order" ? "生产采购单导出"
+          : params.purchase_export_mode === "size_rows" ? "采购单尺码明细导出" : "采购单汇总导出"
+        : "经营历程导出")
+      setExportJobId(null)
       setExportNotice("")
+      setExportActionError("")
       setIsSubmittingExport(true)
+      setDownloadCenterOpen(true)
       const job = await submitInventoryExportJob({
         ...params, ids: selectedExportIds.length > 0 ? selectedExportIds : undefined,
       })
@@ -2071,7 +2085,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
       setExportJobId(job.id)
       if (submission.cancelRequested) await cancelExportJob(job.id)
     } catch (err) {
-      showMessage("导出失败", getErrorMessage(err))
+      setExportActionError(`导出失败：${getErrorMessage(err)}`)
     } finally {
       setIsSubmittingExport(false)
       submitExportRef.current = null
@@ -2079,7 +2093,9 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
     }
   }
 
-  const exportDisabled = total === 0 || isLoading || isSelectingAll || isExporting
+  const canExportPage = pageOverride !== "allow" || permissions?.includes("*")
+    || permissions?.includes(isPurchasePage ? "purchase.export" : "inventory.export")
+  const exportDisabled = !canExportPage || total === 0 || isLoading || isSelectingAll || isExporting
 
   const handleDownloadPurchaseTemplate = () => {
     const a = document.createElement("a")
@@ -2352,7 +2368,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
             <h1 className="page-title">{isPurchasePage ? "采购单管理" : "进销存管理"}</h1>
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            {!historyReadOnly && <Button variant="outline" size="sm" onClick={openImportDialog} disabled={isImporting && !importTaskId} className="cursor-pointer">
+            {!pageReadOnly && <Button variant="outline" size="sm" onClick={openImportDialog} disabled={isImporting && !importTaskId} className="cursor-pointer">
               <Upload className="h-4 w-4" />
               <span className="ml-2 hidden sm:inline">{importTaskId ? "查看导入进度" : isImporting ? "导入中..." : isPurchaseOrderTab ? "导入采购单" : "导入Excel"}</span>
             </Button>}
@@ -2381,18 +2397,18 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
                 <span className="ml-2 hidden sm:inline">导出Excel</span>
               </Button>
             )}
-            {(exportNotice || isExporting || currentExportJob) && (
-              <span role="status" className="text-sm text-muted-foreground">
-                {isCancellingExport ? "正在取消导出…" : exportNotice || (isSubmittingExport ? "正在提交导出…" :
-                  currentExportJob?.status === "ready" ? (
-                    <a className="text-primary underline underline-offset-2" href={buildInventoryExportDownloadUrl(currentExportJob.id)} download={currentExportJob.filename || true}>
-                      下载 Excel
-                    </a>
-                  ) : currentExportJob?.status === "failed" ? currentExportJob.error || "生成 Excel 失败" :
-                    currentExportJob?.status === "queued" ? "导出排队中…" : "正在生成 Excel…")}
-              </span>
-            )}
-            {isExporting ? <CancelExportButton onCancel={handleCancelExport} cancelling={isCancellingExport} /> : null}
+            {canExportPage && <InventoryDownloadCenter
+              open={downloadCenterOpen}
+              onOpenChange={setDownloadCenterOpen}
+              job={currentExportJob}
+              title={exportTitle}
+              busy={isExporting}
+              submitting={isSubmittingExport}
+              cancelling={isCancellingExport}
+              notice={exportNotice}
+              error={exportActionError}
+              onCancel={handleCancelExport}
+            />}
             <Button
               variant="outline"
               size="sm"
@@ -2404,13 +2420,13 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
               <RotateCcw className="h-4 w-4" />
               <span className="ml-2 hidden sm:inline">恢复默认列宽</span>
             </Button>
-            {!isPurchasePage && !historyReadOnly && (
+            {!isPurchasePage && !pageReadOnly && (
               <Button variant="outline" size="sm" onClick={openCostDialog} disabled={isUpdatingCosts} className="cursor-pointer">
                 <BadgeDollarSign className="h-4 w-4" />
                 <span className="ml-2 hidden sm:inline">批量改成本价</span>
               </Button>
             )}
-            {!historyReadOnly && <Button
+            {!pageReadOnly && <Button
               variant="outline"
               size="sm"
               onClick={() => {
@@ -2429,14 +2445,14 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
               <History className="h-4 w-4" />
               <span className="ml-2 hidden sm:inline">操作日志</span>
             </Button>
-            {!historyReadOnly && <Button size="sm" onClick={openCreate} className="cursor-pointer">
+            {!pageReadOnly && <Button size="sm" onClick={openCreate} className="cursor-pointer">
               <Plus className="h-4 w-4" />
               <span className="ml-2 hidden sm:inline">{isPurchaseOrderTab ? "新增采购单" : "新增经营历程"}</span>
             </Button>}
           </div>
         </div>
 
-        {!historyReadOnly && !importDialogOpen && importTaskId && importTaskNotice && (
+        {!pageReadOnly && !importDialogOpen && importTaskId && importTaskNotice && (
           <InventoryImportTaskStatus
             notice={importTaskNotice}
             taskId={importTaskId}
@@ -2656,12 +2672,11 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
                       <Download className="size-3.5" />
                       导出
                     </Button>
-                    {isExporting ? <CancelExportButton className="h-8" onCancel={handleCancelExport} cancelling={isCancellingExport} /> : null}
                   </div>
                 )}
               </div>
               <div className="flex items-center gap-2">
-                {!historyReadOnly && selectedIds.size > 0 && (
+                {!pageReadOnly && selectedIds.size > 0 && (
                   <Button variant="outline" size="sm" disabled={isLoading || isSelectingAll || isBatchDeleting} className="text-destructive hover:text-destructive cursor-pointer" onClick={() => { setBatchDeleteIds(Array.from(selectedIds)); setBatchDeleteOpen(true) }}>
                     <Trash2 className="h-4 w-4" />
                     <span className="ml-1.5">批量删除 ({selectedIds.size})</span>
@@ -2966,7 +2981,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
                             </Button> : <Button variant="ghost" size="icon-sm" onClick={() => setDetailDocumentId(item.id)} className="cursor-pointer" title="明细">
                               <List className="h-4 w-4" />
                             </Button>}
-                            {!historyReadOnly && <><Button variant="ghost" size="icon-sm" onClick={() => openEdit(item)} disabled={isPurchasePage && isLoading} className="cursor-pointer" title="编辑">
+                            {!pageReadOnly && <><Button variant="ghost" size="icon-sm" onClick={() => openEdit(item)} disabled={isPurchasePage && isLoading} className="cursor-pointer" title="编辑">
                               <Edit className="h-4 w-4" />
                             </Button>
                             <Button variant="ghost" size="icon-sm" onClick={() => setDeleteTarget(item)} className="cursor-pointer" title="删除">
@@ -3823,7 +3838,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
       />}
 
       {detailDocumentId !== null && <InventoryDetailPanel
-        readOnly={historyReadOnly}
+        readOnly={pageReadOnly}
         record={detailRecord}
         suppliers={supplierOptions}
         onClose={() => setDetailDocumentId(null)}

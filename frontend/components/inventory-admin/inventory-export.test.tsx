@@ -524,7 +524,8 @@ test("preserves applied purchase brands across paging, detail views, selection a
   })))
   expect(screen.queryByRole("button", { name: "移除 烟斗" })).not.toBeInTheDocument()
   expect(screen.queryByText(/已应用 \d+ 项筛选/)).not.toBeInTheDocument()
-  expect(screen.getByRole("link", { name: "下载 Excel" })).toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: /下载中心/ }))
+  expect(within(await screen.findByRole("dialog", { name: "下载中心" })).getByRole("link", { name: "下载 Excel" })).toBeInTheDocument()
 })
 
 test.each(["inventory", "purchase-orders"] as const)("shows new supplier brand names rather than internal codes in %s creation and import controls", async (mode) => {
@@ -743,13 +744,20 @@ test("resumes a cross-page export after returning to the page and offers a brows
   expect(mockSubmitExport).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     ids, exclude_document_type: "进货订单", completion_status: "completed",
   }))
-  await screen.findByText("正在生成 Excel…")
+  const center = within(await screen.findByRole("dialog", { name: "下载中心" }))
+  await center.findByText("正在生成 Excel…")
+  expect(center.getByRole("button", { name: "取消导出" })).toBeEnabled()
+  await user.click(center.getByRole("button", { name: "关闭下载中心" }))
+  expect(screen.queryByRole("dialog", { name: "下载中心" })).not.toBeInTheDocument()
+  expect(mockCancelExport).not.toHaveBeenCalled()
   expect(screen.getByRole("button", { name: "导出Excel" })).toBeDisabled()
   const signal = mockGetExport.mock.lastCall?.[1] as AbortSignal
   first.unmount()
   expect(signal.aborted).toBe(true)
   render(<InventoryPage />)
-  expect(await screen.findByRole("link", { name: "下载 Excel" })).toHaveAttribute("href", "/api/inventory/export/jobs/export-1/download")
+  await user.click(screen.getByRole("button", { name: /下载中心/ }))
+  const restored = within(await screen.findByRole("dialog", { name: "下载中心" }))
+  expect(await restored.findByRole("link", { name: "下载 Excel" })).toHaveAttribute("href", "/api/inventory/export/jobs/export-1/download")
   expect(mockSubmitExport).toHaveBeenCalledOnce()
 })
 
@@ -762,9 +770,10 @@ test("cancels the queued export even when clicked before submission returns", as
   await screen.findByText("EXPORT-0001")
 
   await user.click(screen.getByRole("button", { name: "导出Excel" }))
-  await user.click(screen.getByRole("button", { name: "取消导出" }))
+  const center = within(await screen.findByRole("dialog", { name: "下载中心" }))
+  await user.click(center.getByRole("button", { name: "取消导出" }))
   expect(mockCancelExport).not.toHaveBeenCalled()
-  expect(screen.getByRole("button", { name: "正在取消…" })).toBeDisabled()
+  expect(center.getByRole("button", { name: "正在取消…" })).toBeDisabled()
 
   vi.useFakeTimers()
   try {

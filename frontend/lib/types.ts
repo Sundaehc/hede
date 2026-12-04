@@ -14,12 +14,15 @@ export type AuthUser = {
   role_name: string
   status: string
   permissions: string[]
+  page_access?: PageAccessSettings
   feishu_bound?: boolean
   avatar_url?: string | null
   created_at?: string | null
   updated_at?: string | null
   last_login_at?: string | null
 }
+
+export type PageAccessSettings = Record<string, "allow" | "deny">
 
 export type AuthDepartment = {
   id: number

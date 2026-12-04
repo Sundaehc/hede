@@ -4755,7 +4755,7 @@ class InventoryRepository:
                     "date": row.get("date"),
                     "document_type": row.get("document_type"),
                     "product_code": product_code,
-                    "quantity": str(quantity.normalize()) if quantity.as_tuple().exponent < 0 else str(int(quantity)),
+                    "quantity": self._format_decimal(quantity),
                     "old_unit_price": None if old_price is None else str(old_price),
                     "new_unit_price": str(new_price),
                     "new_amount": str(new_amount),
