@@ -45,13 +45,13 @@ def list_operation_logs(
     permission = MODULE_PERMISSIONS.get(module)
     if permission is None:
         raise HTTPException(status_code=400, detail="日志模块无效")
-    page = LOG_PAGES[module]
+    page_path = LOG_PAGES[module]
     user = get_current_user_from_request(request)
     if user is None:
         raise HTTPException(status_code=401, detail="未登录")
     request.state.current_user = user
-    require_feature(request, page, "logs")
-    if feature_access(user, page, "logs") != "allow":
+    require_feature(request, page_path, "logs")
+    if feature_access(user, page_path, "logs") != "allow":
         user = require_permission(request, permission)
     if module == "product_tag":
         role_code = str(user.get("role_code") or "").strip()

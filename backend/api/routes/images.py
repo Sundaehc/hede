@@ -17,6 +17,7 @@ from domain.sources import IMAGE_BRAND_KEYS, TABLE_NAMES
 from fileio.image_matcher import ImageMatcher
 from fileio.image_paths import normalized_relative_image_path, relative_image_path
 from storage.product_image_refresh import get_image_refresh_status, run_product_image_refresh
+from storage.us3_image_storage import synced_us3_object_key
 
 
 router = APIRouter()
@@ -55,8 +56,9 @@ def image_storage_path_for(brand: str, image_path: str | None, settings, us3_sto
     if relative_path is None:
         return None
     try:
-        object_key = us3_storage.object_key(brand, relative_path)
-        if not us3_storage.has_synced_object(object_key):
+        candidate_key = us3_storage.object_key(brand, relative_path)
+        object_key = synced_us3_object_key(us3_storage, brand, candidate_key)
+        if object_key is None:
             return None
     except Exception:
         logger.exception("Failed to resolve US3 storage path for %s", image_path)
@@ -129,8 +131,9 @@ def serve_image(brand: str, image_path: str, request: Request):
     us3_storage = getattr(request.app.state, "us3_image_storage", None)
     if us3_storage is not None:
         try:
-            object_key = us3_storage.object_key(brand, normalized_image_path)
-            if us3_storage.has_synced_object(object_key):
+            candidate_key = us3_storage.object_key(brand, normalized_image_path)
+            object_key = synced_us3_object_key(us3_storage, brand, candidate_key)
+            if object_key is not None:
                 if service_sku is not None:
                     url = us3_storage.private_download_url(object_key, expires=60)
                     destination = urlsplit(url)

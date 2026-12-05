@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from config import BACKEND_ROOT
+from domain.sources import CBANNER_HEJIN_BRAND
 from fileio.image_paths import normalized_relative_image_path
 
 if TYPE_CHECKING:
@@ -17,6 +18,7 @@ if TYPE_CHECKING:
 
 DEFAULT_MANIFEST_PATH = BACKEND_ROOT / ".us3_image_sync_manifest.json"
 SUCCESS_STATUS_CODES = {200, 204, 206}
+CBANNER_HEJIN_US3_DIRECTORY = "cbanner_hejin"
 
 
 class US3ImageStorageError(RuntimeError):
@@ -61,8 +63,23 @@ def us3_object_key(*, brand: str, relative_path: str | Path, prefix: str = "") -
         raise ValueError("Invalid image brand")
 
     normalized_path = normalized_relative_image_path(relative_path)
-    parts = [part for part in (prefix.strip().strip("/"), normalized_brand, normalized_path) if part]
+    directory = CBANNER_HEJIN_US3_DIRECTORY if normalized_brand == CBANNER_HEJIN_BRAND else normalized_brand
+    parts = [part for part in (prefix.strip().strip("/"), directory, normalized_path) if part]
     return "/".join(parts)
+
+
+def synced_us3_object_key(storage: UCloudUS3ImageStorage, brand: str, object_key: str) -> str | None:
+    if storage.has_synced_object(object_key):
+        return object_key
+    if brand == CBANNER_HEJIN_BRAND:
+        prefix = f"{storage.image_prefix}/" if storage.image_prefix else ""
+        directory = f"{prefix}{CBANNER_HEJIN_US3_DIRECTORY}/"
+        if object_key.startswith(directory):
+            relative_path = object_key.removeprefix(directory)
+            legacy_key = f"{prefix}{CBANNER_HEJIN_BRAND}/{relative_path}"
+            if storage.has_synced_object(legacy_key):
+                return legacy_key
+    return None
 
 
 class UCloudUS3ImageStorage:

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
 
+from domain.sources import CBANNER_HEJIN_BRAND
 from storage.product_image_sync import run_product_image_us3_sync
-from storage.us3_image_storage import parse_us3_endpoint, us3_object_key
+from storage.us3_image_storage import parse_us3_endpoint, synced_us3_object_key, us3_object_key
 
 
 def test_parse_us3_endpoint_extracts_bucket_host_suffix():
@@ -28,27 +30,43 @@ def test_us3_object_key_uses_brand_directory_and_rejects_traversal():
         us3_object_key(brand="cbanner_womens", relative_path="../secret.jpg")
 
 
-def test_product_image_sync_uploads_only_new_or_changed_files(tmp_path):
+@pytest.mark.parametrize("brand,directory", [("cbanner_womens", "cbanner_womens"), (CBANNER_HEJIN_BRAND, "cbanner_hejin")])
+def test_product_image_sync_uploads_only_new_or_changed_files(tmp_path, brand, directory):
     image_root = tmp_path / "images"
     image_root.mkdir()
     source_path = image_root / "QC153883D54.jpg"
     source_path.write_bytes(b"first")
     manifest_path = tmp_path / "manifest.json"
+    old_key = f"products/{brand}/{source_path.name}"
+    new_key = f"products/{directory}/{source_path.name}"
+    if brand == CBANNER_HEJIN_BRAND:
+        stat = source_path.stat()
+        manifest_path.write_text(json.dumps({"objects": {old_key: {
+            "source_path": str(source_path), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
+        }}}), encoding="utf-8")
 
     class RepositoryStub:
         def product_archive_brands(self):
-            return ["cbanner_womens"]
+            return [brand]
 
         def list_product_image_sources(self, brands):
-            assert brands == ["cbanner_womens"]
-            return [{"brand": "cbanner_womens", "image_path": str(source_path)}]
+            assert brands == [brand]
+            return [{"brand": brand, "image_path": str(source_path)}]
 
     class StorageStub:
+        image_prefix = "products"
+
         def __init__(self):
             self.uploaded = []
 
         def object_key(self, brand, relative_path):
-            return us3_object_key(brand=brand, relative_path=relative_path)
+            return us3_object_key(brand=brand, relative_path=relative_path, prefix=self.image_prefix)
+
+        def has_synced_object(self, object_key):
+            if not manifest_path.exists():
+                return False
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            return object_key in manifest["objects"]
 
         def upload_file(self, path, object_key):
             self.uploaded.append((path, object_key))
@@ -60,12 +78,14 @@ def test_product_image_sync_uploads_only_new_or_changed_files(tmp_path):
     repository = RepositoryStub()
     storage = StorageStub()
 
+    assert synced_us3_object_key(storage, brand, new_key) == (old_key if brand == CBANNER_HEJIN_BRAND else None)
     first = run_product_image_us3_sync(
         settings=settings,
         repository=repository,
         manifest_path=manifest_path,
         storage=storage,
     )
+    assert synced_us3_object_key(storage, brand, new_key) == new_key
     second = run_product_image_us3_sync(
         settings=settings,
         repository=repository,
@@ -84,7 +104,4 @@ def test_product_image_sync_uploads_only_new_or_changed_files(tmp_path):
     assert second["uploaded"] == 0
     assert second["skipped_unchanged"] == 1
     assert third["uploaded"] == 1
-    assert [item[1] for item in storage.uploaded] == [
-        "cbanner_womens/QC153883D54.jpg",
-        "cbanner_womens/QC153883D54.jpg",
-    ]
+    assert [item[1] for item in storage.uploaded] == [new_key, new_key]

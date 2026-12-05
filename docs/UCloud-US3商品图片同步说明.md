@@ -16,12 +16,15 @@
 | --- | --- |
 | `cbanner_mens/` | 千百度男鞋 |
 | `cbanner_womens/` | 千百度女鞋 |
+| `cbanner_hejin/` | 千百度赫锦 |
 | `yandou/` | 烟斗 |
 | `eblan/` | 伊伴 |
 | `smiley/` | 笑脸 |
 | `ni/` | NI |
 
 系统使用 `cbanner_womens`，不要使用少一个 `s` 的 `cbanner_women`。
+
+千百度赫锦的品牌编号仍为 `supplier_brand_33aa8a0c3b6a`。同步任务将已关联的图片上传到 `cbanner_hejin/`，取图优先使用新目录。新对象尚未同步时，仍可使用同步清单记录的旧对象。按品牌手工补同步时，传入品牌编号：`uv run python -m scripts.sync_product_images_us3 --brand supplier_brand_33aa8a0c3b6a`。
 
 ## 配置
 

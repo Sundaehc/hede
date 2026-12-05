@@ -12,7 +12,7 @@ from fastapi import HTTPException
 
 from domain.sources import IMAGE_BRAND_KEYS
 from fileio.image_paths import normalized_relative_image_path, relative_image_path
-from storage.us3_image_storage import UCloudUS3ImageStorage
+from storage.us3_image_storage import UCloudUS3ImageStorage, synced_us3_object_key
 
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -99,7 +99,9 @@ def load_product_copywriting_image(settings, brand: str, item: dict) -> ProductC
             if storage is not None:
                 object_key = storage.object_key(brand, normalized)
                 fallback_reason = "us3_not_synced"
-                if storage.has_synced_object(object_key):
+                synced_key = synced_us3_object_key(storage, brand, object_key)
+                if synced_key is not None:
+                    object_key = synced_key
                     image_url = storage.private_download_url(object_key)
                     parsed = urlsplit(image_url)
                     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
