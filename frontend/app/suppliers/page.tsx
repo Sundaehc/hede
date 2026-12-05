@@ -3,8 +3,9 @@
 import { useSessionQueryState } from "@/lib/session-query-state"
 import { useRouter } from "next/navigation"
 import { supplierLedgerPath, useSupplierLedgerTabs } from "@/lib/supplier-ledger-tabs"
+import { canReviewSupplierChanges, canUseFeature } from "@/lib/feature-access"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import dynamic from "next/dynamic"
 import { ChevronLeft, ChevronRight, ClipboardCheck, Download, Edit, History, Plus, Search, Trash2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -47,6 +48,16 @@ type SupplierBrand = string
 type SupplierFormData = { brand: SupplierBrand; name: string; factory_code: string }
 const DEFAULT_SUPPLIER_BRAND = "cbanner_mens"
 const DEFAULT_SUPPLIER_TAB = "all"
+const SUPPLIER_BRAND_SUFFIX_NAMES: Record<string, string> = {
+  cbanner_mens: "千百度",
+  eblan: "伊伴",
+}
+
+function supplierBrandSuffix(brand: SupplierBrandItem | undefined) {
+  if (!brand) return ""
+  const name = SUPPLIER_BRAND_SUFFIX_NAMES[brand.code] ?? brand.name
+  return `（${name.replaceAll("(", "（").replaceAll(")", "）")}）`
+}
 
 function getErrorMessage(error: unknown) {
   if (error instanceof ApiError) return error.message || `请求失败（${error.status}）`
@@ -113,6 +124,7 @@ export default function SuppliersPage() {
 
   const [formOpen, setFormOpen] = useState(false)
   const [formMode, setFormMode] = useState<"create" | "edit">("create")
+  const supplierNameInput = useRef<HTMLInputElement>(null)
   const [formData, setFormData] = useState<SupplierFormData>({
     brand: DEFAULT_SUPPLIER_BRAND,
     name: "",
@@ -129,7 +141,9 @@ export default function SuppliersPage() {
   const [reviewOpen, setReviewOpen] = useState(false)
   const [messageOpen, setMessageOpen] = useState(false)
   const [messageContent, setMessageContent] = useState({ title: "", description: "" })
+  const selectedBrand = brands.find((item) => item.code === formData.brand)
   const nextName = formData.name.trim()
+  const hasSupplierName = Boolean(nextName) && (formMode !== "create" || nextName !== supplierBrandSuffix(selectedBrand))
   const nextFactoryCode = formData.factory_code.trim()
   const nameChanged = editingSupplier !== null && nextName !== editingSupplier.name.trim()
   const originalFactoryCode = editingSupplier?.factory_code?.trim() ?? ""
@@ -139,7 +153,7 @@ export default function SuppliersPage() {
     nameChanged && `供应商名称将由「${editingSupplier.name}」改为「${nextName}」。`,
     factoryCodeChanged && `工厂代码将由「${originalFactoryCode || "空"}」改为「${nextFactoryCode || "空"}」。`,
     editingSupplier?.brand !== formData.brand && `保存品牌为「${brands.find((item) => item.code === formData.brand)?.name ?? formData.brand}」。`,
-    "若已有费用单据，本次修改将在商品组或超级管理员审核通过后生效。",
+    "若已有费用单据，本次修改将在有审批权限的账号审核通过后生效。",
   ].filter(Boolean).join("")
 
   const showMessage = useCallback((title: string, description: string) => {
@@ -194,12 +208,21 @@ export default function SuppliersPage() {
     return () => window.clearTimeout(timer)
   }, [loadBrands])
 
+  useEffect(() => {
+    if (formOpen && formMode === "create") {
+      supplierNameInput.current?.focus()
+      supplierNameInput.current?.setSelectionRange(0, 0)
+    }
+  }, [formOpen, formMode])
+
   const openCreate = () => {
+    const initialBrand = brands.find((item) => item.code === brand) ?? brands[0]
+    if (!initialBrand) return
     setCodeConflict(null)
     setFormMode("create")
     setFormData({
-      brand: brand === "all" ? brands[0]?.code || DEFAULT_SUPPLIER_BRAND : brand,
-      name: "",
+      brand: initialBrand.code,
+      name: supplierBrandSuffix(initialBrand),
       factory_code: "",
     })
     setEditingSupplier(null)
@@ -252,7 +275,7 @@ export default function SuppliersPage() {
   }
 
   const handleSave = () => {
-    if (!nextName) {
+    if (!hasSupplierName) {
       showMessage("保存失败", "供应商名称不能为空")
       return
     }
@@ -298,8 +321,13 @@ export default function SuppliersPage() {
   const end = total === 0 ? 0 : Math.min(page * PAGE_SIZE, total)
   const pageTokens = getPageTokens(page, totalPages)
   const hasRows = items.length > 0
-  const canCreateSupplier = hasPermission("supplier.create") || hasPermission("inventory.manage")
+  const canCreateSupplier = canUseFeature(user, "/suppliers", "create", hasPermission("supplier.create") || hasPermission("inventory.manage"))
   const canManageSuppliers = hasPermission("supplier.manage") || hasPermission("inventory.manage")
+  const canEditSupplier = canUseFeature(user, "/suppliers", "edit", canManageSuppliers)
+  const canDeleteSupplier = canUseFeature(user, "/suppliers", "delete", canManageSuppliers)
+  const canViewLedger = canUseFeature(user, "/suppliers", "ledger", true)
+  const canExportSuppliers = canUseFeature(user, "/suppliers", "export", true)
+  const canOpenSupplierChanges = canManageSuppliers || canReviewSupplierChanges(user)
   const supplierBrandOptions = [{ code: "all", name: "总览" }, ...brands]
 
   return (
@@ -313,24 +341,24 @@ export default function SuppliersPage() {
             <span className="min-w-20 rounded-full border border-border bg-muted/45 px-3 py-1 text-center text-sm text-muted-foreground tabular-nums">{formatNumber(total)} 个</span>
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <Button size="sm" variant="outline" onClick={handleExport} disabled={isExporting} className="cursor-pointer">
+            {canExportSuppliers && <Button size="sm" variant="outline" onClick={handleExport} disabled={isExporting} className="cursor-pointer">
               <Download className="h-4 w-4" />
               <span className="ml-1.5">{isExporting ? "导出中..." : "导出"}</span>
-            </Button>
+            </Button>}
             {isExporting ? <CancelExportButton onCancel={cancelExport} /> : null}
             {exportCancelled ? <span role="status" className="text-xs text-muted-foreground">已取消导出</span> : null}
-            <Button size="sm" variant="outline" onClick={() => setOperationLogOpen(true)} className="cursor-pointer">
+            {canUseFeature(user, "/suppliers", "logs", true) && <Button size="sm" variant="outline" onClick={() => setOperationLogOpen(true)} className="cursor-pointer">
               <History className="h-4 w-4" />
               <span className="ml-1.5">操作日志</span>
-            </Button>
-            {canManageSuppliers && user && (
+            </Button>}
+            {canOpenSupplierChanges && user && (
               <Button size="sm" variant="outline" onClick={() => setReviewOpen(true)} className="cursor-pointer">
                 <ClipboardCheck aria-hidden="true" className="size-4" />
                 <span className="ml-1.5">变更审核</span>
               </Button>
             )}
             {canCreateSupplier ? (
-              <Button size="sm" onClick={openCreate} className="cursor-pointer">
+              <Button size="sm" onClick={openCreate} disabled={brands.length === 0} className="cursor-pointer">
                 <Plus className="h-4 w-4" />
                 <span className="ml-1.5">新增供应商</span>
               </Button>
@@ -447,12 +475,12 @@ export default function SuppliersPage() {
                 {hasRows && items.map((item) => (
                   <tr
                     key={item.id}
-                    className="table-row cursor-pointer"
-                    onClick={() => {
+                    className={canViewLedger ? "table-row cursor-pointer" : "table-row"}
+                    onClick={canViewLedger ? () => {
                       openLedger(item.id, item.name, dateStart, dateEnd)
                       router.push(supplierLedgerPath(item.id), { scroll: false })
-                    }}
-                    title="点击查看单据"
+                    } : undefined}
+                    title={canViewLedger ? "点击查看单据" : undefined}
                   >
                     <td className="truncate px-4 py-2.5 font-medium" title={item.name}>{item.name}</td>
                     <td className="truncate px-4 py-2.5 tabular-nums" title={item.factory_code || ""}>{item.factory_code || "-"}</td>
@@ -460,9 +488,9 @@ export default function SuppliersPage() {
                     <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono tabular-nums">{formatBalance(item.period_amount)}</td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono font-medium tabular-nums">{formatBalance(item.ending_balance)}</td>
                     <td className="sticky right-0 z-10 border-l border-border bg-card px-4 py-2.5 shadow-[-5px_0_10px_-9px_rgb(0_0_0_/_0.45)]">
-                      {canManageSuppliers ? (
+                      {(canEditSupplier || canDeleteSupplier) ? (
                         <div className="flex items-center gap-0.5">
-                          <Button
+                          {canEditSupplier && <Button
                             variant="ghost"
                             size="icon"
                             onClick={(event) => {
@@ -473,8 +501,8 @@ export default function SuppliersPage() {
                             aria-label={`编辑 ${item.name}`}
                           >
                             <Edit className="h-4 w-4" />
-                          </Button>
-                          <Button
+                          </Button>}
+                          {canDeleteSupplier && <Button
                             variant="ghost"
                             size="icon"
                             onClick={(event) => {
@@ -485,7 +513,7 @@ export default function SuppliersPage() {
                             aria-label={`删除 ${item.name}`}
                           >
                             <Trash2 className="h-4 w-4 text-destructive" />
-                          </Button>
+                          </Button>}
                         </div>
                       ) : null}
                     </td>
@@ -553,7 +581,20 @@ export default function SuppliersPage() {
                 id="supplier-brand"
                 value={formData.brand}
                 disabled={isSaving}
-                onChange={(e) => setFormData((prev) => ({ ...prev, brand: e.target.value as SupplierBrand }))}
+                onChange={(event) => {
+                  const nextBrand = event.target.value
+                  const previousSuffix = supplierBrandSuffix(selectedBrand)
+                  const nextSuffix = supplierBrandSuffix(brands.find((item) => item.code === nextBrand))
+                  setFormData((previous) => {
+                    if (formMode !== "create") return { ...previous, brand: nextBrand }
+                    const name = previous.name.trimEnd()
+                    const nameWithBrand = !name ? nextSuffix
+                      : previousSuffix && name.endsWith(previousSuffix)
+                        ? name.slice(0, -previousSuffix.length).trimEnd() + nextSuffix
+                        : previous.name
+                    return { ...previous, brand: nextBrand, name: nameWithBrand }
+                  })
+                }}
                 className="flex h-9 w-full rounded-lg border border-input bg-card px-3 py-2 text-sm shadow-xs outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/35"
               >
                 {brands.map((item) => (
@@ -563,7 +604,7 @@ export default function SuppliersPage() {
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="supplier-name">名称 *</Label>
-              <Input id="supplier-name" value={formData.name} disabled={isSaving} onChange={(e) => setFormData((prev) => ({ ...prev, name: e.target.value }))} placeholder="供应商名称" />
+              <Input ref={supplierNameInput} id="supplier-name" value={formData.name} disabled={isSaving} onChange={(event) => setFormData((previous) => ({ ...previous, name: event.target.value }))} placeholder="供应商名称" />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="supplier-factory-code">工厂代码</Label>
@@ -572,7 +613,7 @@ export default function SuppliersPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setFormOpen(false)} disabled={isSaving} className="cursor-pointer">取消</Button>
-            <Button onClick={handleSave} disabled={isSaving} className="cursor-pointer">{isSaving ? "保存中..." : "保存"}</Button>
+            <Button onClick={handleSave} disabled={isSaving || (formMode === "create" && (!hasSupplierName || !selectedBrand))} className="cursor-pointer">{isSaving ? "保存中..." : "保存"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -602,7 +643,7 @@ export default function SuppliersPage() {
       />
 
       <ConfirmDialog
-        open={deleteTarget !== null}
+        open={canDeleteSupplier && deleteTarget !== null}
         title="确认删除"
         description={`确定删除供应商 ${deleteTarget?.name}？此操作不可撤销。`}
         confirmLabel={isDeleting ? "删除中..." : "删除"}
@@ -614,8 +655,9 @@ export default function SuppliersPage() {
       <MessageDialog open={messageOpen} title={messageContent.title} description={messageContent.description} onClose={() => setMessageOpen(false)} />
 
 
-      {canManageSuppliers && reviewOpen && user && (
+      {canOpenSupplierChanges && reviewOpen && user && (
         <SupplierChangeReviewDialog
+          key={String(canReviewSupplierChanges(user))}
           brands={brands}
           onClose={() => setReviewOpen(false)}
           onApproved={() => void load()}

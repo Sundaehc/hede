@@ -104,6 +104,7 @@ import {
 import type { GeneralCustomerBrandItem, GeneralCustomerShopItem, GeneralCustomerUnitItem } from "@/lib/types"
 import { INVENTORY_IMPORT_MAX_FILE_BYTES } from "@/lib/upload-limits.mjs"
 import { cn } from "@/lib/utils"
+import { canUseFeature, hasFeatureSettings } from "@/lib/feature-access"
 import type { ProductImportValidation } from "@/lib/product-import-validation"
 
 const InventoryDetailPanel = dynamic(() => import("@/components/inventory-admin/inventory-detail-panel").then((module) => module.InventoryDetailPanel))
@@ -762,8 +763,20 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
   const pageOverride = user?.page_access?.[isPurchasePage ? "/purchase-orders" : "/inventory"]
   const pageReadOnly = historyReadOnly || (pageOverride === "allow" && !permissions?.includes("*")
     && !permissions?.includes("inventory.manage") && !(isPurchasePage && permissions?.includes("purchase.manage")))
-  const canAutoFillPrices = !isPurchasePage && !pageReadOnly
-    && Boolean(user?.permissions?.some((permission) => permission === "*" || permission === "inventory.manage"))
+  const permissionPage = isPurchasePage ? "/purchase-orders" : "/inventory"
+  const hasActionSettings = hasFeatureSettings(user, permissionPage)
+  const hasHistoryManage = Boolean(permissions?.includes("*") || permissions?.includes("inventory.manage"))
+  const canManageByRole = hasHistoryManage || (isPurchasePage && !!permissions?.includes("purchase.manage"))
+  const canWriteByDefault = !pageReadOnly && (!hasActionSettings || canManageByRole)
+  const canCreate = canUseFeature(user, permissionPage, "create", canWriteByDefault)
+  const canEdit = canUseFeature(user, permissionPage, "edit", canWriteByDefault)
+  const canDelete = canUseFeature(user, permissionPage, "delete", canWriteByDefault)
+  const canImport = canUseFeature(user, permissionPage, "import", canWriteByDefault || (isPurchasePage && !!permissions?.includes("purchase.import")))
+  const canEditRequirements = canUseFeature(user, permissionPage, "requirements", canManageByRole || !permissions)
+  const canAutoFillPrices = !isPurchasePage && canUseFeature(user, "/inventory", "edit", !pageReadOnly && hasHistoryManage)
+  const exportByDefault = !!(permissions?.includes("*") || permissions?.includes(isPurchasePage ? "purchase.export" : "inventory.export"))
+    || (!hasActionSettings && pageOverride !== "allow")
+  const canExportPage = canUseFeature(user, permissionPage, "export", exportByDefault)
   const accountHandler = user?.display_name || user?.username || ""
   const [searchDateStart, setSearchDateStart] = useSessionQueryState("inventory:" + mode + ":searchDateStart", "")
   const [searchDateEnd, setSearchDateEnd] = useSessionQueryState("inventory:" + mode + ":searchDateEnd", "")
@@ -823,7 +836,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
   const isExporting = isSubmittingExport || isCancellingExport || Boolean(exportJobId && (!currentExportJob || ["queued", "running"].includes(currentExportJob.status)))
 
   useEffect(() => {
-    if (exportUserId === undefined || !exportJobId) return
+    if (!canExportPage || exportUserId === undefined || !exportJobId) return
     const jobId = exportJobId
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout>
@@ -860,7 +873,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
     }
     void check()
     return stop
-  }, [exportUserId, exportJobId, setExportJobId, setExportNotice])
+  }, [canExportPage, exportUserId, exportJobId, setExportJobId, setExportNotice])
   const [isAllMatchingSelected, setIsAllMatchingSelected] = useState(false)
   const selectionRequestRef = useRef(0)
   const [batchDeleteIds, setBatchDeleteIds] = useState<number[]>([])
@@ -2093,8 +2106,6 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
     }
   }
 
-  const canExportPage = pageOverride !== "allow" || permissions?.includes("*")
-    || permissions?.includes(isPurchasePage ? "purchase.export" : "inventory.export")
   const exportDisabled = !canExportPage || total === 0 || isLoading || isSelectingAll || isExporting
 
   const handleDownloadPurchaseTemplate = () => {
@@ -2368,7 +2379,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
             <h1 className="page-title">{isPurchasePage ? "采购单管理" : "进销存管理"}</h1>
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            {!pageReadOnly && <Button variant="outline" size="sm" onClick={openImportDialog} disabled={isImporting && !importTaskId} className="cursor-pointer">
+            {canImport && <Button variant="outline" size="sm" onClick={openImportDialog} disabled={isImporting && !importTaskId} className="cursor-pointer">
               <Upload className="h-4 w-4" />
               <span className="ml-2 hidden sm:inline">{importTaskId ? "查看导入进度" : isImporting ? "导入中..." : isPurchaseOrderTab ? "导入采购单" : "导入Excel"}</span>
             </Button>}
@@ -2391,12 +2402,12 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
                   <span className="ml-2 hidden sm:inline">订单要求</span>
                 </Button>
               </>
-            ) : (
+            ) : canExportPage ? (
               <Button variant="outline" size="sm" onClick={() => handleExport()} disabled={exportDisabled} className="cursor-pointer">
                 <Download className="h-4 w-4" />
                 <span className="ml-2 hidden sm:inline">导出Excel</span>
               </Button>
-            )}
+            ) : null}
             {canExportPage && <InventoryDownloadCenter
               open={downloadCenterOpen}
               onOpenChange={setDownloadCenterOpen}
@@ -2420,13 +2431,13 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
               <RotateCcw className="h-4 w-4" />
               <span className="ml-2 hidden sm:inline">恢复默认列宽</span>
             </Button>
-            {!isPurchasePage && !pageReadOnly && (
+            {!isPurchasePage && canEdit && (
               <Button variant="outline" size="sm" onClick={openCostDialog} disabled={isUpdatingCosts} className="cursor-pointer">
                 <BadgeDollarSign className="h-4 w-4" />
                 <span className="ml-2 hidden sm:inline">批量改成本价</span>
               </Button>
             )}
-            {!pageReadOnly && <Button
+            {canDelete && <Button
               variant="outline"
               size="sm"
               onClick={() => {
@@ -2441,18 +2452,18 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
               <Trash2 className="h-4 w-4" />
               <span className="ml-2 hidden sm:inline">回收站</span>
             </Button>}
-            <Button variant="outline" size="sm" onClick={() => setOperationLogOpen(true)} className="cursor-pointer">
+            {canUseFeature(user, permissionPage, "logs", true) && <Button variant="outline" size="sm" onClick={() => setOperationLogOpen(true)} className="cursor-pointer">
               <History className="h-4 w-4" />
               <span className="ml-2 hidden sm:inline">操作日志</span>
-            </Button>
-            {!pageReadOnly && <Button size="sm" onClick={openCreate} className="cursor-pointer">
+            </Button>}
+            {canCreate && <Button size="sm" onClick={openCreate} className="cursor-pointer">
               <Plus className="h-4 w-4" />
               <span className="ml-2 hidden sm:inline">{isPurchaseOrderTab ? "新增采购单" : "新增经营历程"}</span>
             </Button>}
           </div>
         </div>
 
-        {!pageReadOnly && !importDialogOpen && importTaskId && importTaskNotice && (
+        {canImport && !importDialogOpen && importTaskId && importTaskNotice && (
           <InventoryImportTaskStatus
             notice={importTaskNotice}
             taskId={importTaskId}
@@ -2676,7 +2687,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
                 )}
               </div>
               <div className="flex items-center gap-2">
-                {!pageReadOnly && selectedIds.size > 0 && (
+                {canDelete && selectedIds.size > 0 && (
                   <Button variant="outline" size="sm" disabled={isLoading || isSelectingAll || isBatchDeleting} className="text-destructive hover:text-destructive cursor-pointer" onClick={() => { setBatchDeleteIds(Array.from(selectedIds)); setBatchDeleteOpen(true) }}>
                     <Trash2 className="h-4 w-4" />
                     <span className="ml-1.5">批量删除 ({selectedIds.size})</span>
@@ -2981,12 +2992,12 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
                             </Button> : <Button variant="ghost" size="icon-sm" onClick={() => setDetailDocumentId(item.id)} className="cursor-pointer" title="明细">
                               <List className="h-4 w-4" />
                             </Button>}
-                            {!pageReadOnly && <><Button variant="ghost" size="icon-sm" onClick={() => openEdit(item)} disabled={isPurchasePage && isLoading} className="cursor-pointer" title="编辑">
+                            {canEdit && <Button variant="ghost" size="icon-sm" onClick={() => openEdit(item)} disabled={isPurchasePage && isLoading} className="cursor-pointer" title="编辑">
                               <Edit className="h-4 w-4" />
-                            </Button>
-                            <Button variant="ghost" size="icon-sm" onClick={() => setDeleteTarget(item)} className="cursor-pointer" title="删除">
+                            </Button>}
+                            {canDelete && <Button variant="ghost" size="icon-sm" onClick={() => setDeleteTarget(item)} className="cursor-pointer" title="删除">
                               <Trash2 className="h-4 w-4 text-destructive" />
-                            </Button></>}
+                            </Button>}
                           </div>
                         </td>
                       </tr>
@@ -3112,7 +3123,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
       </div>
 
       {/* Form Dialog */}
-      <Dialog open={formOpen} onOpenChange={setFormOpen}>
+      <Dialog open={formOpen && (editingId === null ? canCreate : canEdit)} onOpenChange={setFormOpen}>
         <DialogContent className="max-w-xl">
           <DialogHeader>
             <DialogTitle>{formMode === "create" ? (isPurchaseOrderTab ? "新增采购单" : "新增经营历程") : (formData.document_type === PURCHASE_ORDER_DOCUMENT_TYPE ? "编辑采购单" : "编辑经营历程")}</DialogTitle>
@@ -3260,7 +3271,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
       </Dialog>
 
       <Dialog
-        open={importDialogOpen}
+        open={canImport && importDialogOpen}
         onOpenChange={(open) => {
           if (!isImporting || importTaskId) setImportDialogOpen(open)
         }}
@@ -3505,7 +3516,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
                   setRequirementsError("")
                   handleRequirementBrandChange(event.target.value)
                 }}
-                disabled={isRequirementsLoading || isSavingRequirement}
+                disabled={isRequirementsLoading || isSavingRequirement || !canEditRequirements}
               >
                 {PURCHASE_REQUIREMENT_BRAND_OPTIONS.map((option) => (
                   <option key={option.value} value={option.value}>{option.label}</option>
@@ -3530,15 +3541,15 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setRequirementsDialogOpen(false)} disabled={isSavingRequirement} className="cursor-pointer">取消</Button>
-            <Button onClick={handleSavePurchaseRequirement} disabled={isRequirementsLoading || isSavingRequirement} className="cursor-pointer">
+            {canEditRequirements && <Button onClick={handleSavePurchaseRequirement} disabled={isRequirementsLoading || isSavingRequirement} className="cursor-pointer">
               {isSavingRequirement ? "保存中..." : "保存"}
-            </Button>
+            </Button>}
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       {!isPurchasePage && (
-        <Dialog open={costDialogOpen} onOpenChange={setCostDialogOpen}>
+        <Dialog open={canEdit && costDialogOpen} onOpenChange={setCostDialogOpen}>
           <DialogContent className="max-w-3xl">
             <DialogHeader>
               <DialogTitle>批量改成本价</DialogTitle>
@@ -3642,7 +3653,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
         </Dialog>
       )}
 
-      <Dialog open={recycleOpen} onOpenChange={setRecycleOpen}>
+      <Dialog open={canDelete && recycleOpen} onOpenChange={setRecycleOpen}>
         <DialogContent className="max-w-[min(95vw,1280px)]">
           <DialogHeader>
             <div className="flex items-center justify-between gap-3">
@@ -3794,7 +3805,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
       </Dialog>
 
       <ConfirmDialog
-        open={deleteTarget !== null}
+        open={canDelete && deleteTarget !== null}
         title="确认删除"
         description={`确定把单据编号 ${deleteTarget?.document_number || deleteTarget?.id} 移入回收站？10 天内可以恢复。`}
         confirmLabel={isDeleting ? "处理中..." : "移入回收站"}
@@ -3804,7 +3815,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
       />
 
       <ConfirmDialog
-        open={batchDeleteOpen}
+        open={canDelete && batchDeleteOpen}
         title="确认批量删除"
         description={`确定把跨页选中的 ${batchDeleteIds.length} 张单据移入回收站？包含其他页面已选择的单据，不仅是当前页。只处理本次已选中的单据，10 天内可以恢复。`}
         confirmLabel={isBatchDeleting ? "处理中..." : "移入回收站"}
@@ -3814,7 +3825,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
       />
 
       <ConfirmDialog
-        open={recycleBatchDeleteOpen}
+        open={canDelete && recycleBatchDeleteOpen}
         title="确认彻底删除"
         description={`确定彻底删除回收站中选中的 ${selectedRecycleIds.size} 条单据？删除后无法恢复。`}
         confirmLabel={isRecycleBatchDeleting ? "删除中..." : "彻底删除"}
@@ -3838,7 +3849,10 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
       />}
 
       {detailDocumentId !== null && <InventoryDetailPanel
-        readOnly={pageReadOnly}
+        canCreate={canCreate}
+        canEdit={canEdit}
+        canDelete={canDelete}
+        canImport={canImport}
         record={detailRecord}
         suppliers={supplierOptions}
         onClose={() => setDetailDocumentId(null)}

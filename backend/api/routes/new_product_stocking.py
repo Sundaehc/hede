@@ -3,6 +3,7 @@ from fastapi.responses import JSONResponse
 from openpyxl import Workbook
 
 from api.excel_export import append_export_sheets
+from api.page_access import feature_access
 from api.routes.auth import user_has_permission
 from api.routes.inventory import _stream_excel_workbook
 from api.stock_product_images import add_stock_product_images
@@ -30,7 +31,8 @@ def get_new_product_stocking(request: Request, refresh: bool = False):
 
 @router.get("/export")
 def export_new_product_stocking(request: Request):
-    if not user_has_permission(getattr(request.state, "current_user", None), "product.export"):
+    user = getattr(request.state, "current_user", None)
+    if not user_has_permission(user, "product.export") and feature_access(user, "/stock-alerts/new-product-stocking", "export") != "allow":
         raise HTTPException(403, "没有商品导出权限")
     report = load_new_product_stocking(request.app.state.repository)
     if not report["ready"]:

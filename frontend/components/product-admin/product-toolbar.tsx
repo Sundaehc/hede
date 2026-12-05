@@ -288,7 +288,9 @@ export function ProductToolbar({
 
   const searchRows = Math.min(3, value.split("\n").length)
   const hasSelection = brand !== "all" && selectedIds && selectedIds.size > 0
-  const showActions = canExport || canExportPrices || onCreate
+  const canUseBrandTemplate = brand !== "all"
+  const showImport = canImport && canUseBrandTemplate
+  const showActions = canExport || canExportPrices || onCreate || showImport
   const exportStatusText = !exporting ? null : exportProgress?.phase === "preparing"
     ? "准备导出..."
     : exportProgress?.percent !== null && exportProgress?.percent !== undefined
@@ -493,7 +495,7 @@ export function ProductToolbar({
                     {priceExportLabel}
                   </Button>
                 ) : null}
-                {canExport && onCreate ? (
+                {canExport && canUseBrandTemplate ? (
                   <Button type="button" variant="outline" size="sm" onClick={() => void handleExport("with_sizes")} disabled={isLoading || exporting} className="h-8 cursor-pointer gap-1.5 rounded-md px-2.5 shadow-none">
                     <Ruler aria-hidden="true" />
                     {sizeExportLabel}
@@ -503,9 +505,9 @@ export function ProductToolbar({
                   ? <CancelExportButton className="h-8" onCancel={cancelExport} /> : null}
               </div>
             ) : null}
-            {onCreate ? (
+            {onCreate || showImport ? (
               <div role="group" aria-label="商品维护" className="flex min-w-0 flex-wrap items-center gap-1.5">
-                {canImport ? (
+                {showImport ? (
                   <>
                     <Button type="button" variant="outline" size="sm" onClick={() => void handleDownloadTemplate()} disabled={downloadingTemplate || importing} className="h-8 cursor-pointer gap-1.5 rounded-md px-2.5 shadow-none">
                       <FileDown aria-hidden="true" />
@@ -524,10 +526,10 @@ export function ProductToolbar({
                     />
                   </>
                 ) : null}
-                <Button type="button" size="sm" onClick={onCreate} className="h-8 cursor-pointer gap-1.5 rounded-md px-2.5 shadow-none">
+                {onCreate && <Button type="button" size="sm" onClick={onCreate} className="h-8 cursor-pointer gap-1.5 rounded-md px-2.5 shadow-none">
                   <Plus aria-hidden="true" />
                   新增商品
-                </Button>
+                </Button>}
               </div>
             ) : null}
             {canExport ? (
@@ -540,7 +542,7 @@ export function ProductToolbar({
                     <FileDown aria-hidden="true" />
                     {activityExportLabel}
                   </Button>
-                  {onCreate ? (
+                  {canUseBrandTemplate ? (
                     <Button type="button" variant="outline" size="sm" onClick={() => void handleExport("with_sizes", activityDateStart, activityDateEnd)} disabled={isLoading || exporting || !activityDateStart || !activityDateEnd} className="h-8 cursor-pointer gap-1.5 rounded-md px-2.5 shadow-none">
                       <Ruler aria-hidden="true" />
                       {activitySizeExportLabel}

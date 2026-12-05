@@ -22,6 +22,7 @@ import { ConfirmDialog, MessageDialog } from "@/components/confirm-dialog"
 import { OperationLogDialog } from "@/components/operation-log-dialog"
 import { WarehouseInventoryDialog } from "@/components/inventory-admin/warehouse-inventory-dialog"
 import { useAuth } from "@/components/auth/auth-provider"
+import { canUseFeature } from "@/lib/feature-access"
 import {
   ApiError,
   createWarehouse,
@@ -88,7 +89,11 @@ function moveById<T extends { id: number }>(items: T[], sourceId: number, target
 }
 
 export default function WarehousesPage() {
-  const { hasPermission } = useAuth()
+  const { hasPermission, user } = useAuth()
+  const canCreate = canUseFeature(user, "/warehouses", "create", true)
+  const canEdit = canUseFeature(user, "/warehouses", "edit", true)
+  const canDelete = canUseFeature(user, "/warehouses", "delete", true)
+  const canViewInventory = canUseFeature(user, "/warehouses", "inventory", true)
   const [brands, setBrands] = useSessionQueryState<WarehouseBrandItem[]>("warehouses:brands:v1", [])
   const [warehouses, setWarehouses] = useSessionQueryState<WarehouseItem[]>("warehouses:items:v1", [])
   const [directoryLoaded, setDirectoryLoaded] = useSessionQueryState("warehouses:directoryLoaded:v1", false)
@@ -110,11 +115,11 @@ export default function WarehousesPage() {
   const summaryKey = JSON.stringify([dateRange.start, dateRange.end, getBusinessDataChangeToken(SUMMARY_RESOURCES)])
   const requestKey = `${summaryKey}:${summaryRevision}`
   const summaryFresh = summary.key === summaryKey && summary.savedAt + SUMMARY_MAX_AGE_MS > cacheCheckedAt
-  const summaryLoading = !summaryFresh && summaryFailure.key !== requestKey
-  const summaryError = summaryFailure.key === requestKey ? summaryFailure.error : ""
+  const summaryLoading = canViewInventory && !summaryFresh && summaryFailure.key !== requestKey
+  const summaryError = canViewInventory && summaryFailure.key === requestKey ? summaryFailure.error : ""
   const inventoryByWarehouse = useMemo(() => new Map(
-    summaryFresh ? summary.items.map((item) => [item.warehouse_id, item]) : [],
-  ), [summary, summaryFresh])
+    canViewInventory && summaryFresh ? summary.items.map((item) => [item.warehouse_id, item]) : [],
+  ), [canViewInventory, summary, summaryFresh])
   const refreshSummary = useCallback(() => {
     setSummary(EMPTY_SUMMARY)
     setSummaryRevision((value) => value + 1)
@@ -179,7 +184,7 @@ export default function WarehousesPage() {
   }, [load])
 
   useEffect(() => {
-    if (summaryFresh) return
+    if (!canViewInventory || summaryFresh) return
     const controller = new AbortController()
     let cancelled = false
     void listWarehouseInventorySummary({
@@ -194,7 +199,7 @@ export default function WarehousesPage() {
       if (!cancelled) setSummaryFailure({ key: requestKey, error: getErrorMessage(error) })
     })
     return () => { cancelled = true; controller.abort() }
-  }, [dateRange.start, dateRange.end, requestKey, setSummary, summaryFresh, summaryKey])
+  }, [canViewInventory, dateRange.start, dateRange.end, requestKey, setSummary, summaryFresh, summaryKey])
 
   const submitDates = () => {
     setDateRange({ start: dateStart, end: dateEnd })
@@ -397,10 +402,10 @@ export default function WarehousesPage() {
             <h1 className="page-title">仓库管理</h1>
             <span className="rounded-full border border-border bg-muted/45 px-3 py-1 text-sm text-muted-foreground tabular-nums">{warehouses.length} 个仓库</span>
           </div>
-          <Button size="sm" variant="outline" onClick={() => setOperationLogOpen(true)} className="cursor-pointer">
+          {canUseFeature(user, "/warehouses", "logs", true) && <Button size="sm" variant="outline" onClick={() => setOperationLogOpen(true)} className="cursor-pointer">
             <History className="h-4 w-4" />
             <span className="ml-1.5">操作日志</span>
-          </Button>
+          </Button>}
           <div className="flex w-full flex-wrap items-end gap-3 border-t border-border pt-4">
             <DateRangeControl label="日期范围" size="sm" start={dateStart} end={dateEnd} onStartChange={setDateStart} onEndChange={setDateEnd} />
             <Button type="button" size="sm" className="cursor-pointer" onClick={submitDates}><Search className="size-4" /><span className="ml-1.5">查询</span></Button>
@@ -412,7 +417,7 @@ export default function WarehousesPage() {
           <section className="surface-panel p-4">
             <div className="flex items-center justify-between gap-3">
               <p className="text-sm font-medium text-foreground">品牌</p>
-              <Button size="sm" onClick={openCreateBrand} className="cursor-pointer">
+              <Button size="sm" onClick={openCreateBrand} disabled={!canCreate} className="cursor-pointer">
                 <Plus className="h-4 w-4" />
                 <span className="ml-1.5">新增品牌</span>
               </Button>
@@ -446,7 +451,7 @@ export default function WarehousesPage() {
                     {brandDropTarget?.id === brand.id && draggedBrandId !== brand.id && <span aria-hidden="true" className={`pointer-events-none absolute inset-x-2 z-10 h-0.5 rounded-full bg-primary shadow-sm ${brandDropTarget.placement === "before" ? "top-0" : "bottom-0"}`} />}
                     <button
                       type="button"
-                      draggable={!isReordering}
+                      draggable={canEdit && !isReordering}
                       onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; setBrandDropTarget(null); setDraggedBrandId(brand.id) }}
                       className="relative flex size-8 shrink-0 cursor-grab items-center justify-center rounded-md text-muted-foreground hover:bg-muted active:cursor-grabbing"
                       aria-label={`拖拽排序品牌 ${brand.name}`}
@@ -461,8 +466,8 @@ export default function WarehousesPage() {
                         <ChevronRight className="h-4 w-4" />
                       </span>
                     </button>
-                    <Button variant="ghost" size="icon" onClick={() => openEditBrand(brand)} className="relative h-8 w-8 cursor-pointer" aria-label={`编辑品牌 ${brand.name}`}><Edit className="h-4 w-4" /></Button>
-                    <Button variant="ghost" size="icon" onClick={() => setDeleteBrandTarget(brand)} className="relative h-8 w-8 cursor-pointer" aria-label={`删除品牌 ${brand.name}`}><Trash2 className="h-4 w-4 text-destructive" /></Button>
+                    <Button variant="ghost" size="icon" onClick={() => openEditBrand(brand)} disabled={!canEdit} className="relative h-8 w-8 cursor-pointer" aria-label={`编辑品牌 ${brand.name}`}><Edit className="h-4 w-4" /></Button>
+                    <Button variant="ghost" size="icon" onClick={() => setDeleteBrandTarget(brand)} disabled={!canDelete} className="relative h-8 w-8 cursor-pointer" aria-label={`删除品牌 ${brand.name}`}><Trash2 className="h-4 w-4 text-destructive" /></Button>
                   </div>
                 )
               })}
@@ -478,7 +483,7 @@ export default function WarehousesPage() {
                 </div>
                 <p className="mt-1 text-xs text-muted-foreground">库存期间：{dateRange.start || "最早"} 至 {dateRange.end || "当前"}</p>
               </div>
-              <Button size="sm" onClick={openCreateWarehouse} disabled={!activeBrand} className="cursor-pointer"><Plus className="h-4 w-4" /><span className="ml-1.5">新增仓库</span></Button>
+              <Button size="sm" onClick={openCreateWarehouse} disabled={!canCreate || !activeBrand} className="cursor-pointer"><Plus className="h-4 w-4" /><span className="ml-1.5">新增仓库</span></Button>
             </div>
             {summaryError && <p role="alert" className="mt-3 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">库存汇总加载失败：{summaryError}，请点击查询重试。</p>}
             <div className="mt-3 table-panel overflow-hidden">
@@ -502,11 +507,11 @@ export default function WarehousesPage() {
                         onDragEnd={() => { setDraggedWarehouseId(null); setWarehouseDropTarget(null) }}
                         className={`table-row transition-all duration-150 ${draggedWarehouseId === warehouse.id ? "opacity-40" : ""} ${warehouseDropTarget?.id === warehouse.id && draggedWarehouseId !== warehouse.id ? warehouseDropTarget.placement === "before" ? "border-t-2 border-primary bg-primary/5 translate-y-2" : "border-b-2 border-primary bg-primary/5 -translate-y-2" : ""}`}
                       >
-                        <td className="px-2 py-2.5"><button type="button" draggable={!isReordering} onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; setWarehouseDropTarget(null); setDraggedWarehouseId(warehouse.id) }} className="flex size-8 cursor-grab items-center justify-center rounded-md text-muted-foreground hover:bg-muted active:cursor-grabbing" aria-label={`拖拽排序仓库 ${warehouse.name}`} title="拖拽排序"><GripVertical className="h-4 w-4" /></button></td>
+                        <td className="px-2 py-2.5"><button type="button" draggable={canEdit && !isReordering} onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; setWarehouseDropTarget(null); setDraggedWarehouseId(warehouse.id) }} className="flex size-8 cursor-grab items-center justify-center rounded-md text-muted-foreground hover:bg-muted active:cursor-grabbing" aria-label={`拖拽排序仓库 ${warehouse.name}`} title="拖拽排序"><GripVertical className="h-4 w-4" /></button></td>
                         <td className="px-4 py-2.5 font-medium">{warehouse.name}</td>
                         <td className="px-4 py-2.5 text-right tabular-nums">{summaryLoading ? <span className="text-muted-foreground">加载中…</span> : inventoryByWarehouse.get(warehouse.id)?.beginning_qty ?? "—"}</td>
                         <td className="px-4 py-2.5 text-right font-medium tabular-nums">{summaryLoading ? <span className="text-muted-foreground">加载中…</span> : inventoryByWarehouse.get(warehouse.id)?.ending_qty ?? "—"}</td>
-                        <td className="px-4 py-2.5"><div className="flex items-center gap-0.5"><Button variant="ghost" size="icon" onClick={() => setInventoryWarehouse(warehouse)} className="cursor-pointer" aria-label={`查看仓库 ${warehouse.name} 库存`} title="查看库存"><Eye className="h-4 w-4" /></Button><Button variant="ghost" size="icon" onClick={() => openEditWarehouse(warehouse)} className="cursor-pointer" aria-label={`编辑仓库 ${warehouse.name}`}><Edit className="h-4 w-4" /></Button><Button variant="ghost" size="icon" onClick={() => setDeleteWarehouseTarget(warehouse)} className="cursor-pointer" aria-label={`删除仓库 ${warehouse.name}`}><Trash2 className="h-4 w-4 text-destructive" /></Button></div></td>
+                        <td className="px-4 py-2.5"><div className="flex items-center gap-0.5"><Button variant="ghost" size="icon" onClick={() => setInventoryWarehouse(warehouse)} disabled={!canViewInventory} className="cursor-pointer" aria-label={`查看仓库 ${warehouse.name} 库存`} title="查看库存"><Eye className="h-4 w-4" /></Button><Button variant="ghost" size="icon" onClick={() => openEditWarehouse(warehouse)} disabled={!canEdit} className="cursor-pointer" aria-label={`编辑仓库 ${warehouse.name}`}><Edit className="h-4 w-4" /></Button><Button variant="ghost" size="icon" onClick={() => setDeleteWarehouseTarget(warehouse)} disabled={!canDelete} className="cursor-pointer" aria-label={`删除仓库 ${warehouse.name}`}><Trash2 className="h-4 w-4 text-destructive" /></Button></div></td>
                       </tr>
                     ))}
                   </tbody>
@@ -517,12 +522,12 @@ export default function WarehousesPage() {
         </div>
       </div>
 
-      <Dialog open={brandFormOpen} onOpenChange={setBrandFormOpen}><DialogContent className="max-w-md"><DialogHeader><DialogTitle>{brandFormMode === "create" ? "新增品牌" : "编辑品牌"}</DialogTitle></DialogHeader><div className="space-y-1.5 py-2"><Label htmlFor="warehouse-brand-name">品牌 *</Label><Input id="warehouse-brand-name" value={brandName} onChange={(event) => setBrandName(event.target.value)} placeholder="例如：千百度" /></div><DialogFooter><Button variant="outline" onClick={() => setBrandFormOpen(false)} disabled={isSavingBrand} className="cursor-pointer">取消</Button><Button onClick={handleSaveBrand} disabled={isSavingBrand} className="cursor-pointer">{isSavingBrand ? "保存中..." : "保存"}</Button></DialogFooter></DialogContent></Dialog>
-      <Dialog open={warehouseFormOpen} onOpenChange={setWarehouseFormOpen}><DialogContent className="max-w-md"><DialogHeader><DialogTitle>{warehouseFormMode === "create" ? "新增仓库" : "编辑仓库"}</DialogTitle></DialogHeader><div className="space-y-4 py-2"><div className="space-y-1.5"><Label htmlFor="warehouse-brand">所属品牌 *</Label><Input id="warehouse-brand" value={warehouseForm.brand} disabled /></div><div className="space-y-1.5"><Label htmlFor="warehouse-name">仓库名称 *</Label><Input id="warehouse-name" value={warehouseForm.name} onChange={(event) => setWarehouseForm((current) => ({ ...current, name: event.target.value }))} placeholder="仓库名称" /></div><div className="space-y-1.5"><Label htmlFor="warehouse-address">地址</Label><Input id="warehouse-address" value={warehouseForm.address} onChange={(event) => setWarehouseForm((current) => ({ ...current, address: event.target.value }))} placeholder="仓库地址" /></div><div className="space-y-1.5"><Label htmlFor="warehouse-notes">备注</Label><Input id="warehouse-notes" value={warehouseForm.notes} onChange={(event) => setWarehouseForm((current) => ({ ...current, notes: event.target.value }))} placeholder="备注" /></div></div><DialogFooter><Button variant="outline" onClick={() => setWarehouseFormOpen(false)} disabled={isSavingWarehouse} className="cursor-pointer">取消</Button><Button onClick={handleSaveWarehouse} disabled={isSavingWarehouse} className="cursor-pointer">{isSavingWarehouse ? "保存中..." : "保存"}</Button></DialogFooter></DialogContent></Dialog>
+      <Dialog open={brandFormOpen && (brandFormMode === "create" ? canCreate : canEdit)} onOpenChange={setBrandFormOpen}><DialogContent className="max-w-md"><DialogHeader><DialogTitle>{brandFormMode === "create" ? "新增品牌" : "编辑品牌"}</DialogTitle></DialogHeader><div className="space-y-1.5 py-2"><Label htmlFor="warehouse-brand-name">品牌 *</Label><Input id="warehouse-brand-name" value={brandName} onChange={(event) => setBrandName(event.target.value)} placeholder="例如：千百度" /></div><DialogFooter><Button variant="outline" onClick={() => setBrandFormOpen(false)} disabled={isSavingBrand} className="cursor-pointer">取消</Button><Button onClick={handleSaveBrand} disabled={isSavingBrand} className="cursor-pointer">{isSavingBrand ? "保存中..." : "保存"}</Button></DialogFooter></DialogContent></Dialog>
+      <Dialog open={warehouseFormOpen && (warehouseFormMode === "create" ? canCreate : canEdit)} onOpenChange={setWarehouseFormOpen}><DialogContent className="max-w-md"><DialogHeader><DialogTitle>{warehouseFormMode === "create" ? "新增仓库" : "编辑仓库"}</DialogTitle></DialogHeader><div className="space-y-4 py-2"><div className="space-y-1.5"><Label htmlFor="warehouse-brand">所属品牌 *</Label><Input id="warehouse-brand" value={warehouseForm.brand} disabled /></div><div className="space-y-1.5"><Label htmlFor="warehouse-name">仓库名称 *</Label><Input id="warehouse-name" value={warehouseForm.name} onChange={(event) => setWarehouseForm((current) => ({ ...current, name: event.target.value }))} placeholder="仓库名称" /></div><div className="space-y-1.5"><Label htmlFor="warehouse-address">地址</Label><Input id="warehouse-address" value={warehouseForm.address} onChange={(event) => setWarehouseForm((current) => ({ ...current, address: event.target.value }))} placeholder="仓库地址" /></div><div className="space-y-1.5"><Label htmlFor="warehouse-notes">备注</Label><Input id="warehouse-notes" value={warehouseForm.notes} onChange={(event) => setWarehouseForm((current) => ({ ...current, notes: event.target.value }))} placeholder="备注" /></div></div><DialogFooter><Button variant="outline" onClick={() => setWarehouseFormOpen(false)} disabled={isSavingWarehouse} className="cursor-pointer">取消</Button><Button onClick={handleSaveWarehouse} disabled={isSavingWarehouse} className="cursor-pointer">{isSavingWarehouse ? "保存中..." : "保存"}</Button></DialogFooter></DialogContent></Dialog>
 
-      <ConfirmDialog open={deleteBrandTarget !== null} title="确认删除" description={`确定删除品牌 ${deleteBrandTarget?.name}？该品牌下的仓库需要先调整或删除。`} confirmLabel={isDeletingBrand ? "删除中..." : "删除"} variant="destructive" onConfirm={handleDeleteBrand} onCancel={() => setDeleteBrandTarget(null)} />
-      <ConfirmDialog open={deleteWarehouseTarget !== null} title="确认删除" description={`确定删除仓库 ${deleteWarehouseTarget?.name}？此操作不可撤销。`} confirmLabel={isDeletingWarehouse ? "删除中..." : "删除"} variant="destructive" onConfirm={handleDeleteWarehouse} onCancel={() => setDeleteWarehouseTarget(null)} />
-      {inventoryWarehouse && <WarehouseInventoryDialog key={`${inventoryWarehouse.id}:${dateRange.start}:${dateRange.end}`} warehouse={inventoryWarehouse} open initialDateRange={dateRange} canExport={hasPermission("inventory.export")} onOpenChange={(nextOpen) => { if (!nextOpen) { setInventoryWarehouse(null); refreshSummary() } }} />}
+      <ConfirmDialog open={canDelete && deleteBrandTarget !== null} title="确认删除" description={`确定删除品牌 ${deleteBrandTarget?.name}？该品牌下的仓库需要先调整或删除。`} confirmLabel={isDeletingBrand ? "删除中..." : "删除"} variant="destructive" onConfirm={handleDeleteBrand} onCancel={() => setDeleteBrandTarget(null)} />
+      <ConfirmDialog open={canDelete && deleteWarehouseTarget !== null} title="确认删除" description={`确定删除仓库 ${deleteWarehouseTarget?.name}？此操作不可撤销。`} confirmLabel={isDeletingWarehouse ? "删除中..." : "删除"} variant="destructive" onConfirm={handleDeleteWarehouse} onCancel={() => setDeleteWarehouseTarget(null)} />
+      {canViewInventory && inventoryWarehouse && <WarehouseInventoryDialog key={`${inventoryWarehouse.id}:${dateRange.start}:${dateRange.end}`} warehouse={inventoryWarehouse} open initialDateRange={dateRange} canExport={canUseFeature(user, "/warehouses", "export", hasPermission("inventory.export"))} onOpenChange={(nextOpen) => { if (!nextOpen) { setInventoryWarehouse(null); refreshSummary() } }} />}
       <MessageDialog open={messageOpen} title={messageContent.title} description={messageContent.description} onClose={() => setMessageOpen(false)} />
       <OperationLogDialog module="warehouse" title="仓库管理操作日志" open={operationLogOpen} onOpenChange={setOperationLogOpen} />
     </div>

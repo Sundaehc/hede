@@ -270,7 +270,7 @@ def delete_supplier_brand(request: Request, brand_id: int):
 @router.post("/suppliers")
 def create_supplier(request: Request, payload: dict, confirm_cross_brand_code: bool = False):
     repository = request.app.state.inventory_repository
-    name = str(payload.get("name") or "").strip()
+    name = str(payload.get("name") or "").strip().replace("(", "（").replace(")", "）")
     brand = payload.get("brand") or infer_supplier_brand_from_name(name) or CBANNER_MENS_BRAND
     if brand == EBLAN_BRAND and infer_supplier_brand_from_name(name) == EBLAN_WOMENS_SUPPLIER_BRAND:
         brand = EBLAN_WOMENS_SUPPLIER_BRAND
@@ -317,7 +317,7 @@ def _supplier_change_user(request: Request):
     actor = actor_from_request(request)
     if not actor or not actor.get("id"):
         raise HTTPException(401, "请先登录")
-    if not may_manage_suppliers(actor):
+    if not (may_manage_suppliers(actor) or may_review_supplier_changes(actor)):
         raise HTTPException(403, "没有供应商管理权限")
     return actor
 
@@ -371,7 +371,7 @@ class SupplierReviewDecision(BaseModel):
 def review_supplier_change(request: Request, request_id: int, body: SupplierReviewDecision):
     actor = _supplier_change_user(request)
     if not may_review_supplier_changes(actor):
-        raise HTTPException(403, "仅商品组和超级管理员可审核供应商变更")
+        raise HTTPException(403, "没有供应商变更审批权限")
     approved = body.decision == "approve"
     note = body.note.strip()
     if not approved and not note:

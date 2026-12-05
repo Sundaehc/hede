@@ -27,6 +27,7 @@ import { DateRangeControl } from "@/components/ui/date-range-control"
 import { Input } from "@/components/ui/input"
 import { Select } from "@/components/ui/select"
 import { getFactoryChannelDashboard } from "@/lib/api"
+import { useFeatureAccess } from "@/components/auth/feature-access-context"
 import { BRANDS, type BrandKey } from "@/lib/brands"
 import type {
   FactoryChannelDashboardItem,
@@ -279,6 +280,7 @@ function SeasonTable({
 }
 
 export function FactoryChannelDashboardPage() {
+  const canViewDetail = useFeatureAccess("/factory-channel-dashboard")("detail")
   const factorySearchId = useId()
   const [brand, setBrand] = useSessionQueryState<DashboardBrand>("factory-channel-dashboard:brand", DEFAULT_BRAND)
   const [appliedRouteContext, setAppliedRouteContext] = useSessionQueryState("factory-channel-dashboard:routeContext", "")
@@ -378,6 +380,7 @@ export function FactoryChannelDashboardPage() {
     [normalizedFactoryQuery, seasonalItems]
   )
   const filteredSummary = useMemo(() => {
+    if (!canViewDetail && summary) return summary
     const factoryKeys = new Set<string>()
     return filteredSeasons.reduce(
       (result, season) => {
@@ -409,7 +412,7 @@ export function FactoryChannelDashboardPage() {
         clearance_net_sales: 0,
       }
     )
-  }, [filteredSeasons])
+  }, [canViewDetail, filteredSeasons, summary])
   const summaryTotal = filteredSummary.total_sales
   const salesDateCoverage = data?.sales_date_coverage
   const incompleteSources = salesDateCoverage?.sources.filter((source) => source.missing_date_count > 0) ?? []
@@ -567,7 +570,7 @@ export function FactoryChannelDashboardPage() {
               <MetricCard label="直播 / 清仓" value={`${ratio(summaryTotal ? filteredSummary.live_sales / summaryTotal * 100 : 0)} / ${ratio(summaryTotal ? filteredSummary.clearance_sales / summaryTotal * 100 : 0)}`} hint={`直播 ${number(filteredSummary.live_sales)} · 清仓 ${number(filteredSummary.clearance_sales)}`} icon={Sparkles} tone="violet" />
             </section>
 
-            <div>
+            {canViewDetail && <div>
               <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 px-0.5">
                 <div className="flex items-center gap-2">
                   <h2 className="text-sm font-semibold text-foreground">分季工厂明细</h2>
@@ -589,7 +592,7 @@ export function FactoryChannelDashboardPage() {
                   <p className="mt-1 text-xs text-muted-foreground">请调整品牌、销售年份或日期范围</p>
                 </div>
               )}
-            </div>
+            </div>}
           </div>
         ) : null}
       </div>

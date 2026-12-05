@@ -15,6 +15,7 @@ import {
   TrendingDown,
 } from "lucide-react"
 import { useAuth } from "@/components/auth/auth-provider"
+import { canUseFeature } from "@/lib/feature-access"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select } from "@/components/ui/select"
@@ -68,7 +69,11 @@ export function StockAlertsPage({ kind }: { kind: StockAlertKind }) {
 }
 
 function StockAlertsContent({ kind }: { kind: StockAlertKind }) {
-  const { hasPermission } = useAuth()
+  const { hasPermission, user } = useAuth()
+  const permissionPage = kind === "slow" ? "/stock-alerts/slow-sales" : "/stock-alerts/new-products"
+  const canEditRules = canUseFeature(user, permissionPage, "rules", hasPermission("product.manage"))
+  const canAssign = canUseFeature(user, "/stock-alerts/tasks", "assign", hasPermission("product.manage"))
+  const canViewDetail = canUseFeature(user, "/stock-alerts/overview", "detail", true)
   const [filters, setStoredFilters] = useSessionQueryState<StockAlertFilters>(
     `stock-alerts:${kind}:filters`,
     DEFAULT_FILTERS
@@ -172,7 +177,7 @@ function StockAlertsContent({ kind }: { kind: StockAlertKind }) {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          {hasPermission("product.manage") && (
+          {canEditRules && (
             <Button
               variant="outline"
               disabled={loading || !data}
@@ -419,7 +424,7 @@ function StockAlertsContent({ kind }: { kind: StockAlertKind }) {
                 : `共 ${number(data?.total ?? 0)} 项 · 按可售库存降序`}
           </span>
         </div>
-        {hasPermission("product.manage") && (
+        {canAssign && (
           <BatchSelectionBar
             count={selection.selected.size}
             error={selection.error}
@@ -440,7 +445,7 @@ function StockAlertsContent({ kind }: { kind: StockAlertKind }) {
           <table className="w-full min-w-[1160px] table-fixed text-left text-xs">
             <thead className="sticky top-0 z-10 bg-muted text-muted-foreground">
               <tr>
-                {hasPermission("product.manage") && (
+                {canAssign && (
                   <th className="w-12 px-3 py-3">
                     <SelectionCheckbox
                       label="选择本页可分配商品"
@@ -487,7 +492,7 @@ function StockAlertsContent({ kind }: { kind: StockAlertKind }) {
                 !error &&
                 data?.items.map((item) => (
                   <tr key={item.id} className="align-top hover:bg-muted/30">
-                    {hasPermission("product.manage") && (
+                    {canAssign && (
                       <td className="px-3 py-3">
                         <SelectionCheckbox
                           label={`选择 ${item.sku}（#${item.id}）`}
@@ -510,6 +515,7 @@ function StockAlertsContent({ kind }: { kind: StockAlertKind }) {
                             type="button"
                             className="font-mono font-medium break-all text-primary hover:underline"
                             onClick={() => setPortfolioItem(item.id)}
+                            disabled={!canViewDetail}
                           >
                             {item.sku}
                           </button>
@@ -594,7 +600,7 @@ function StockAlertsContent({ kind }: { kind: StockAlertKind }) {
                             查看待办
                           </Button>
                         </div>
-                      ) : item.warning && hasPermission("product.manage") ? (
+                      ) : item.warning && canAssign ? (
                         <Button
                           size="sm"
                           variant="outline"
@@ -674,17 +680,17 @@ function StockAlertsContent({ kind }: { kind: StockAlertKind }) {
           </div>
         </details>
       )}
-      {portfolioItem !== null && (
+      {canViewDetail && portfolioItem !== null && (
         <StockPortfolioDetail
           key={`${filters.brand}/${portfolioItem}`}
           brand={filters.brand}
           productId={portfolioItem}
-          manager={hasPermission("product.manage")}
+          manager={canUseFeature(user, "/stock-alerts/overview", "edit", hasPermission("product.manage"))}
           onClose={() => setPortfolioItem(null)}
           onChanged={() => setRevision((value) => value + 1)}
         />
       )}
-      {editingRule && (
+      {canEditRules && editingRule && (
         <StockAlertRuleDialog
           brand={filters.brand}
           brandLabel={brandLabel}
@@ -698,7 +704,7 @@ function StockAlertsContent({ kind }: { kind: StockAlertKind }) {
           }}
         />
       )}
-      {creatingTask && (
+      {canAssign && creatingTask && (
         <CreateStockAlertTaskDialog
           item={creatingTask}
           kind={kind}
@@ -710,7 +716,7 @@ function StockAlertsContent({ kind }: { kind: StockAlertKind }) {
           }}
         />
       )}
-      {batchItems && (
+      {canAssign && batchItems && (
         <BatchTaskDialog
           mode="create"
           items={batchItems}

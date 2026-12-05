@@ -4,7 +4,7 @@ import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { cn } from "@/lib/utils"
 import { listProductGoods } from "@/lib/api"
-import { getVisibleNavigation } from "@/lib/navigation"
+import { getVisibleNavigation, isPageAccessDenied } from "@/lib/navigation"
 import { useAuth } from "@/components/auth/auth-provider"
 import { UserAvatar } from "@/components/auth/user-avatar"
 import { Button } from "@/components/ui/button"
@@ -119,7 +119,7 @@ export function SidebarNav() {
               {user?.department_name || "未分配部门"}
             </p>
           </div>
-          {user && <Button asChild variant="ghost" size="icon-sm" className="text-sidebar-foreground/55">
+          {user && !isPageAccessDenied(user, "/account-settings") && <Button asChild variant="ghost" size="icon-sm" className="text-sidebar-foreground/55">
             <Link href="/account-settings" title="个人设置" aria-label="个人设置"><Settings className="size-3.5" /></Link>
           </Button>}
           <Button

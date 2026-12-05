@@ -1,5 +1,7 @@
 "use client"
 
+import { useFeatureAccess } from "@/components/auth/feature-access-context"
+
 import { useRef } from "react"
 import dynamic from "next/dynamic"
 import {
@@ -96,6 +98,7 @@ export function ProductDetailDialog({
   showCost = false,
   onClose,
 }: ProductDetailDialogProps) {
+  const canViewQuality = useFeatureAccess("/products")("quality")
   const scroll = useRef<HTMLDivElement>(null)
   const brandLabel =
     brands.find((brand) => brand.key === item.brand)?.label ?? item.brand
@@ -170,6 +173,7 @@ export function ProductDetailDialog({
           </DialogHeader>
 
           <Tabs
+            key={String(canViewQuality)}
             defaultValue="details"
             className="min-h-0 flex-1 gap-0"
             onValueChange={() => {
@@ -184,9 +188,9 @@ export function ProductDetailDialog({
                 <TabsTrigger value="details" className={detailTabClass}>
                   <Package className="size-4" aria-hidden="true" /> 商品资料
                 </TabsTrigger>
-                <TabsTrigger value="quality" className={detailTabClass}>
+                {canViewQuality && <TabsTrigger value="quality" className={detailTabClass}>
                   <FileCheck2 className="size-4" aria-hidden="true" /> 质检报告
-                </TabsTrigger>
+                </TabsTrigger>}
               </TabsList>
             </div>
             <div
@@ -309,13 +313,13 @@ export function ProductDetailDialog({
                     </dd>
                   </dl>
                 </TabsContent>
-                <TabsContent value="quality" className="min-w-0">
+                {canViewQuality && <TabsContent value="quality" className="min-w-0">
                   <ProductQualityReportsPanel
                     key={`${item.brand}/${item.id}`}
                     brand={item.brand}
                     productId={item.id}
                   />
-                </TabsContent>
+                </TabsContent>}
               </div>
             </div>
           </Tabs>

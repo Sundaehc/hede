@@ -47,7 +47,7 @@ export function StockPortfolioPanel({
   brands: readonly { value: string; label: string }[]
   revision: number
   refreshCount: number
-  onOpen: (brand: string, id: number) => void
+  onOpen?: (brand: string, id: number) => void
 }) {
   const [storedBrand, setStoredBrand] = useSessionQueryState(
     "stock-portfolio:brand",
@@ -107,7 +107,7 @@ function StockPortfolioResults({
   brand: string
   revision: number
   refreshCount: number
-  onOpen: (brand: string, id: number) => void
+  onOpen?: (brand: string, id: number) => void
 }) {
   const [filters, setFilters] = useState(defaults)
   const [query, setQuery] = useState("")
@@ -267,9 +267,9 @@ function StockPortfolioResults({
                         <button
                           type="button"
                           className="rounded font-mono font-semibold text-primary underline-offset-4 focus-visible:outline-2 enabled:cursor-pointer enabled:hover:underline"
-                          disabled={!data}
-                          onFocus={() => void detail()}
-                          onClick={() => onOpen(brand, item.product_id)}
+                          disabled={!data || !onOpen}
+                          onFocus={onOpen ? () => void detail() : undefined}
+                          onClick={() => onOpen?.(brand, item.product_id)}
                         >
                           {item.sku}
                         </button>

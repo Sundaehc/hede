@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react"
 import { CheckCheck, ClipboardList, LoaderCircle } from "lucide-react"
 import { useAuth } from "@/components/auth/auth-provider"
+import { canUseFeature } from "@/lib/feature-access"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select } from "@/components/ui/select"
@@ -352,9 +353,11 @@ function TaskEditor({
   onSaved: (task: StockAlertTask) => void
 }) {
   const { user, hasPermission } = useAuth()
-  const manager = hasPermission("product.manage")
+  const manager = canUseFeature(user, "/stock-alerts/tasks", "assign", hasPermission("product.manage"))
+  const canProcess = canUseFeature(user, "/stock-alerts/tasks", "edit", true)
   const editable =
-    item.status !== "completed" && (manager || user?.id === item.assignee_id)
+    item.status !== "completed" && (manager || (canProcess && user?.id === item.assignee_id))
+  const processable = editable && canProcess
   const assignees = useAssignees(manager && editable)
   const [assigneeId, setAssigneeId] = useState(String(item.assignee_id))
   const [dueDate, setDueDate] = useState(item.due_date)
@@ -395,15 +398,16 @@ function TaskEditor({
               setError("完成前请填写处理措施和处理结果")
               return
             }
-            const payload: TaskUpdate = {
-              version: item.version,
+            const payload: TaskUpdate = { version: item.version }
+            if (processable) Object.assign(payload, {
               status: completed ? "completed" : status,
               measures,
               result,
-            }
+            })
             if (manager && Number(assigneeId) !== item.assignee_id)
               payload.assignee_id = Number(assigneeId)
             if (manager && dueDate !== item.due_date) payload.due_date = dueDate
+            if (Object.keys(payload).length === 1) return
             setSaving(true)
             setError(null)
             try {
@@ -528,7 +532,7 @@ function TaskEditor({
             </label>
             <label className="space-y-2 text-sm">
               <span>处理状态</span>
-              {editable ? (
+              {processable ? (
                 <Select
                   aria-label="处理状态"
                   value={status}
@@ -554,7 +558,7 @@ function TaskEditor({
               className={textAreaClass}
               maxLength={2000}
               value={measures}
-              disabled={saving || !editable}
+              disabled={saving || !processable}
               placeholder="记录核查、调拨、促销等实际措施"
               onChange={(event) => setMeasures(event.target.value)}
             />
@@ -566,7 +570,7 @@ function TaskEditor({
               className={textAreaClass}
               maxLength={2000}
               value={result}
-              disabled={saving || !editable}
+              disabled={saving || !processable}
               placeholder="记录处理结果，完成待办前必填"
               onChange={(event) => setResult(event.target.value)}
             />
@@ -606,10 +610,10 @@ function TaskEditor({
                 <Button type="submit" variant="outline" disabled={saving}>
                   {saving ? "保存中…" : "保存进度"}
                 </Button>
-                <Button type="submit" value="completed" disabled={saving}>
+                {processable && <Button type="submit" value="completed" disabled={saving}>
                   <CheckCheck className="size-4" />
                   完成待办
-                </Button>
+                </Button>}
               </>
             )}
           </DialogFooter>

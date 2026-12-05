@@ -17,6 +17,7 @@ import {
   Warehouse,
 } from "lucide-react"
 import { useAuth } from "@/components/auth/auth-provider"
+import { canUseFeature } from "@/lib/feature-access"
 import { Button } from "@/components/ui/button"
 import { CancelExportButton } from "@/components/ui/cancel-export-button"
 import {
@@ -307,7 +308,7 @@ function StockingRules({ rules }: { rules: StockingReport["rules"] }) {
 export function NewProductStockingPage() {
   const { isExporting, run: runExport, cancel: cancelExport, cancelled: exportCancelled } = useCancelableExport()
   const [exportError, setExportError] = useState("")
-  const { hasPermission } = useAuth()
+  const { hasPermission, user } = useAuth()
   const [revision, setRevision] = useState(0)
   const [detail, setDetail] = useState<StockingItem | null>(null)
   const [selectedGroup, setSelectedGroup] = useState<StockingGroup | null>(null)
@@ -425,7 +426,7 @@ export function NewProductStockingPage() {
               />{" "}
               刷新
             </Button>
-            {hasPermission("product.export") && data?.ready && (
+            {canUseFeature(user, "/stock-alerts/new-product-stocking", "export", hasPermission("product.export")) && data?.ready && (
               <Button type="button" className="cursor-pointer" disabled={isExporting} onClick={() => void runExport(async (signal) => {
                 setExportError("")
                 await downloadExcelExport(newProductStockingExportUrl, "新品备货.xlsx", signal)

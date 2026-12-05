@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation"
 import { ArrowLeft, LoaderCircle, RotateCcw, X } from "lucide-react"
 
 import { useAuth } from "@/components/auth/auth-provider"
+import { canUseFeature, hasFeatureSettings } from "@/lib/feature-access"
 import { InventoryDetailPanel } from "@/components/inventory-admin/inventory-detail-panel"
 import { usePurchaseListRefresh } from "./purchase-orders-workspace"
 import { Button } from "@/components/ui/button"
@@ -48,7 +49,9 @@ function DocumentStatusView({
 export function PurchaseOrderDocumentPage({ recordId }: { recordId: string }) {
   const { hasPermission, user } = useAuth()
   const allowed = hasPermission("purchase.view") || user?.page_access?.["/purchase-orders"] === "allow"
-  const canEdit = hasPermission("purchase.manage") || hasPermission("inventory.manage")
+  const canManage = hasPermission("purchase.manage") || hasPermission("inventory.manage")
+  const canEdit = canUseFeature(user, "/purchase-orders", "edit", canManage)
+  const canWriteDetails = canManage || !hasFeatureSettings(user, "/purchase-orders")
   const id = purchaseDetailId(`/purchase-orders/${recordId}`)
   const validId = id !== null
   const router = useRouter()
@@ -177,6 +180,12 @@ export function PurchaseOrderDocumentPage({ recordId }: { recordId: string }) {
       onClose={returnToList}
       onTotalChanged={refreshDocument}
       onDocumentUpdated={canEdit ? updateDocument : undefined}
+      canCreate={canUseFeature(user, "/purchase-orders", "create", canWriteDetails)}
+      canEdit={canUseFeature(user, "/purchase-orders", "edit", canWriteDetails)}
+      canDelete={canUseFeature(user, "/purchase-orders", "delete", canWriteDetails)}
+      canImport={canUseFeature(user, "/purchase-orders", "import", canWriteDetails || hasPermission("purchase.import"))}
+      canPrint={canUseFeature(user, "/purchase-orders", "print", true)}
+      canEditPrintTemplate={canUseFeature(user, "/purchase-orders", "print_template", true)}
     />
   )
 }

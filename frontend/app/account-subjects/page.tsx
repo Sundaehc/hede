@@ -1,5 +1,7 @@
 "use client"
 
+import { useFeatureAccess } from "@/components/auth/feature-access-context"
+
 import { useSessionQueryState } from "@/lib/session-query-state"
 
 import { useCallback, useEffect, useMemo, useState } from "react"
@@ -36,6 +38,7 @@ function getErrorMessage(error: unknown) {
 }
 
 export default function AccountSubjectsPage() {
+  const canUse = useFeatureAccess("/account-subjects")
   const [items, setItems] = useState<InventoryAccountSubject[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [selectedCategory, setSelectedCategory] = useSessionQueryState<AccountSubjectCategory>("account-subjects:selectedCategory", "收入类")
@@ -192,10 +195,10 @@ export default function AccountSubjectsPage() {
               {items.length} 个科目
             </span>
           </div>
-          <Button size="sm" variant="outline" onClick={() => setOperationLogOpen(true)} className="cursor-pointer">
+          {canUse("logs") && <Button size="sm" variant="outline" onClick={() => setOperationLogOpen(true)} className="cursor-pointer">
             <History className="h-4 w-4" />
             <span className="ml-1.5">操作日志</span>
-          </Button>
+          </Button>}
         </div>
 
         <div className="grid gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
@@ -273,10 +276,10 @@ export default function AccountSubjectsPage() {
                 </div>
                 <p className="mt-1 text-xs text-muted-foreground">选择分类后维护其下科目</p>
               </div>
-              <Button size="sm" onClick={openCreate} disabled={!activeCategory} className="cursor-pointer">
+              {canUse("create") && <Button size="sm" onClick={openCreate} disabled={!activeCategory} className="cursor-pointer">
                 <Plus className="h-4 w-4" />
                 <span className="ml-1.5">新增科目</span>
-              </Button>
+              </Button>}
             </div>
 
             <div className="mt-3 table-panel overflow-hidden">
@@ -297,12 +300,12 @@ export default function AccountSubjectsPage() {
                         <td className="px-4 py-2.5 font-medium">{item.name}</td>
                         <td className="px-4 py-2.5">
                           <div className="flex items-center gap-0.5">
-                            <Button variant="ghost" size="icon" onClick={() => openEdit(item)} disabled={isSaving} className="cursor-pointer" aria-label={`编辑科目 ${item.name}`}>
+                            {canUse("edit") && <Button variant="ghost" size="icon" onClick={() => openEdit(item)} disabled={isSaving} className="cursor-pointer" aria-label={`编辑科目 ${item.name}`}>
                               <Edit className="h-4 w-4" />
-                            </Button>
-                            <Button variant="ghost" size="icon" onClick={() => setDeleteTarget(item)} disabled={isSaving} className="cursor-pointer" aria-label={`删除科目 ${item.name}`}>
+                            </Button>}
+                            {canUse("delete") && <Button variant="ghost" size="icon" onClick={() => setDeleteTarget(item)} disabled={isSaving} className="cursor-pointer" aria-label={`删除科目 ${item.name}`}>
                               <Trash2 className="h-4 w-4 text-destructive" />
-                            </Button>
+                            </Button>}
                           </div>
                         </td>
                       </tr>
@@ -315,7 +318,7 @@ export default function AccountSubjectsPage() {
         </div>
       </div>
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <Dialog open={canUse("create") && createOpen} onOpenChange={setCreateOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader><DialogTitle>新增科目</DialogTitle></DialogHeader>
           <div className="space-y-4 py-2">
@@ -347,7 +350,7 @@ export default function AccountSubjectsPage() {
       </Dialog>
 
       <Dialog
-        open={editTarget !== null}
+        open={canUse("edit") && editTarget !== null}
         onOpenChange={(open) => {
           if (!open && !isSaving && !editConfirmOpen) setEditTarget(null)
         }}
@@ -390,7 +393,7 @@ export default function AccountSubjectsPage() {
       </Dialog>
 
       <ConfirmDialog
-        open={editConfirmOpen}
+        open={canUse("edit") && editConfirmOpen}
         title="确认修改科目"
         description={editNameChanged
           ? `将科目“${editTarget?.name || ""}”修改为“${editName.trim()}”（${editCategory}），会同步更新对应的历史经营历程明细，请确定是否修改。`
@@ -401,7 +404,7 @@ export default function AccountSubjectsPage() {
       />
 
       <ConfirmDialog
-        open={deleteTarget !== null}
+        open={canUse("delete") && deleteTarget !== null}
         title="确认删除科目"
         description={`确定删除科目 ${deleteTarget?.name || ""}？已保存的单据明细不会被改动。`}
         confirmLabel={isSaving ? "删除中..." : "删除"}

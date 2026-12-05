@@ -8,8 +8,10 @@ from starlette.responses import JSONResponse
 
 from api.product_image_auth import authorize_product_image_token
 from api.page_access import (
-    INVENTORY_DOCUMENT_PAGES, PAGE_DEPARTMENTS, PAGE_LABELS, api_page, is_page_data_read, is_shared_page_read, page_access,
+    FEATURE_LABELS, INVENTORY_DOCUMENT_PAGES, PAGE_DEPARTMENTS, PAGE_LABELS, api_feature, api_feature_override, api_page, feature_access,
+    inventory_history_action, is_page_data_read, is_shared_page_read, page_access,
 )
+from api.supplier_review_permissions import may_review_supplier_changes
 from api.routes.auth import get_current_user_from_request, user_has_permission
 
 
@@ -24,6 +26,13 @@ PUBLIC_PATHS = (
     "/public/openapi.json",
     "/public/redoc",
 )
+
+INVENTORY_REFERENCE_READS = {
+    "/inventory/brands", "/inventory/detail-lookup", "/inventory/detail-candidates",
+    "/inventory/account-subjects", "/inventory/general-customer-brands",
+    "/inventory/general-customer-shops", "/inventory/general-customer-units",
+    "/warehouses", "/warehouse-brands",
+}
 
 
 def required_permission_for_request(
@@ -72,7 +81,7 @@ def required_permission_for_request(
     if path.startswith("/size-groups"):
         return None
     if path.startswith("/fine-table"):
-        return "fine_table.export" if "export" in path and method != "GET" else "fine_table.view"
+        return "fine_table.export" if path in {"/fine-table/export-log", "/fine-table/export-access"} else "fine_table.view"
     if path.startswith("/supplier-brands"):
         return "inventory.view" if method == "GET" else "inventory.manage"
     if path == "/suppliers/change-requests" or path.startswith("/suppliers/change-requests/"):
@@ -111,6 +120,8 @@ async def auth_middleware(request: Request, call_next):
     path = request.url.path
     if any(path == public or path.startswith(public + "/") for public in PUBLIC_PATHS):
         return await call_next(request)
+    if path == "/export" and len(request.query_params.getlist("mode")) > 1:
+        return JSONResponse({"detail": "导出模式只能指定一次"}, status_code=400)
 
     repository = getattr(request.app.state, "auth_repository", None)
     if repository is None:
@@ -126,6 +137,30 @@ async def auth_middleware(request: Request, call_next):
     override = page_access(user, page) if page else None
     if page and override == "deny" and not is_shared_page_read(request):
         return JSONResponse({"detail": f"没有{PAGE_LABELS[page]}的访问权限"}, status_code=403)
+    if page and (action := api_feature(request, page)):
+        decision = api_feature_override(user, page, action)
+        if decision == "deny":
+            return JSONResponse({"detail": f"没有{FEATURE_LABELS[f'{page}:{action}']}权限"}, status_code=403)
+        if decision == "allow":
+            request.state.current_user = user
+            return await call_next(request)
+    if path == "/stock-alerts/options" and request.method in {"GET", "HEAD"}:
+        if any(key.startswith("/stock-alerts/") and ":" not in key and value == "allow"
+               for key, value in (user.get("page_access") or {}).items()):
+            request.state.current_user = user
+            return await call_next(request)
+    history_action = inventory_history_action(request) if user.get("page_access") else None
+    history_decision = feature_access(user, "/inventory", history_action) if history_action else None
+    if page == "/inventory" and history_decision == "deny":
+        label = FEATURE_LABELS[f"/inventory:{history_action}"]
+        return JSONResponse({"detail": f"没有{label}权限"}, status_code=403)
+    if path == "/suppliers/change-requests" or path.startswith("/suppliers/change-requests/"):
+        if may_review_supplier_changes(user):
+            request.state.current_user = user
+            return await call_next(request)
+    if page == "/inventory" and history_decision == "allow":
+        request.state.current_user = user
+        return await call_next(request)
     if page and override == "allow" and is_page_data_read(request):
         allowed_departments = PAGE_DEPARTMENTS.get(page)
         if allowed_departments is None or user.get("department_code") in allowed_departments:
@@ -202,10 +237,27 @@ async def auth_middleware(request: Request, call_next):
     permission = required_permission_for_request(
         request.method, path, export_mode=request.query_params.get("mode")
     )
+    if path in {"/fine-table", "/fine-table/snapshots/by-date"} and request.query_params.get("purpose") == "export":
+        permission = "fine_table.export"
     if isinstance(permission, tuple):
         allowed = any(user_has_permission(user, item) for item in permission)
     else:
         allowed = user_has_permission(user, permission)
+    if not allowed and path.startswith("/inventory/export"):
+        allowed = any(feature_access(user, item, "export") == "allow" for item in INVENTORY_DOCUMENT_PAGES)
+    if not allowed and path == "/inventory/selection-ids":
+        allowed = any(feature_access(user, item, action) == "allow" for item in INVENTORY_DOCUMENT_PAGES for action in ("export", "delete"))
+    if not allowed and path == "/products/selection-ids":
+        allowed = any(feature_access(user, "/products", action) == "allow" for action in ("export", "price_export", "delete"))
+    if not allowed and path == "/stock-alerts/rules" and request.method == "PUT":
+        allowed = any(feature_access(user, item, "rules") == "allow" for item in ("/stock-alerts/new-products", "/stock-alerts/slow-sales"))
+    if not allowed and request.method in {"GET", "HEAD"} and page_access(user, "/inventory") == "allow":
+        allowed = path in INVENTORY_REFERENCE_READS or (path == "/suppliers" and is_shared_page_read(request))
+    if not allowed and page is None and (
+        history_decision == "allow" or (history_action and feature_access(user, "/purchase-orders", history_action) == "allow")
+    ):
+        # Shared document handlers also authorize against the actual document type.
+        allowed = True
     if not allowed and (
         path == "/inventory" or path == "/inventory/recycle-bin" or re.fullmatch(r"/inventory/[0-9]+(?:/details(?:/unit-price-options)?)?", path)
     ) and request.method in {"GET", "HEAD"}:
@@ -225,6 +277,7 @@ async def auth_middleware(request: Request, call_next):
                 or path.startswith(("/inventory/account-subjects", "/inventory/general-customer-"))
             ))
         )
+        and history_decision != "allow"
     ):
         return JSONResponse({"detail": "经营历程仅允许查看和导出"}, status_code=403)
 

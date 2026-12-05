@@ -13,6 +13,7 @@ from api.product_barcode_export import build_product_barcode_export
 from api.routes.import_export import _product_export_brand_labels
 
 from api.routes.auth import user_has_permission
+from api.page_access import feature_access, page_access
 from api.routes.images import image_storage_path_for, image_url_for
 from api.operation_log_utils import (
     PRODUCT_FIELD_LABELS,
@@ -476,7 +477,7 @@ def _quality_reports(request: Request, brand: str, product_id: int):
     user = getattr(request.state, "current_user", None)
     if not user or not user.get("id"):
         raise HTTPException(401, "请先登录")
-    if not user_has_permission(user, "product.view"):
+    if not user_has_permission(user, "product.view") and page_access(user, "/products") != "allow" and feature_access(user, "/products", "quality") != "allow":
         raise HTTPException(403, "权限不足")
     state = request.app.state
     if not state.repository.is_product_archive_brand(brand):

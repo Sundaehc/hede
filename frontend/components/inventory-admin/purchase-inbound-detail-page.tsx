@@ -1,5 +1,7 @@
 "use client"
 
+import { useFeatureAccess } from "@/components/auth/feature-access-context"
+
 import { useSessionQueryState } from "@/lib/session-query-state"
 import { useCrossTabRefresh } from "@/lib/use-cross-tab-refresh"
 
@@ -118,6 +120,7 @@ function salesDisplayResponse(response: SalesDetailResponse) {
 export function PurchaseInboundDetailPage({ mode = "inbound", canExport = true }: { mode?: "inbound" | "orders" | "sales"; canExport?: boolean }) {
   const isPurchaseOrder = mode === "orders"
   const isSales = mode === "sales"
+  const canViewLogs = useFeatureAccess(isSales ? "/inventory-sales-details" : isPurchaseOrder ? "/purchase-order-details" : "/inventory-purchase-details")("logs")
   const stateKey = isSales ? "sales-details" : isPurchaseOrder ? "purchase-order-details" : "purchase-inbound-details"
   const pageTitle = isSales ? "商品销售明细" : isPurchaseOrder ? "采购明细" : "商品进货明细"
   const quantityLabel = isSales ? "销售数量" : isPurchaseOrder ? "采购数量" : "进货数量"
@@ -409,10 +412,10 @@ export function PurchaseInboundDetailPage({ mode = "inbound", canExport = true }
                 }} />
               </>
             ) : exportNotice ? <span role="status">{exportNotice}</span> : null}
-            <Button variant="outline" size="sm" aria-label="操作日志" onClick={() => setOperationLogOpen(true)} className="cursor-pointer">
+            {canViewLogs && <Button variant="outline" size="sm" aria-label="操作日志" onClick={() => setOperationLogOpen(true)} className="cursor-pointer">
               <History className="h-4 w-4" />
               <span className="ml-1.5 hidden sm:inline">操作日志</span>
-            </Button>
+            </Button>}
             <span className="inline-flex min-w-[7rem] justify-end">{isLoading ? "总数更新中…" : `共 ${total} 条`}</span>
             <Select aria-label="每页条数" disabled={isLoading} value={String(pageSize)} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1) }} className="w-24">
               {PAGE_SIZES.map((size) => (

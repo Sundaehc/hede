@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState, type DragEvent } from "react
 import { ArrowDown, ArrowUp, GripVertical, History, Loader2, Plus, Ruler, Save, Trash2 } from "lucide-react"
 
 import { useAuth } from "@/components/auth/auth-provider"
+import { canUseFeature } from "@/lib/feature-access"
 import { ConfirmDialog, MessageDialog } from "@/components/confirm-dialog"
 import { OperationLogDialog } from "@/components/operation-log-dialog"
 import { Button } from "@/components/ui/button"
@@ -85,6 +86,9 @@ export function SizeGroupsPage() {
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [draft, setDraft] = useState<SizeGroupDraft>(EMPTY_DRAFT)
   const [isNew, setIsNew] = useState(false)
+  const canCreate = canUseFeature(user, "/size-groups", "create", canManage)
+  const canDelete = canUseFeature(user, "/size-groups", "delete", canManage)
+  const canSave = canUseFeature(user, "/size-groups", isNew ? "create" : "edit", canManage)
   const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<SizeGroup | null>(null)
@@ -293,14 +297,14 @@ export function SizeGroupsPage() {
           </div>
           <div className="flex items-center gap-2">
             <div className="flex h-9 items-center rounded-full border border-border bg-muted/45 px-3 text-sm text-muted-foreground">共 {groups.length} 组</div>
-            <Button type="button" variant="outline" className="cursor-pointer gap-1.5" onClick={() => setOperationLogOpen(true)}>
+            {canUseFeature(user, "/size-groups", "logs", canManage) && <Button type="button" variant="outline" className="cursor-pointer gap-1.5" onClick={() => setOperationLogOpen(true)}>
               <History className="size-4" />
               操作日志
-            </Button>
-            <Button type="button" onClick={startNew} disabled={isBusy} className="cursor-pointer gap-1.5">
+            </Button>}
+            {canCreate && <Button type="button" onClick={startNew} disabled={isBusy} className="cursor-pointer gap-1.5">
               <Plus className="size-4" />
               新增尺码组
-            </Button>
+            </Button>}
           </div>
         </div>
 
@@ -340,7 +344,7 @@ export function SizeGroupsPage() {
                 <h2 className="truncate text-sm font-semibold">{isNew ? "新建尺码组" : selectedGroup?.name || "尺码组"}</h2>
               </div>
               <div className="flex shrink-0 items-center gap-2">
-                {!isNew && selectedGroup ? (
+                {canDelete && !isNew && selectedGroup ? (
                   <Button
                     type="button"
                     variant="outline"
@@ -360,14 +364,14 @@ export function SizeGroupsPage() {
                     <Trash2 className="size-4" />
                   </Button>
                 ) : null}
-                <Button type="button" className="cursor-pointer gap-1.5" onClick={save} disabled={isBusy}>
+                {canSave && <Button type="button" className="cursor-pointer gap-1.5" onClick={save} disabled={isBusy}>
                   {isSaving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
                   保存
-                </Button>
+                </Button>}
               </div>
             </div>
 
-            <div className="flex-1 p-5">
+            <fieldset disabled={!canSave} className="min-w-0 flex-1 p-5">
               <div className="max-w-xl space-y-1.5">
                 <Label htmlFor="size-group-name">尺码组名称</Label>
                 <Input id="size-group-name" value={draft.name} disabled={isBusy} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} placeholder="例如：女鞋 34-39" autoComplete="off" />
@@ -444,7 +448,7 @@ export function SizeGroupsPage() {
                             aria-describedby="size-group-sort-help"
                             aria-keyshortcuts="ArrowUp ArrowDown"
                             disabled={isBusy || draft.items.length < 2}
-                            draggable={!isBusy && draft.items.length > 1}
+                            draggable={canSave && !isBusy && draft.items.length > 1}
                             onDragStart={(event) => {
                               event.dataTransfer.effectAllowed = "move"
                               event.dataTransfer.setData("application/x-hede-size-group-item", item.key)
@@ -481,13 +485,13 @@ export function SizeGroupsPage() {
                 <Plus className="size-4" />
                 新增尺码
               </Button>
-            </div>
+            </fieldset>
           </section>
         </div>
       </div>
 
         <ConfirmDialog
-        open={deleteTarget !== null}
+        open={canDelete && deleteTarget !== null}
         title="确认删除"
         description={deleteTarget?.product_count ? `尺码组 ${deleteTarget.name} 已被 ${deleteTarget.product_count} 个商品使用，不能删除。` : `确定删除尺码组 ${deleteTarget?.name || ""}？`}
         confirmLabel={isDeleting ? "删除中..." : "删除"}

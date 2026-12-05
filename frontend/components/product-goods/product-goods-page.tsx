@@ -38,6 +38,7 @@ import {
 } from "lucide-react"
 
 import { useAuth } from "@/components/auth/auth-provider"
+import { canUseFeature } from "@/lib/feature-access"
 import { Button } from "@/components/ui/button"
 import { CancelExportButton } from "@/components/ui/cancel-export-button"
 import { useCancelableExport } from "@/hooks/use-cancelable-export"
@@ -60,6 +61,7 @@ import {
   listProductGoods,
   listProductGoodsFilterOptions,
   logProductGoodsExport,
+  requestPageExportAccess,
   updateProductGoods,
   type ProductGoodsFilter,
   type ProductGoodsFilterOptionsResponse,
@@ -1802,7 +1804,7 @@ const ProductGoodsRiskGrid = memo(function ProductGoodsRiskGrid({
 })
 
 export function ProductGoodsPage() {
-  const { hasPermission } = useAuth()
+  const { hasPermission, user } = useAuth()
   const [brand, setBrand] = useSessionQueryState<Exclude<BrandKey, "all">>("product-goods:brand", DEFAULT_BRAND)
   const [appliedRouteContext, setAppliedRouteContext] = useSessionQueryState("product-goods:routeContext", "")
   const routeContextInitializedRef = useRef(false)
@@ -2211,7 +2213,8 @@ export function ProductGoodsPage() {
     [data.size_columns]
   )
   const totalPages = Math.max(1, Math.ceil(data.total / pageSize))
-  const canEdit = hasPermission("product.manage")
+  const canEdit = canUseFeature(user, "/product-goods", "edit", hasPermission("product.manage"))
+  const canExport = canUseFeature(user, "/product-goods", "export", true)
   useEffect(() => {
     setPageInput(String(page))
   }, [page])
@@ -2472,16 +2475,18 @@ export function ProductGoodsPage() {
     }).catch(() => { /* The file has already been downloaded. */ })
   }
   async function exportCurrentPage() {
-    if (dataView === "shortage_risk") return
+    if (!canExport || dataView === "shortage_risk") return
     const filename = `${brandLabel}_${dataView === "style_summary" ? "款号汇总" : "商品货品表"}_当前页_${timestampForFilename(new Date())}.csv`
     await runExport(async (signal) => {
       setExportProgress(null)
+      await requestPageExportAccess("product-goods", signal)
+      signal.throwIfAborted()
       await exportCsv(sortedItems, visibleColumns, filename, dataView === "style_summary", signal)
       logExport(sortedItems.length, data.total, filename)
     }, (error) => window.alert(error instanceof Error ? error.message : "商品货品表导出失败"))
   }
   async function exportAllRows() {
-    if (dataView === "shortage_risk") return
+    if (!canExport || dataView === "shortage_risk") return
     await runExport(async (signal) => {
       setExportProgress({ loaded: 0, total: data.total })
       const loadExportPage = async (pageToLoad: number) =>
@@ -2494,6 +2499,7 @@ export function ProductGoodsPage() {
             snapshotDate: snapshotDate || undefined,
             page: pageToLoad,
             pageSize: EXPORT_PAGE_SIZE,
+            purpose: "export",
           }, signal)
         )
       const firstResponse = await loadExportPage(1)
@@ -2535,6 +2541,8 @@ export function ProductGoodsPage() {
         (_, index) => rowsByPage.get(index + 1) ?? []
       ).flat()
       const filename = `${brandLabel}_${dataView === "style_summary" ? "款号汇总" : "商品货品表"}_${timestampForFilename(new Date())}.csv`
+      await requestPageExportAccess("product-goods", signal)
+      signal.throwIfAborted()
       await exportCsv(
         allRows,
         visibleColumns,
@@ -2723,19 +2731,20 @@ export function ProductGoodsPage() {
                 <RefreshCw className="h-4 w-4" />
                 刷新
               </Button>
-              <Button
+              {canUseFeature(user, "/product-goods", "logs", true) && <Button
                 variant="outline"
                 className="h-8 px-3 text-xs font-semibold"
                 onClick={() => setOperationLogOpen(true)}
               >
                 <History className="h-4 w-4" />
                 操作日志
-              </Button>
+              </Button>}
               {dataView !== "shortage_risk" && (
                 <Button
                   variant="outline"
                   className="h-8 px-3 text-xs font-semibold"
                   onClick={exportAllRows}
+                  hidden={!canExport}
                   disabled={isExporting || loading || data.total === 0}
                 >
                   <Download className="h-4 w-4" />
@@ -2855,6 +2864,7 @@ export function ProductGoodsPage() {
                   size="icon"
                   className="h-8 w-8"
                   onClick={exportCurrentPage}
+                  hidden={!canExport}
                   disabled={!data.items.length || isExporting}
                   aria-label="导出当前页"
                   title="导出当前页"

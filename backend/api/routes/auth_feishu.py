@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from api.feishu_client import FeishuAPIError as FeishuOAuthError, feishu_request as _feishu_request
 from api.operation_log_utils import write_operation_log
+from api.page_access import feature_access, require_feature
 from api.routes.auth import AuthRoute, get_current_user_from_request, require_permission, set_session_cookie
 from storage.auth_repository import SESSION_COOKIE_NAME, hash_session_token
 
@@ -132,6 +133,8 @@ def start(request: Request, response: Response, body: FeishuStart):
     if body.mode == "bind":
         if not user or not session:
             raise HTTPException(401, "请先使用中台账号登录")
+        if feature_access(user, "/account-settings", "feishu") == "deny":
+            raise HTTPException(403, "没有绑定飞书权限")
         user_id = int(user["id"])
         if not repo.confirm_password(user_id, body.password):
             raise HTTPException(403, "中台账号密码不正确")
@@ -178,6 +181,8 @@ def callback(request: Request, state: str = "", code: str = "", error: str = "")
     if binding and (not current or not session or current["id"] != attempt["user_id"]
                     or hash_session_token(session) != attempt["session_hash"]):
         return redirect("expired", destination="/account-settings" if current else "/login")
+    if binding and feature_access(current, "/account-settings", "feishu") == "deny":
+        return redirect("forbidden")
     if not binding and current:
         return redirect("", destination="/products")
     try:
@@ -206,6 +211,7 @@ def callback(request: Request, state: str = "", code: str = "", error: str = "")
 @admin_router.delete("/users/{user_id}/feishu")
 def admin_unbind(request: Request, user_id: int):
     request.state.current_user = require_permission(request, "system.admin")
+    require_feature(request, "/admin", "unbind")
     config = _config(request)
     if config is None:
         raise HTTPException(503, "飞书登录尚未配置")

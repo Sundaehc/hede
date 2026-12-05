@@ -529,9 +529,11 @@ class AuthRepository:
         with self.engine.connect() as connection:
             row = connection.execute(select(
                 users.id, users.status, users.role_code, users.department_code, roles.permissions, bindings.open_id,
+                AUTH_PAGE_ACCESS_TABLE.c.settings.label("page_access"),
             ).select_from(AUTH_USER_TABLE.outerjoin(AUTH_FEISHU_BINDINGS, and_(
                 bindings.user_id == users.id, bindings.app_id == app_id, bindings.tenant_key == tenant_key,
-            )).outerjoin(AUTH_ROLE_TABLE, roles.code == users.role_code))
+            )).outerjoin(AUTH_ROLE_TABLE, roles.code == users.role_code)
+                .outerjoin(AUTH_PAGE_ACCESS_TABLE, AUTH_PAGE_ACCESS_TABLE.c.user_id == users.id))
               .where(users.id == user_id)).mappings().one_or_none()
         return {**row, "permissions": _split_permissions(row["permissions"])} if row else None
 

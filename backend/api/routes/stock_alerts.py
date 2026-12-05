@@ -8,7 +8,8 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 
 from api.operation_log_utils import write_operation_log
-from api.page_access import require_page_access
+from api.page_access import feature_access, require_feature
+from api.routes.auth import user_has_permission
 from api.stock_product_images import add_stock_product_images
 from domain.stock_alerts import select_alerts
 from storage.stock_alert_facts import load_stock_alert_facts
@@ -56,9 +57,12 @@ class RuleWrite(BaseModel):
 
 @router.put("/rules")
 def save_stock_alert_rule(request: Request, body: RuleWrite):
-    require_page_access(request, "/stock-alerts/slow-sales" if body.kind == "slow" else "/stock-alerts/new-products")
-    _validate_brand(request, body.brand)
+    page = "/stock-alerts/slow-sales" if body.kind == "slow" else "/stock-alerts/new-products"
+    require_feature(request, page, "rules")
     user = getattr(request.state, "current_user", None) or {}
+    if user and feature_access(user, page, "rules") != "allow" and not user_has_permission(user, "product.manage"):
+        raise HTTPException(403, "没有维护预警规则的权限")
+    _validate_brand(request, body.brand)
     try:
         request.app.state.stock_alert_rules.save(**body.model_dump(), user_id=user.get("id"))
     except RuleConflict as error:
@@ -98,7 +102,6 @@ def seasonal_analysis(request: Request, brand: str = Query(min_length=1, max_len
 def seasonal_item_review(request: Request, product_id: int,
     brand: str = Query(min_length=1, max_length=100), year: int = Query(ge=2000, le=2100),
     quarter: int = Query(ge=1, le=4), receipt_page: int = Query(default=1, ge=1, le=1000)):
-    from api.routes.auth import user_has_permission
     from storage.seasonal_item_review import load_seasonal_item_review
 
     _validate_brand(request, brand)

@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils"
 const messages: Record<string, string> = {
   bound: "飞书绑定成功，下次可直接用飞书登录。",
   expired: "本次授权已失效，请重新发起。",
+  forbidden: "当前账号没有绑定飞书权限。",
   cancelled: "飞书授权已取消，可以重新授权。",
   failed: "飞书授权未完成，请稍后重试。",
   tenant: "请使用本企业的飞书账号。",

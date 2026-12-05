@@ -7,6 +7,7 @@ import { CancelExportButton } from "@/components/ui/cancel-export-button"
 import { EXPORT_CANCELLED_NOTICE, useExportNotice } from "@/hooks/use-export-notice"
 import { DateRangeControl } from "@/components/ui/date-range-control"
 import { useAuth } from "@/components/auth/auth-provider"
+import { canUseFeature } from "@/lib/feature-access"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { defaultLedgerQuery, SUPPLIER_LEDGER_CACHE_TTL, type LedgerQueryState } from "@/lib/supplier-ledger-tabs"
 import { getBusinessDataChangeToken } from "@/lib/business-data-sync"
@@ -127,10 +128,14 @@ export function CounterpartyLedgerDialog({ open, counterpartyType, name, onOpenC
   const canExportCustomerLedger = counterpartyType === "customer" && (
     user?.role_code === "super_admin" || user?.department_code === "财务部"
   )
-  const canExport = counterpartyType === "supplier" ? hasPermission("inventory.export") : canExportCustomerLedger
+  const page = counterpartyType === "supplier" ? "/suppliers" : "/general-customer-shops"
+  const canViewLedger = canUseFeature(user, page, "ledger", true)
+  const canExport = canViewLedger && (counterpartyType === "supplier"
+    ? canUseFeature(user, page, "ledger_export", hasPermission("inventory.export"))
+    : canExportCustomerLedger && canUseFeature(user, page, "export", true))
 
   const load = useCallback(async () => {
-    if (!open || !name) return
+    if (!open || !name || !canViewLedger) return
     requestRef.current?.abort()
     const controller = new AbortController()
     requestRef.current = controller
@@ -162,7 +167,7 @@ export function CounterpartyLedgerDialog({ open, counterpartyType, name, onOpenC
     } finally {
       if (!controller.signal.aborted) setIsLoading(false)
     }
-  }, [cacheFamily, cacheKey, counterpartyType, dateEnd, dateStart, name, open, queryKey, sortBy, sortDirection])
+  }, [cacheFamily, cacheKey, canViewLedger, counterpartyType, dateEnd, dateStart, name, open, queryKey, sortBy, sortDirection])
 
   useCrossTabRefresh(LEDGER_RESOURCES, () => {
     exportRef.current?.abort()
@@ -496,5 +501,5 @@ export function CounterpartyLedgerDialog({ open, counterpartyType, name, onOpenC
     </>
   )
   if (presentation === "page") return <div className="app-page"><div className="app-content-wide">{content}</div></div>
-  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="max-h-[88vh] max-w-6xl overflow-hidden">{content}</DialogContent></Dialog>
+  return <Dialog open={open && canViewLedger} onOpenChange={onOpenChange}><DialogContent className="max-h-[88vh] max-w-6xl overflow-hidden">{content}</DialogContent></Dialog>
 }

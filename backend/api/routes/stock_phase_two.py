@@ -11,6 +11,7 @@ from sqlalchemy import insert, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
 from api.operation_log_utils import write_operation_log
+from api.page_access import feature_access
 from api.routes.auth import user_has_permission
 from api.routes.stock_alerts import _validate_brand
 from api.routes.stock_alert_tasks import _actor, _manager, _response
@@ -128,7 +129,7 @@ class BaselineWrite(BrandWrite):
 @router.put("/size-baseline")
 def size_baseline(request: Request, body: BaselineWrite):
     user, state = _context(request, body.brand)
-    _manager(user)
+    _manager(user, "/stock-alerts/overview", "edit")
     with state.repository.engine.begin() as conn:
         facts = _load(conn, state, body.brand, body.product_id, business_today(), full=False, show_orders=False,
                       include_confirmations=False, season=body.season)
@@ -162,7 +163,7 @@ def list_campaigns(request: Request, brand: str = Query(min_length=1, max_length
 @router.post("/campaigns")
 def add_campaign(request: Request, body: CampaignWrite):
     user, state = _context(request, body.brand)
-    _manager(user)
+    _manager(user, "/stock-alerts/overview", "edit")
     if body.start_date > body.end_date or (body.end_date - body.start_date).days > 365:
         raise HTTPException(422, "活动日期范围无效")
     with state.repository.engine.begin() as conn:
@@ -202,7 +203,7 @@ def list_arrivals(request: Request, brand: str = Query(min_length=1, max_length=
 @router.put("/arrivals")
 def confirm_arrival(request: Request, body: ArrivalWrite):
     user, state = _context(request, body.brand)
-    _manager(user)
+    _manager(user, "/stock-alerts/overview", "edit")
     _require(user, "purchase.manage")
     today = business_today()
     sizes = {name: qty for name, qty in body.sizes.items() if qty}
@@ -236,7 +237,7 @@ class OrderLinkWrite(BrandWrite):
 @router.put("/purchase-order-link")
 def link_purchase_order(request: Request, body: OrderLinkWrite):
     user, state = _context(request, body.brand)
-    _manager(user)
+    _manager(user, "/stock-alerts/overview", "edit")
     _require(user, "purchase.manage")
     try:
         with state.repository.engine.begin() as conn:
@@ -284,7 +285,7 @@ def clearance_week(request: Request, first: date, brand: str = Query(min_length=
         recovery = recorded.get(row["product_id"])
         row["recovery"] = {"amount": format(recovery["amount"], ".2f"), "reference": recovery["reference"]} if recovery else None
     return _response({"start": start, "end": end, "items": rows,
-        "can_confirm": _finance(user),
+        "can_confirm": _finance(user) and feature_access(user, "/stock-alerts/overview", "recovery") != "deny",
         "stock_covered": sum(row["ending_stock"] is not None for row in rows), **summary})
 
 

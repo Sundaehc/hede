@@ -8,6 +8,7 @@ import dynamic from "next/dynamic"
 import { RotateCcw, Trash2, X } from "lucide-react"
 
 import { useAuth } from "@/components/auth/auth-provider"
+import { canUseFeature } from "@/lib/feature-access"
 import { ConfirmDialog, MessageDialog } from "@/components/confirm-dialog"
 import { OperationLogDialog } from "@/components/operation-log-dialog"
 import { RecycleBinPagination } from "@/components/recycle-bin-page-jump"
@@ -417,15 +418,18 @@ export function ProductAdminPage() {
   }
 
   const showBatchDelete = selectedProducts.size > 0
-  const canViewProducts = hasPermission("product.view")
+  const canViewProducts = hasPermission("product.view") || user?.page_access?.["/products"] === "allow"
   const canManageProducts = hasPermission("product.manage")
-  const canEditProducts = canManageProducts || hasPermission("product.edit")
-  const canExportProducts = hasPermission("product.export")
-  const canImportProducts = hasPermission("product.import")
+  const canCreateProducts = canUseFeature(user, "/products", "create", canManageProducts)
+  const canDeleteProducts = canUseFeature(user, "/products", "delete", canManageProducts)
+  const canEditProducts = canUseFeature(user, "/products", "edit", canManageProducts || hasPermission("product.edit"))
+  const canExportProducts = canUseFeature(user, "/products", "export", hasPermission("product.export"))
+  const canImportProducts = canUseFeature(user, "/products", "import", hasPermission("product.import"))
   const canViewProductCost = user?.role_code === "super_admin" || !["客服部", "美工部"].includes(user?.department_code ?? "")
-  const canExportPrices = (canExportProducts || hasPermission("product.price_export")) && canViewProductCost
-  const canSelectProducts = canManageProducts || canExportProducts || canExportPrices
+  const canExportPrices = canUseFeature(user, "/products", "price_export", hasPermission("product.export") || hasPermission("product.price_export")) && canViewProductCost
+  const canSelectProducts = canDeleteProducts || canExportProducts || canExportPrices
   const canGenerateCopywriting = canViewProducts && (["美工部", "财务部"].includes(user?.department_code ?? "") || user?.role_code === "super_admin")
+    && canUseFeature(user, "/products", "copywriting", true)
   const recycleTotalPages = Math.max(1, Math.ceil(recycleTotal / 20))
 
   return (
@@ -505,7 +509,7 @@ export function ProductAdminPage() {
                 canExport={canExportProducts}
                 canExportPrices={canExportPrices}
                 canImport={canImportProducts}
-                canRefreshImages={canManageProducts}
+                canRefreshImages={canUseFeature(user, "/products", "refresh_images", canManageProducts)}
                 onValueChange={setSearchInput}
                 onPrefixValueChange={setSkuPrefixInput}
                 onSearch={(attributes) => {
@@ -553,8 +557,8 @@ export function ProductAdminPage() {
                 onRefresh={() => {
                   setReloadToken((current) => current + 1)
                 }}
-                onOpenLogs={() => setOperationLogOpen(true)}
-                onOpenRecycleBin={canManageProducts ? () => {
+                onOpenLogs={canUseFeature(user, "/products", "logs", true) ? () => setOperationLogOpen(true) : undefined}
+                onOpenRecycleBin={canDeleteProducts ? () => {
                   setRecycleBrand(isAllBrand(brand) ? "all" : brand)
                   setRecyclePage(1)
                   setRecycleOpen(true)
@@ -583,7 +587,7 @@ export function ProductAdminPage() {
                   setSupplierNameValues([])
                   setPage(1)
                 }}
-                onCreate={isAllBrand(brand) || !canManageProducts ? undefined : () => {
+                onCreate={isAllBrand(brand) || !canCreateProducts ? undefined : () => {
                   setDialogMode("create")
                   setSelectedItem(null)
                   setIsDialogOpen(true)
@@ -602,16 +606,16 @@ export function ProductAdminPage() {
               pageSizes={PAGE_SIZES}
               isLoading={isLoading}
               error={error}
-              selectable={(isAllBrand(brand) ? canManageProducts : canSelectProducts)}
+              selectable={isAllBrand(brand) ? canDeleteProducts : canSelectProducts}
               showCost={canViewProductCost}
               selectedKeys={new Set(selectedProducts.keys())}
               selectionDisabled={isLoading || isSelectingAll || isBatchDeleting}
               isSelectingAll={isSelectingAll}
               isAllMatchingSelected={isAllMatchingSelected}
-              onSelectAllMatching={canManageProducts ? handleSelectAllMatching : undefined}
+              onSelectAllMatching={canSelectProducts ? handleSelectAllMatching : undefined}
               onToggleSelect={handleToggleSelect}
               onToggleSelectAll={handleToggleSelectAll}
-              onBatchDelete={showBatchDelete && canManageProducts ? handleBatchDeleteRequest : undefined}
+              onBatchDelete={showBatchDelete && canDeleteProducts ? handleBatchDeleteRequest : undefined}
               onView={canViewProducts ? setDetailItem : undefined}
               onCopywriting={canGenerateCopywriting ? setCopywritingItem : undefined}
               onEdit={!canEditProducts ? undefined : (item) => {
@@ -619,7 +623,7 @@ export function ProductAdminPage() {
                 setSelectedItem(item)
                 setIsDialogOpen(true)
               }}
-              onDelete={!canManageProducts ? undefined : handleDeleteRequest}
+              onDelete={canDeleteProducts ? handleDeleteRequest : undefined}
               onPreviewImage={(item) => {
                 if (!item.image_url) return
                 setPreviewImage({
@@ -667,7 +671,7 @@ export function ProductAdminPage() {
 
         <ProductFormDialog
           key={dialogMode === "edit" && selectedItem ? `edit-${selectedItem.brand}-${selectedItem.id}` : `create-${brand}-${isDialogOpen ? "open" : "closed"}`}
-          open={isDialogOpen}
+          open={isDialogOpen && (dialogMode === "edit" ? canEditProducts : canCreateProducts)}
           mode={dialogMode}
           item={selectedItem}
           onOpenChange={(open) => {
@@ -714,7 +718,7 @@ export function ProductAdminPage() {
           description={messageContent.description}
           onClose={() => setMessageOpen(false)}
         />
-        <Dialog open={recycleOpen} onOpenChange={setRecycleOpen}>
+        <Dialog open={canDeleteProducts && recycleOpen} onOpenChange={setRecycleOpen}>
           <DialogContent className="max-h-[88svh] max-w-[min(96vw,1100px)] overflow-hidden p-0">
             <DialogHeader className="flex flex-row items-center justify-between gap-4 border-b border-border px-5 py-4">
               <DialogTitle>商品信息档案回收站</DialogTitle>

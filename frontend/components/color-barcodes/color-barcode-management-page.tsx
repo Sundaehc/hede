@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ChevronLeft, ChevronRight, Download, History, Loader2, Palette, Pencil, Plus, Search, Trash2 } from "lucide-react"
 
 import { useAuth } from "@/components/auth/auth-provider"
+import { canUseFeature } from "@/lib/feature-access"
 import { ConfirmDialog, MessageDialog } from "@/components/confirm-dialog"
 import { OperationLogDialog } from "@/components/operation-log-dialog"
 import { Button } from "@/components/ui/button"
@@ -69,6 +70,10 @@ function formatDateTime(value: string | null) {
 export function ColorBarcodeManagementPage() {
   const { user } = useAuth()
   const canManage = user?.role_code === "super_admin" || ["商品部", "开发部", "财务部"].includes(user?.department_code ?? "")
+  const canCreate = canUseFeature(user, "/color-barcodes", "create", canManage)
+  const canEdit = canUseFeature(user, "/color-barcodes", "edit", canManage)
+  const canDelete = canUseFeature(user, "/color-barcodes", "delete", canManage)
+  const canExport = canUseFeature(user, "/color-barcodes", "export", canManage)
   const [brands, setBrands] = useState<ColorBarcodeBrandSummary[]>([])
   const [selectedBrand, setSelectedBrand] = useSessionQueryState("color-barcodes:selectedBrand", "")
   const [items, setItems] = useState<ManagedColorBarcodeItem[]>([])
@@ -248,20 +253,20 @@ export function ColorBarcodeManagementPage() {
         <div className="page-header">
           <h1 className="page-title">颜色管理</h1>
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" variant="outline" className="cursor-pointer gap-1.5 text-xs" onClick={() => void exportColors()} disabled={!selectedBrand || isExporting}>
+            {canExport && <Button type="button" variant="outline" className="cursor-pointer gap-1.5 text-xs" onClick={() => void exportColors()} disabled={!selectedBrand || isExporting}>
               {isExporting ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
               {isExporting ? "导出中" : "导出"}
-            </Button>
+            </Button>}
             {isExporting ? <CancelExportButton onCancel={cancelExport} /> : null}
             {exportCancelled ? <span role="status" className="text-xs text-muted-foreground">已取消导出</span> : null}
-            <Button type="button" variant="outline" className="cursor-pointer gap-1.5 text-xs" onClick={() => setOperationLogOpen(true)}>
+            {canUseFeature(user, "/color-barcodes", "logs", canManage) && <Button type="button" variant="outline" className="cursor-pointer gap-1.5 text-xs" onClick={() => setOperationLogOpen(true)}>
               <History className="size-4" />
               操作日志
-            </Button>
-            <Button type="button" className="cursor-pointer gap-1.5 text-xs" onClick={openCreate} disabled={!selectedBrand}>
+            </Button>}
+            {canCreate && <Button type="button" className="cursor-pointer gap-1.5 text-xs" onClick={openCreate} disabled={!selectedBrand}>
               <Plus className="size-4" />
               新增颜色
-            </Button>
+            </Button>}
           </div>
         </div>
 
@@ -338,8 +343,8 @@ export function ColorBarcodeManagementPage() {
                     <td className="px-4 py-3 text-xs text-muted-foreground">{formatDateTime(item.updated_at || item.created_at)}</td>
                     <td className="sticky right-0 bg-card px-3 py-2.5 group-hover:bg-muted/25">
                       <div className="flex justify-end gap-1">
-                        <Button type="button" variant="ghost" size="icon" className="cursor-pointer" title="编辑颜色" aria-label={`编辑 ${item.color_name}`} onClick={() => openEdit(item)}><Pencil className="size-4" /></Button>
-                        <Button type="button" variant="ghost" size="icon" className="cursor-pointer text-muted-foreground hover:text-destructive" title="删除颜色" aria-label={`删除 ${item.color_name}`} onClick={() => setDeleteTarget(item)}><Trash2 className="size-4" /></Button>
+                        {canEdit && <Button type="button" variant="ghost" size="icon" className="cursor-pointer" title="编辑颜色" aria-label={`编辑 ${item.color_name}`} onClick={() => openEdit(item)}><Pencil className="size-4" /></Button>}
+                        {canDelete && <Button type="button" variant="ghost" size="icon" className="cursor-pointer text-muted-foreground hover:text-destructive" title="删除颜色" aria-label={`删除 ${item.color_name}`} onClick={() => setDeleteTarget(item)}><Trash2 className="size-4" /></Button>}
                       </div>
                     </td>
                   </tr>
@@ -361,7 +366,7 @@ export function ColorBarcodeManagementPage() {
         </section>
       </div>
 
-      <Dialog open={editorOpen && codeConflict === null && message === null} onOpenChange={(open) => { if (!isSaving) setEditorOpen(open) }}>
+      <Dialog open={editorOpen && (editingItem ? canEdit : canCreate) && codeConflict === null && message === null} onOpenChange={(open) => { if (!isSaving) setEditorOpen(open) }}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>{editingItem ? "编辑颜色" : "新增颜色"}</DialogTitle>
@@ -410,7 +415,7 @@ export function ColorBarcodeManagementPage() {
         onCancel={() => setCodeConflict(null)}
       />
       <ConfirmDialog
-        open={deleteTarget !== null}
+        open={canDelete && deleteTarget !== null}
         title="确认删除颜色"
         description={`确定删除 ${deleteTarget?.brand_label || ""} 的“${deleteTarget?.color_name || ""}（${deleteTarget?.color_barcode || ""}）”？删除后，对应商品档案中的颜色名称会保留，颜色代码将被清空。`}
         confirmLabel={isDeleting ? "删除中" : "删除"}

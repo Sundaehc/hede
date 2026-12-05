@@ -8,6 +8,7 @@ import type { AuthUser } from "@/lib/types"
 import { clearSessionQueryStates } from "@/lib/session-query-state"
 import { clearSessionScrollPositions } from "@/lib/session-scroll-restoration"
 import { clearStockModuleQueries } from "@/lib/stock-module-cache"
+import { FeatureAccessContext } from "./feature-access-context"
 
 
 type AuthContextValue = {
@@ -135,7 +136,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     },
   }), [loading, logout, refresh, setAuthenticatedUser, user])
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
+  return <AuthContext.Provider value={value}><FeatureAccessContext.Provider value={user}>{children}</FeatureAccessContext.Provider></AuthContext.Provider>
 }
 
 

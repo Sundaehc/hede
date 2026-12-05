@@ -18,6 +18,7 @@ import {
 } from "lucide-react"
 
 import { useAuth } from "@/components/auth/auth-provider"
+import { canUseFeature } from "@/lib/feature-access"
 import { TaskResultText } from "@/components/scheduled-tasks/task-result-text"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -235,10 +236,15 @@ function RunHistory({
 
 export function ScheduledTaskPage() {
   const { user } = useAuth()
-  const canAccess =
+  const canAccessPage =
     user?.role_code === "super_admin" || user?.department_code === "开发部"
+  const canViewRuns = canUseFeature(user, "/scheduled-tasks", "runs", canAccessPage)
+  const canViewBusiness = canUseFeature(user, "/scheduled-tasks", "business", canAccessPage)
+  const canViewHistory = canUseFeature(user, "/scheduled-tasks", "history", canViewRuns) && canViewRuns
+  const canAccess = canAccessPage && (canViewRuns || canViewBusiness)
   const [today] = useState(shanghaiDateInputValue)
-  const [mode, setMode] = useSessionQueryState<"runs" | "business">("scheduled-tasks:mode", "runs")
+  const [storedMode, setMode] = useSessionQueryState<"runs" | "business">("scheduled-tasks:mode", "runs")
+  const mode = !canViewRuns ? "business" : !canViewBusiness ? "runs" : storedMode
   const [selectedDate, setSelectedDate] = useSessionQueryState("scheduled-tasks:selectedDate", today)
   const [status, setStatus] = useSessionQueryState("scheduled-tasks:status", "all")
   const [queryInput, setQueryInput] = useSessionQueryState("scheduled-tasks:queryInput", "")
@@ -289,7 +295,7 @@ export function ScheduledTaskPage() {
           runDate: selectedDate,
           status,
           query,
-          latestOnly,
+          latestOnly: !canViewHistory || latestOnly,
           page,
           pageSize: PAGE_SIZE,
         })
@@ -318,7 +324,7 @@ export function ScheduledTaskPage() {
     } finally {
       setLoading(false)
     }
-  }, [canAccess, latestOnly, mode, page, query, selectedDate, status])
+  }, [canAccess, canViewHistory, latestOnly, mode, page, query, selectedDate, status])
 
   useEffect(() => {
     void Promise.resolve().then(loadData)
@@ -407,6 +413,7 @@ export function ScheduledTaskPage() {
         ]
 
   const toggleRunHistory = async (item: ScheduledTaskRunItem) => {
+    if (!canViewHistory) return
     if (expandedRunId === item.id) {
       setExpandedRunId(null)
       return
@@ -499,6 +506,7 @@ export function ScheduledTaskPage() {
               <button
                 type="button"
                 onClick={() => switchMode("runs")}
+                disabled={!canViewRuns}
                 className={cn(
                   "h-8 cursor-pointer rounded px-3 text-sm transition-colors",
                   mode === "runs"
@@ -511,6 +519,7 @@ export function ScheduledTaskPage() {
               <button
                 type="button"
                 onClick={() => switchMode("business")}
+                disabled={!canViewBusiness}
                 className={cn(
                   "h-8 cursor-pointer rounded px-3 text-sm transition-colors",
                   mode === "business"
@@ -562,7 +571,7 @@ export function ScheduledTaskPage() {
                 </option>
               ))}
             </Select>
-            {mode === "runs" ? (
+            {mode === "runs" && canViewHistory ? (
               <Select
                 aria-label="执行记录范围"
                 value={latestOnly ? "latest" : "all"}
@@ -640,8 +649,8 @@ export function ScheduledTaskPage() {
                         <FragmentRunRow
                           key={item.id}
                           item={item}
-                          expanded={expanded}
-                          onToggle={() => void toggleRunHistory(item)}
+                          expanded={canViewHistory && expanded}
+                          onToggle={canViewHistory ? () => void toggleRunHistory(item) : undefined}
                           history={historyByTask[item.task_name] || []}
                           historyLoading={historyLoadingTask === item.task_name}
                         />
@@ -791,7 +800,7 @@ function FragmentRunRow({
 }: {
   item: ScheduledTaskRunItem
   expanded: boolean
-  onToggle: () => void
+  onToggle?: () => void
   history: ScheduledTaskRunItem[]
   historyLoading: boolean
 }) {
@@ -799,7 +808,7 @@ function FragmentRunRow({
     <>
       <tr className="border-t border-border align-top hover:bg-muted/25">
         <td className="px-3 py-3">
-          <button
+          {onToggle && <button
             type="button"
             onClick={onToggle}
             className="cursor-pointer rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -811,7 +820,7 @@ function FragmentRunRow({
             ) : (
               <ChevronRight className="size-4" />
             )}
-          </button>
+          </button>}
         </td>
         <td className="min-w-0 overflow-hidden px-3 py-3">
           <div

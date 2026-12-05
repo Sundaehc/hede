@@ -707,6 +707,7 @@ export function listFineTable(params: {
   page: number
   pageSize: number
   cacheBust?: number | string
+  purpose?: "export"
 }, signal?: AbortSignal) {
   const search = new URLSearchParams({
     brand: params.brand,
@@ -718,6 +719,7 @@ export function listFineTable(params: {
   if (params.filters?.length)
     search.set("filters", JSON.stringify(params.filters))
   if (params.cacheBust) search.set("cache_bust", String(params.cacheBust))
+  if (params.purpose) search.set("purpose", params.purpose)
   appendFineTableSort(search, params.sort)
   return request<FineTableResponse>(`/fine-table?${search.toString()}`, { signal })
 }
@@ -793,6 +795,7 @@ export function listProductGoods(params: {
   page: number
   pageSize: number
   cacheBust?: number | string
+  purpose?: "export"
 }, signal?: AbortSignal) {
   const search = new URLSearchParams({
     brand: params.brand ?? "cbanner_womens",
@@ -806,6 +809,7 @@ export function listProductGoods(params: {
     search.set("filters", JSON.stringify(params.filters))
   if (params.snapshotDate) search.set("snapshot_date", params.snapshotDate)
   if (params.cacheBust) search.set("cache_bust", String(params.cacheBust))
+  if (params.purpose) search.set("purpose", params.purpose)
   return request<ProductGoodsResponse>(`/product-goods?${search.toString()}`, { signal })
 }
 
@@ -883,6 +887,10 @@ export function logProductGoodsExport(payload: {
   })
 }
 
+export function requestPageExportAccess(page: "fine-table" | "product-goods", signal: AbortSignal) {
+  return request<{ allowed: boolean }>(`/${page}/export-access`, { signal, cache: "no-store" })
+}
+
 export function logFineTableExport(payload: {
   brand: Exclude<BrandKey, "all">
   brand_label?: string
@@ -949,6 +957,7 @@ export function getFineTableSnapshotByDate(params: {
   sort?: FineTableSort
   page: number
   pageSize: number
+  purpose?: "export"
 }, signal?: AbortSignal) {
   const search = new URLSearchParams({
     brand: params.brand,
@@ -961,6 +970,7 @@ export function getFineTableSnapshotByDate(params: {
   if (params.filters?.length)
     search.set("filters", JSON.stringify(params.filters))
   appendFineTableSort(search, params.sort)
+  if (params.purpose) search.set("purpose", params.purpose)
   return request<FineTableSnapshotResponse>(
     `/fine-table/snapshots/by-date?${search.toString()}`, { signal }
   )

@@ -1158,6 +1158,11 @@ def _fine_table_view_label(value: str | None) -> str:
     return "全部"
 
 
+@router.get("/fine-table/export-access")
+def fine_table_export_access():
+    return {"allowed": True}
+
+
 @router.post("/fine-table/export-log")
 def log_fine_table_export(request: Request, body: FineTableExportLogRequest):
     brand_label = (body.brand_label or str(body.brand)).strip()

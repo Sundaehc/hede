@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from api.operation_log_utils import write_operation_log
 from api.stock_product_images import add_stock_product_images
 from api.routes.auth import user_has_permission
+from api.page_access import feature_access, page_access
 from api.routes.stock_alerts import _validate_brand
 from domain.stock_alerts import evaluate_alert, resolve_rule
 from storage.stock_alert_facts import load_stock_alert_facts
@@ -26,13 +27,22 @@ def _actor(request):
     user = getattr(request.state, "current_user", None)
     if not user or not user.get("id"):
         raise HTTPException(401, "请先登录后处理预警待办")
-    if not user_has_permission(user, "product.view"):
+    if not user_has_permission(user, "product.view") and not any(
+        page_access(user, page) == "allow" for page in (
+            "/stock-alerts/tasks", "/stock-alerts/overview",
+        )
+    ):
         raise HTTPException(403, "权限不足")
     return user
 
 
-def _manager(user):
-    if not user_has_permission(user, "product.manage"):
+def _can_manage(user, page="/stock-alerts/tasks", action="assign"):
+    decision = feature_access(user, page, action)
+    return decision == "allow" or (decision is None and user_has_permission(user, "product.manage"))
+
+
+def _manager(user, page="/stock-alerts/tasks", action="assign"):
+    if not _can_manage(user, page, action):
         raise HTTPException(403, "仅有商品管理权限的账户可以分配负责人和处理期限")
 
 
@@ -105,8 +115,11 @@ def _prepare_changes(request, user, values):
     if not values or any(value is None for value in values.values()):
         raise HTTPException(400, "请填写有效的处理内容")
     values = dict(values)
-    if "assignee_id" in values or "due_date" in values:
+    assignment_fields = {"assignee_id", "due_date"}
+    if assignment_fields.intersection(values):
         _manager(user)
+    if set(values) - assignment_fields and feature_access(user, "/stock-alerts/tasks", "edit") == "deny":
+        raise HTTPException(403, "没有处理待办的权限")
     if "assignee_id" in values:
         assignee = _assignee(request, values["assignee_id"])
         values["assignee_name"] = assignee.get("display_name") or assignee["username"]
@@ -117,7 +130,7 @@ def _prepare_changes(request, user, values):
 
 
 def _validate_change(user, item, values):
-    if not user_has_permission(user, "product.manage") and item["assignee_id"] != user["id"]:
+    if not _can_manage(user) and item["assignee_id"] != user["id"]:
         raise HTTPException(403, "只能处理分配给自己的预警待办")
     if "due_date" in values and values["due_date"] != item["due_date"] and values["due_date"] < business_today():
         raise HTTPException(400, "新的处理期限不能早于今天（北京时间）")

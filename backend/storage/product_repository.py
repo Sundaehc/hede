@@ -1379,49 +1379,83 @@ class ProductRepository:
         find_image: Callable[[object], str | None],
         *,
         overwrite: bool = False,
+        check_path: Callable[[str], bool | None] | None = None,
     ) -> dict[str, int]:
         table = self._table_for_brand(brand)
         statement = select(table.c.id, table.c.original_sku, table.c.sku, table.c.image_path)
-        if not overwrite:
+        if check_path is not None:
+            statement = statement.where(table.c.deleted_at.is_(None))
+        elif not overwrite:
             statement = statement.where(or_(table.c.image_path.is_(None), table.c.image_path == ""))
 
         with self.engine.connect() as connection:
-            rows = [dict(row) for row in connection.execute(statement).mappings()]
+            rows = connection.execute(statement).mappings().all()
 
         updated = 0
         matched = 0
         missing = 0
+        broken = 0
+        relinked = 0
+        unverified = 0
+        changes = []
+        for row in rows:
+            old_path = row["image_path"]
+            needs_relink = False
+            if check_path is not None and old_path and old_path.strip():
+                exists = check_path(old_path)
+                if exists is None:
+                    unverified += 1
+                    continue
+                if exists:
+                    continue
+                needs_relink = True
+                broken += 1
+
+            original_sku = str(row["original_sku"] or "").strip()
+            sku = str(row["sku"] or "").strip()
+            image_path = find_image(original_sku) if original_sku else None
+            if not image_path and sku and sku != original_sku:
+                image_path = find_image(sku)
+
+            if not image_path:
+                missing += 1
+                continue
+
+            matched += 1
+            if image_path == old_path:
+                # The original path can work again after restoring its file.
+                relinked += int(needs_relink)
+            else:
+                changes.append((row, image_path, needs_relink))
+
         with self.engine.begin() as connection:
-            for row in rows:
-                image_path = None
-                original_sku = str(row.get("original_sku") or "").strip()
-                sku = str(row.get("sku") or "").strip()
-                if original_sku:
-                    image_path = find_image(original_sku)
-                if not image_path and sku:
-                    image_path = find_image(sku)
+            for row, image_path, needs_relink in changes:
+                statement = update(table).where(table.c.id == row["id"]).values(image_path=image_path)
+                if check_path is not None:
+                    statement = statement.where(
+                        table.c.deleted_at.is_(None),
+                        table.c.image_path.is_not_distinct_from(row["image_path"]),
+                        table.c.original_sku.is_not_distinct_from(row["original_sku"]),
+                        table.c.sku.is_not_distinct_from(row["sku"]),
+                    )
+                if connection.execute(statement).rowcount > 0:
+                    updated += 1
+                    relinked += int(needs_relink)
 
-                if not image_path:
-                    missing += 1
-                    continue
-
-                matched += 1
-                if image_path == row.get("image_path"):
-                    continue
-
-                connection.execute(
-                    update(table)
-                    .where(table.c.id == row["id"])
-                    .values(image_path=image_path)
-                )
-                updated += 1
-
-        return {
+        result = {
             "scanned": len(rows),
             "matched": matched,
             "updated": updated,
             "missing": missing,
         }
+        if check_path is not None:
+            result.update(
+                broken=broken,
+                relinked=relinked,
+                broken_remaining=broken - relinked,
+                path_unverified=unverified,
+            )
+        return result
 
     def list_product_image_sources(self, brands: list[str] | None = None) -> list[dict[str, object]]:
         selected_brands = brands if brands is not None else self.product_archive_brands()

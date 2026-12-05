@@ -19,7 +19,7 @@ from api.operation_log_utils import (
     summarize_changes,
     write_operation_log,
 )
-from api.page_access import PAGE_LABELS
+from api.page_access import ACCESS_LABELS, FEATURE_LABELS, require_feature
 from storage.auth_repository import SESSION_COOKIE_NAME, SESSION_MAX_AGE_SECONDS
 
 
@@ -92,8 +92,8 @@ class AdminUserUpdateRequest(BaseModel):
 class AdminPageAccessRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    settings: dict[str, Literal["allow", "deny"]] = Field(max_length=len(PAGE_LABELS))
-    expected: dict[str, Literal["allow", "deny"]] = Field(max_length=len(PAGE_LABELS))
+    settings: dict[str, Literal["allow", "deny"]] = Field(max_length=len(ACCESS_LABELS))
+    expected: dict[str, Literal["allow", "deny"]] = Field(max_length=len(ACCESS_LABELS))
 
 
 class AdminUserCreateRequest(BaseModel):
@@ -304,6 +304,7 @@ def admin_list_users(
 def admin_create_user(request: Request, body: AdminUserCreateRequest):
     actor = require_permission(request, "system.admin")
     request.state.current_user = actor
+    require_feature(request, "/admin", "create")
     repository = request.app.state.auth_repository
 
     payload = body.model_dump()
@@ -370,6 +371,7 @@ def admin_create_user(request: Request, body: AdminUserCreateRequest):
 def admin_update_user(request: Request, user_id: int, body: AdminUserUpdateRequest):
     actor = require_permission(request, "system.admin")
     request.state.current_user = actor
+    require_feature(request, "/admin", "edit")
     repository = request.app.state.auth_repository
     before = repository.get_user(user_id)
     if before is None:
@@ -412,8 +414,8 @@ def admin_update_page_access(request: Request, user_id: int, body: AdminPageAcce
     actor = require_permission(request, "system.admin")
     if actor.get("role_code") != "super_admin":
         raise HTTPException(403, "只有超级管理员可以修改页面权限")
-    if (body.settings.keys() | body.expected.keys()) - PAGE_LABELS.keys():
-        raise HTTPException(400, "包含不可配置的页面")
+    if (body.settings.keys() | body.expected.keys()) - ACCESS_LABELS.keys():
+        raise HTTPException(400, "包含不可配置的页面或功能")
     request.state.current_user = actor
     try:
         result = request.app.state.auth_repository.update_user_page_access(user_id, body.settings, body.expected)
@@ -425,11 +427,17 @@ def admin_update_page_access(request: Request, user_id: int, body: AdminPageAcce
         raise HTTPException(404, "用户不存在")
     before, user = result
     label = user_entity_label(user)
-    display = {None: "沿用默认", "allow": "允许访问", "deny": "禁止访问"}
-    changes = [
-        {"field": page, "label": page_label, "before": display.get(before.get(page), "沿用默认"), "after": display[body.settings.get(page)]}
-        for page, page_label in PAGE_LABELS.items() if before.get(page) != body.settings.get(page)
-    ]
+    changes = []
+    for key, access_label in ACCESS_LABELS.items():
+        if before.get(key) == body.settings.get(key):
+            continue
+        display = {None: "沿用默认", "allow": "允许使用", "deny": "禁止使用"} if key in FEATURE_LABELS else {
+            None: "沿用默认", "allow": "允许访问", "deny": "禁止访问",
+        }
+        changes.append({
+            "field": key, "label": access_label, "before": display.get(before.get(key), "沿用默认"),
+            "after": display[body.settings.get(key)],
+        })
     if changes:
         try:
             write_operation_log(

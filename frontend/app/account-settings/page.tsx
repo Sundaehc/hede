@@ -5,6 +5,7 @@ import { UserRound } from "lucide-react"
 import { useAuth } from "@/components/auth/auth-provider"
 import { FeishuAuthorization } from "@/components/auth/feishu-authorization"
 import { UserAvatar } from "@/components/auth/user-avatar"
+import { canUseFeature } from "@/lib/feature-access"
 
 export default function AccountSettingsPage() {
   const { user } = useAuth()
@@ -43,7 +44,7 @@ export default function AccountSettingsPage() {
               </div>
             </dl>
           </section>
-          <FeishuAuthorization mode="bind" />
+          {canUseFeature(user, "/account-settings", "feishu", true) && <FeishuAuthorization mode="bind" />}
         </div>
       </div>
     </div>

@@ -6,6 +6,7 @@ import { useEffect, useState } from "react"
 import { Pencil, RefreshCw, Search, Tag } from "lucide-react"
 
 import { useAuth } from "@/components/auth/auth-provider"
+import { canUseFeature } from "@/lib/feature-access"
 import { MessageDialog } from "@/components/confirm-dialog"
 import { OperationLogDialog } from "@/components/operation-log-dialog"
 import { Button } from "@/components/ui/button"
@@ -25,6 +26,8 @@ function getError(error: unknown) {
 export function ProductTagManagementPage() {
   const { user } = useAuth()
   const canManage = user?.role_code === "super_admin" || ["开发部", "财务部"].includes(user?.department_code ?? "")
+  const canEdit = canUseFeature(user, "/product-tags", "edit", canManage)
+  const canRebuild = canUseFeature(user, "/product-tags", "rebuild", canManage)
   const [items, setItems] = useState<ProductTagDefinition[]>([])
   const [groups, setGroups] = useState<string[]>([])
   const [group, setGroup] = useState("all")
@@ -134,13 +137,13 @@ export function ProductTagManagementPage() {
             <h1 className="page-title">商品标签管理</h1>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" className="cursor-pointer" disabled={rebuilding} onClick={() => void rebuild()}>
+            {canRebuild && <Button type="button" variant="outline" className="cursor-pointer" disabled={rebuilding} onClick={() => void rebuild()}>
               <RefreshCw className={`mr-1 size-4 ${rebuilding ? "animate-spin" : ""}`} />
               从商品档案重建
-            </Button>
-            <Button type="button" variant="outline" className="cursor-pointer" onClick={() => setLogsOpen(true)}>
+            </Button>}
+            {canUseFeature(user, "/product-tags", "logs", canManage) && <Button type="button" variant="outline" className="cursor-pointer" onClick={() => setLogsOpen(true)}>
               操作日志
-            </Button>
+            </Button>}
           </div>
         </div>
 
@@ -176,9 +179,9 @@ export function ProductTagManagementPage() {
                       {item.is_manual_override ? "人工修改" : "商品档案规则生成"}
                     </p>
                   </div>
-                  <Button type="button" variant="ghost" size="icon" className="shrink-0 cursor-pointer" onClick={() => openEdit(item)} aria-label={`编辑${item.tag_name}`}>
+                  {canEdit && <Button type="button" variant="ghost" size="icon" className="shrink-0 cursor-pointer" onClick={() => openEdit(item)} aria-label={`编辑${item.tag_name}`}>
                     <Pencil className="size-4" />
-                  </Button>
+                  </Button>}
                 </div>
               </article>
             ))}
@@ -186,7 +189,7 @@ export function ProductTagManagementPage() {
           {items.length === 0 ? <div className="p-12 text-center text-sm text-muted-foreground">暂无标签</div> : null}
         </section>
       </div>
-      <Dialog open={editingTag !== null} onOpenChange={(open) => { if (!open && !saving) setEditingTag(null) }}>
+      <Dialog open={canEdit && editingTag !== null} onOpenChange={(open) => { if (!open && !saving) setEditingTag(null) }}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>编辑商品标签</DialogTitle>

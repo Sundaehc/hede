@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react"
 import { useAuth } from "@/components/auth/auth-provider"
+import { canUseFeature } from "@/lib/feature-access"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { OptionSelect } from "@/components/ui/option-select"
@@ -554,9 +555,11 @@ function OverviewWeekTab({
 }
 
 export function StockOverviewPage() {
-  const { hasPermission } = useAuth()
-  const manager = hasPermission("product.manage")
-  const canViewArrivals = hasPermission("purchase.view")
+  const { hasPermission, user } = useAuth()
+  const manager = canUseFeature(user, "/stock-alerts/tasks", "assign", hasPermission("product.manage"))
+  const canEditPlan = canUseFeature(user, "/stock-alerts/overview", "edit", hasPermission("product.manage"))
+  const canViewDetail = canUseFeature(user, "/stock-alerts/overview", "detail", true)
+  const canViewArrivals = hasPermission("purchase.view") && canUseFeature(user, "/stock-alerts/overview", "arrivals", true)
   const [view, setView] = useState<string>("inventory")
   const [filters, setStoredFilters] = useSessionQueryState<OverviewFilters>(
     "stock-overview:filters",
@@ -731,7 +734,7 @@ export function StockOverviewPage() {
                     <ClipboardList aria-hidden="true" /> 到货清单
                   </DropdownMenu.Item>
                 )}
-                {manager && (
+                {canEditPlan && (
                   <>
                     <DropdownMenu.Separator className="my-1 border-t" />
                     <DropdownMenu.Item
@@ -1102,6 +1105,7 @@ export function StockOverviewPage() {
                           onClick={() =>
                             setPortfolioItem({ brand: item.brand, id: item.id })
                           }
+                          disabled={!canViewDetail}
                         >
                           单款进销存 <ChevronRight aria-hidden="true" />
                         </Button>
@@ -1211,7 +1215,7 @@ export function StockOverviewPage() {
             brands={brands}
             revision={revision}
             refreshCount={portfolioRefresh}
-            onOpen={(brand, id) => setPortfolioItem({ brand, id })}
+            onOpen={canViewDetail ? (brand, id) => setPortfolioItem({ brand, id }) : undefined}
           />
         </TabsContent>
         <TabsContent value="week" keepMounted>
@@ -1226,11 +1230,11 @@ export function StockOverviewPage() {
       {campaignOpen && (
         <CampaignDialog
           brand={filters.brand}
-          canEdit={manager}
+          canEdit={canEditPlan}
           onClose={() => setCampaignOpen(false)}
         />
       )}
-      {arrivalsOpen && (
+      {canViewArrivals && arrivalsOpen && (
         <ArrivalsDialog
           brand={filters.brand}
           onClose={() => setArrivalsOpen(false)}
@@ -1248,19 +1252,19 @@ export function StockOverviewPage() {
           onSaved={() => setWeekRevision((value) => value + 1)}
         />
       )}
-      {autoOpen && manager && (
+      {autoOpen && canEditPlan && (
         <AutoAssignmentDialog
           brand={filters.brand}
           onClose={() => setAutoOpen(false)}
         />
       )}
-      {portfolioItem !== null && (
+      {canViewDetail && portfolioItem !== null && (
         <StockPortfolioDetail
           key={`${portfolioItem.brand}/${portfolioItem.id}`}
           brand={portfolioItem.brand}
           productId={portfolioItem.id}
           initialTab={portfolioItem.tab}
-          manager={manager}
+          manager={canEditPlan}
           onClose={() => setPortfolioItem(null)}
           onChanged={() => {
             selection.clear()
@@ -1282,7 +1286,7 @@ export function StockOverviewPage() {
           }
         />
       )}
-      {assignment && assignment.kind !== "review" && (
+      {manager && assignment && assignment.kind !== "review" && (
         <CreateStockAlertTaskDialog
           item={{
             ...assignment,

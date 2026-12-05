@@ -2,6 +2,8 @@
 
 import { Fragment, useEffect, useState } from "react"
 import { ChevronDown, History, RefreshCw, Search, X } from "lucide-react"
+import { useFeatureAccess } from "@/components/auth/feature-access-context"
+import { LOG_PAGES } from "@/lib/feature-catalog"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -504,10 +506,12 @@ function actorName(item: OperationLogItem) {
 
 export function OperationLogDialog({
   module,
-  open,
+  open: requestedOpen,
   title,
   onOpenChange,
 }: OperationLogDialogProps) {
+  const canUse = useFeatureAccess(LOG_PAGES[module])
+  const open = requestedOpen && canUse("logs")
   const [items, setItems] = useState<OperationLogItem[]>([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)

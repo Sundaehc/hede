@@ -26,6 +26,7 @@ from api.excel_export import DEFAULT_WIDTH_BY_HEADER, style_excel_worksheet
 from api.fine_table_cache import clear_fine_table_cache
 from api.product_goods_cache import clear_product_goods_cache
 from api.operation_log_utils import write_operation_log
+from api.page_access import require_feature
 from api.product_cost_access import request_can_view_product_cost
 from api.routes.images import get_image_matcher, image_url_for
 from domain.excluded_skus import is_excluded_sku, not_excluded_sku_condition
@@ -1270,6 +1271,7 @@ def _export_products_with_sizes(
 
 
 def _validate_product_price_export_access(request: Request, mode: str | None) -> None:
+    require_feature(request, "/products", "price_export" if mode == PRICE_EXPORT_MODE else "export")
     if mode == PRICE_EXPORT_MODE and not request_can_view_product_cost(request):
         raise HTTPException(status_code=403, detail="无权查看商品成本，不能导出物价")
 

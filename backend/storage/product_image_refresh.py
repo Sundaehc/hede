@@ -9,11 +9,12 @@ from typing import Any
 
 from config import BACKEND_ROOT, Settings
 from domain.sources import CBANNER_HEJIN_BRAND, IMAGE_BRAND_KEYS, TABLE_NAMES
-from fileio.image_matcher import ImageMatcher
+from fileio.image_matcher import DailyImageMatcher, ImageMatcher
 from storage.product_repository import ProductRepository
 
 
 STATUS_PATH = BACKEND_ROOT / ".image_refresh_status.json"
+CBANNER_FALLBACK_DIRECTORIES = ("千百度男女鞋45图准确版", "千百度45度图")
 _LOCK = threading.Lock()
 
 
@@ -46,6 +47,7 @@ def run_product_image_refresh(
     repository: ProductRepository,
     brand: str | None = None,
     overwrite: bool = False,
+    repair_broken: bool = False,
 ) -> dict[str, Any]:
     run_id = uuid.uuid4().hex
     brands = [brand] if brand else list(TABLE_NAMES)
@@ -80,11 +82,27 @@ def run_product_image_refresh(
     try:
         results: dict[str, dict[str, int]] = {}
         matchers: dict[Path, ImageMatcher] = {}
+        daily_matchers: dict[tuple[Path, str | None], DailyImageMatcher] = {}
         for brand_key in brands:
             image_brand = IMAGE_BRAND_KEYS.get(brand_key)
             image_root = settings.image_roots.get(image_brand) if image_brand else None
             if image_root is None:
                 results[brand_key] = {"scanned": 0, "matched": 0, "updated": 0, "missing": 0}
+                continue
+            if repair_broken:
+                matcher_key = (image_root, image_brand)
+                if matcher_key not in daily_matchers:
+                    fallback_roots = (
+                        tuple(image_root.parent / name for name in CBANNER_FALLBACK_DIRECTORIES)
+                        if image_brand == "cbanner"
+                        else ()
+                    )
+                    daily_matchers[matcher_key] = DailyImageMatcher(image_root, fallback_roots)
+                daily_matcher = daily_matchers[matcher_key]
+                previous_copy_failures = daily_matcher.copy_failures
+                result = repository.refresh_image_paths(brand_key, daily_matcher.find, check_path=daily_matcher.check_path)
+                result["copy_failures"] = daily_matcher.copy_failures - previous_copy_failures
+                results[brand_key] = result
                 continue
             if image_root not in matchers:
                 matchers[image_root] = ImageMatcher(image_root)

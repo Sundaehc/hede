@@ -17,6 +17,7 @@ import {
 } from "lucide-react"
 
 import { useAuth } from "@/components/auth/auth-provider"
+import { canUseFeature } from "@/lib/feature-access"
 import { ConfirmDialog, MessageDialog } from "@/components/confirm-dialog"
 import { OperationLogDialog } from "@/components/operation-log-dialog"
 import { Button } from "@/components/ui/button"
@@ -83,6 +84,10 @@ export function AuxiliaryAttributeManagementPage() {
   const canManage =
     user?.role_code === "super_admin" ||
     ["商品部", "开发部", "财务部"].includes(user?.department_code ?? "")
+  const canCreate = canUseFeature(user, "/auxiliary-attributes", "create", canManage)
+  const canEdit = canUseFeature(user, "/auxiliary-attributes", "edit", canManage)
+  const canDelete = canUseFeature(user, "/auxiliary-attributes", "delete", canManage)
+  const canExport = canUseFeature(user, "/auxiliary-attributes", "export", canManage)
   const [scopes, setScopes] = useState<ProductAuxiliaryAttributeScope[]>([])
   const [attributeTypes, setAttributeTypes] = useState<
     ProductAuxiliaryAttributeType[]
@@ -291,7 +296,7 @@ export function AuxiliaryAttributeManagementPage() {
         <div className="page-header">
           <h1 className="page-title">辅助属性管理</h1>
           <div className="flex flex-wrap items-center gap-2">
-            <Button
+            {canExport && <Button
               type="button"
               variant="outline"
               className="cursor-pointer gap-1.5 text-xs"
@@ -304,10 +309,10 @@ export function AuxiliaryAttributeManagementPage() {
                 <Download className="size-4" />
               )}
               {isExporting ? "导出中" : "导出"}
-            </Button>
+            </Button>}
             {isExporting ? <CancelExportButton onCancel={cancelExport} /> : null}
             {exportCancelled ? <span role="status" className="text-xs text-muted-foreground">已取消导出</span> : null}
-            <Button
+            {canUseFeature(user, "/auxiliary-attributes", "logs", canManage) && <Button
               type="button"
               variant="outline"
               className="cursor-pointer gap-1.5 text-xs"
@@ -315,8 +320,8 @@ export function AuxiliaryAttributeManagementPage() {
             >
               <History className="size-4" />
               操作日志
-            </Button>
-            <Button
+            </Button>}
+            {canCreate && <Button
               type="button"
               className="cursor-pointer gap-1.5 text-xs"
               onClick={openCreate}
@@ -324,7 +329,7 @@ export function AuxiliaryAttributeManagementPage() {
             >
               <Plus className="size-4" />
               新增属性
-            </Button>
+            </Button>}
           </div>
         </div>
 
@@ -454,7 +459,7 @@ export function AuxiliaryAttributeManagementPage() {
                       </td>
                       <td className="sticky right-0 bg-card px-3 py-2.5 group-hover:bg-muted/25">
                         <div className="flex justify-end gap-1">
-                          <Button
+                          {canEdit && <Button
                             type="button"
                             variant="ghost"
                             size="icon"
@@ -464,8 +469,8 @@ export function AuxiliaryAttributeManagementPage() {
                             onClick={() => openEdit(item)}
                           >
                             <Pencil className="size-4" />
-                          </Button>
-                          <Button
+                          </Button>}
+                          {canDelete && <Button
                             type="button"
                             variant="ghost"
                             size="icon"
@@ -475,7 +480,7 @@ export function AuxiliaryAttributeManagementPage() {
                             onClick={() => setDeleteTarget(item)}
                           >
                             <Trash2 className="size-4" />
-                          </Button>
+                          </Button>}
                         </div>
                       </td>
                     </tr>
@@ -533,7 +538,7 @@ export function AuxiliaryAttributeManagementPage() {
         </section>
       </div>
 
-      <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
+      <Dialog open={editorOpen && (editingItem ? canEdit : canCreate)} onOpenChange={setEditorOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>
@@ -625,7 +630,7 @@ export function AuxiliaryAttributeManagementPage() {
       </Dialog>
 
       <ConfirmDialog
-        open={deleteTarget !== null}
+        open={canDelete && deleteTarget !== null}
         title="确认删除辅助属性"
         description={`确定删除“${deleteTarget?.brand_scope_label || ""} / ${deleteTarget?.attribute_type || ""} / ${deleteTarget?.attribute_name || ""}”？删除后，该选项将不再出现在商品档案的下拉列表中。`}
         confirmLabel={isDeleting ? "删除中" : "删除"}

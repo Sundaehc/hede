@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, HTTPException, Query, Request
 from sqlalchemy import and_, func, or_, select
 
+from api.page_access import feature_access
 from domain.task_status_schema import SCHEDULED_TASK_RUN_TABLE, SCHEDULED_TASK_STATUS_TABLE
 
 
@@ -77,6 +78,8 @@ def list_scheduled_task_runs(
     page_size: int = Query(50, ge=1, le=200),
 ):
     _require_scheduled_task_access(request)
+    if feature_access(getattr(request.state, "current_user", None), "/scheduled-tasks", "history") == "deny":
+        latest_only = True
     normalized_status = _normalize_status(status, RUN_STATUSES)
     table = SCHEDULED_TASK_RUN_TABLE
     unfiltered_criterion = _run_conditions(run_date, None, query)

@@ -18,6 +18,7 @@ import {
   TimerOff,
 } from "lucide-react"
 import { useAuth } from "@/components/auth/auth-provider"
+import { canUseFeature } from "@/lib/feature-access"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select } from "@/components/ui/select"
@@ -78,10 +79,10 @@ const tabs = [
 ] as const
 
 export function StockAlertTasksPage() {
-  const { hasPermission } = useAuth()
+  const { hasPermission, user } = useAuth()
   const searchParams = useSearchParams()
   const reminderEntry = searchParams.get("view") === "mine-open"
-  if (!hasPermission("product.view"))
+  if (!hasPermission("product.view") && user?.page_access?.["/stock-alerts/tasks"] !== "allow")
     return (
       <p className="p-6 text-sm text-muted-foreground">
         你没有查看预警待办的权限。
@@ -97,7 +98,8 @@ export function StockAlertTasksPage() {
 
 function StockAlertTasksContent({ reminderEntry }: { reminderEntry: boolean }) {
   const { user, hasPermission } = useAuth()
-  const manager = hasPermission("product.manage")
+  const manager = canUseFeature(user, "/stock-alerts/tasks", "assign", hasPermission("product.manage"))
+  const canProcess = canUseFeature(user, "/stock-alerts/tasks", "edit", true)
   const selection = useBatchSelection<StockAlertTask>()
   const [batch, setBatch] = useState<{
     mode: "assign" | "process"
@@ -144,7 +146,7 @@ function StockAlertTasksContent({ reminderEntry }: { reminderEntry: boolean }) {
     data?.items.filter(
       (item) =>
         item.status !== "completed" &&
-        (manager || user?.id === item.assignee_id)
+        (manager || (canProcess && user?.id === item.assignee_id))
     ) ?? []
   const selectedOnPage = selectable.filter((item) =>
     selection.selected.has(item.id)
@@ -373,7 +375,7 @@ function StockAlertTasksContent({ reminderEntry }: { reminderEntry: boolean }) {
                 批量调整分配
               </Button>
             )}
-            <Button
+            {canProcess && <Button
               size="sm"
               disabled={!selection.selected.size}
               onClick={() =>
@@ -384,7 +386,7 @@ function StockAlertTasksContent({ reminderEntry }: { reminderEntry: boolean }) {
               }
             >
               批量处理
-            </Button>
+            </Button>}
           </BatchSelectionBar>
         ) : (
           hasRows && (
@@ -454,7 +456,7 @@ function StockAlertTasksContent({ reminderEntry }: { reminderEntry: boolean }) {
                         checked={selection.selected.has(item.id)}
                         disabled={
                           (item.status === "completed" ||
-                            (!manager && user?.id !== item.assignee_id)) &&
+                            (!manager && (!canProcess || user?.id !== item.assignee_id))) &&
                           !selection.selected.has(item.id)
                         }
                         onChange={(checked) =>

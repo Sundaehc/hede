@@ -8,6 +8,7 @@ import { AlertCircle, Ban, Building2, Check, CheckCircle2, Eye, EyeOff, History,
 import { Popover } from "radix-ui"
 
 import { useAuth } from "@/components/auth/auth-provider"
+import { canUseFeature } from "@/lib/feature-access"
 import { ConfirmDialog } from "@/components/confirm-dialog"
 import { OperationLogDialog } from "@/components/operation-log-dialog"
 import { UserPageAccessDialog } from "@/components/admin/user-page-access-dialog"
@@ -222,6 +223,9 @@ function FieldLabel({ children }: { children: ReactNode }) {
 
 export function UserAdminPage() {
   const { user: currentUser, hasPermission } = useAuth()
+  const canCreateAccount = canUseFeature(currentUser, "/admin", "create", true)
+  const canEditAccount = canUseFeature(currentUser, "/admin", "edit", true)
+  const canUnbindAccount = canUseFeature(currentUser, "/admin", "unbind", true)
   const [users, setUsers] = useState<AuthUser[]>([])
   const [departments, setDepartments] = useState<AuthDepartment[]>([])
   const [roles, setRoles] = useState<AuthRole[]>([])
@@ -448,6 +452,7 @@ export function UserAdminPage() {
   const renderFeishuBinding = (user: AuthUser) => {
     if (user.feishu_bound === undefined) return null
     if (!user.feishu_bound) return <span className="text-xs text-muted-foreground">未绑定飞书</span>
+    if (!canUnbindAccount) return <span className="text-xs text-muted-foreground">已绑定飞书</span>
     return (
       <Button
         type="button"
@@ -491,7 +496,7 @@ export function UserAdminPage() {
         size="sm"
         variant={changed ? "default" : "outline"}
         onClick={() => void saveUser(user)}
-        disabled={!changed || isSaving}
+        disabled={!canEditAccount || !changed || isSaving}
         aria-label={`保存账号 ${user.username}`}
         className="h-8 min-w-[76px] rounded-md px-2 shadow-none"
       >
@@ -708,14 +713,14 @@ export function UserAdminPage() {
                 </Link>
               </Button>
             ) : null}
-            <Button type="button" onClick={openCreateDialog}>
+            {canCreateAccount && <Button type="button" onClick={openCreateDialog}>
               <Plus className="h-3.5 w-3.5" />
               创建账号
-            </Button>
-            <Button type="button" variant="outline" onClick={() => setOperationLogOpen(true)}>
+            </Button>}
+            {canUseFeature(currentUser, "/admin", "logs", true) && <Button type="button" variant="outline" onClick={() => setOperationLogOpen(true)}>
               <History className="h-3.5 w-3.5" />
               操作日志
-            </Button>
+            </Button>}
             <Button type="button" variant="outline" onClick={() => void load()} disabled={loading}>
               <RefreshCw className={loading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"} />
               刷新
@@ -924,7 +929,7 @@ export function UserAdminPage() {
           ) : null}
         </section>
         <Dialog
-          open={createOpen}
+          open={canCreateAccount && createOpen}
           onOpenChange={(open) => {
             if (!creating) setCreateOpen(open)
           }}
@@ -1085,7 +1090,7 @@ export function UserAdminPage() {
           />
         )}
         <ConfirmDialog
-          open={unbindTarget !== null}
+          open={canUnbindAccount && unbindTarget !== null}
           title="解除飞书绑定"
           description={`解除 ${unbindTarget?.display_name || unbindTarget?.username || "该账号"} 的飞书绑定并退出该账号的所有中台会话。用户可用中台密码重新登录并绑定。`}
           confirmLabel="解除绑定"

@@ -143,6 +143,12 @@ type Props = {
   onDocumentUpdated?: (record: InventoryRecord) => void
   presentation?: "drawer" | "page"
   readOnly?: boolean
+  canCreate?: boolean
+  canEdit?: boolean
+  canDelete?: boolean
+  canImport?: boolean
+  canPrint?: boolean
+  canEditPrintTemplate?: boolean
 }
 
 function PurchaseDocumentNote({ record, onUpdated }: {
@@ -411,7 +417,11 @@ function purchaseColumnValue(item: InventoryDetail, key: PurchaseDetailColumnKey
   }
 }
 
-export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChanged, onDocumentUpdated, presentation = "drawer", readOnly = false }: Props) {
+export function InventoryDetailPanel({
+  record, suppliers, onClose, onTotalChanged, onDocumentUpdated, presentation = "drawer", readOnly = false,
+  canCreate = !readOnly, canEdit = !readOnly, canDelete = !readOnly, canImport = !readOnly,
+  canPrint = true, canEditPrintTemplate = true,
+}: Props) {
   const documentId = record?.id ?? null
   const documentType = record?.document_type || ""
   const isAccountingDocument = ACCOUNTING_DOCUMENT_TYPES.has(documentType)
@@ -1345,7 +1355,7 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
               单据明细{documentSummary ? `（${documentSummary}）` : ""}
             </h2>
             <p className="text-xs text-muted-foreground">单据 {record?.document_number || documentId}{detailTotal > 0 ? ` · ${firstDetailIndex}-${lastDetailIndex} / ${detailTotal} 条` : ""}</p>
-            {isPurchaseOrder && record && <PurchaseDocumentNote key={record.id} record={record} onUpdated={readOnly ? undefined : onDocumentUpdated} />}
+            {isPurchaseOrder && record && <PurchaseDocumentNote key={record.id} record={record} onUpdated={canEdit ? onDocumentUpdated : undefined} />}
             {isPurchaseOrder && <p className="mt-1 text-xs text-muted-foreground">拖动表头右边界调整列宽，双击恢复默认；尺码列同步调整。</p>}
           </div>
           <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">
@@ -1378,7 +1388,7 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
                 </Button>
               </div>
             )}
-            {!readOnly && !isAccountingDocument && (
+            {canImport && !isAccountingDocument && (
               <>
                 <input
                   ref={replaceInputRef}
@@ -1405,6 +1415,7 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
             )}
             {isPurchaseOrder && (
               <div className="flex items-center gap-1">
+                {canPrint && <>
                 <Button
                   size="sm"
                   variant="outline"
@@ -1440,7 +1451,8 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
                     <span className="ml-1.5">{printPhase === "cancelling" ? "取消中..." : "取消打印"}</span>
                   </Button>
                 )}
-                <Button
+                </>}
+                {canEditPrintTemplate && <Button
                   type="button"
                   size="icon"
                   variant="outline"
@@ -1451,14 +1463,14 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
                   aria-label="自定义打印模板"
                 >
                   <Settings2 className="h-4 w-4" />
-                </Button>
+                </Button>}
                 <Button size="sm" variant="outline" onClick={() => setColumnSettingsOpen(true)}>
                   <Settings2 className="h-4 w-4" />
                   <span className="ml-1.5">字段位置</span>
                 </Button>
               </div>
             )}
-            {!readOnly && selectedIds.size > 0 && (
+            {canDelete && selectedIds.size > 0 && (
               <Button
                 size="sm"
                 variant="destructive"
@@ -1470,7 +1482,7 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
                 <span className="ml-1.5">删除选中 {selectedIds.size}</span>
               </Button>
             )}
-            {!readOnly && <Button size="sm" onClick={openCreate} className="cursor-pointer">
+            {canCreate && <Button size="sm" onClick={openCreate} className="cursor-pointer">
               <Plus className="h-4 w-4" />
               <span className="ml-1.5">新增明细</span>
             </Button>}
@@ -1762,13 +1774,13 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
                     </>
                   )}
                   <td className="sticky right-0 z-10 border-l border-border bg-background px-4 py-2.5 shadow-[-5px_0_10px_-9px_rgb(0_0_0_/_0.45)] transition-colors group-hover:bg-muted">
-                    {!readOnly && <div className="flex items-center gap-0.5">
-                      <Button variant="ghost" size="icon" onClick={() => openEdit(item)} aria-label="编辑明细" className="h-8 w-8 cursor-pointer">
+                    {(canEdit || canDelete) && <div className="flex items-center gap-0.5">
+                      {canEdit && <Button variant="ghost" size="icon" onClick={() => openEdit(item)} aria-label="编辑明细" className="h-8 w-8 cursor-pointer">
                         <Edit className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button variant="ghost" size="icon" onClick={() => setDeleteTarget(item)} className="h-8 w-8 cursor-pointer">
+                      </Button>}
+                      {canDelete && <Button variant="ghost" size="icon" onClick={() => setDeleteTarget(item)} aria-label="删除明细" className="h-8 w-8 cursor-pointer">
                         <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                      </Button>
+                      </Button>}
                     </div>}
                   </td>
                 </tr>
@@ -1794,7 +1806,7 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
       {isPurchaseOrder && columnSettingsOpen && (
         <PurchaseDetailColumnSettings order={columnOrder} onClose={() => setColumnSettingsOpen(false)} onApply={(order) => { setColumnOrder(order); setColumnSettingsOpen(false) }} />
       )}
-      {isPurchaseOrder && documentId !== null && (
+      {canEditPrintTemplate && isPurchaseOrder && documentId !== null && (
         <PurchasePrintTemplateEditor
           open={printTemplateOpen}
           documentId={documentId}
@@ -1816,7 +1828,7 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
       )}
 
       {/* Detail Form Dialog */}
-      <Dialog open={formOpen} onOpenChange={setFormOpen}>
+      <Dialog open={formOpen && (editingId === null ? canCreate : canEdit)} onOpenChange={setFormOpen}>
         <DialogContent className={isPurchaseOrder ? "max-w-5xl" : "max-w-2xl"}>
           <DialogHeader>
             <DialogTitle>{formMode === "create" ? "新增明细" : "编辑明细"}</DialogTitle>
@@ -2164,7 +2176,7 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
                       documentId={documentId}
                       detailId={editingId}
                       productCode={priceArchiveCode}
-                      disabled={!priceArchiveCode || isLookupLoading || isSaving || readOnly}
+                      disabled={!priceArchiveCode || isLookupLoading || isSaving || !canEdit}
                       onSelect={changeUnitPrice}
                     />
                   )}
@@ -2234,7 +2246,7 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
       </Dialog>
 
       <ConfirmDialog
-        open={deleteTarget !== null}
+        open={canDelete && deleteTarget !== null}
         title="确认删除"
         description={`确定删除明细 ${deleteTarget?.product_code || deleteTarget?.id}？此操作不可撤销。`}
         confirmLabel={isDeleting ? "删除中..." : "删除"}
@@ -2244,7 +2256,7 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
       />
 
       <ConfirmDialog
-        open={batchDeleteOpen}
+        open={canDelete && batchDeleteOpen}
         title="确认批量删除"
         description={`确定删除选中的 ${selectedIds.size} 条明细？删除后单据总数和金额会自动重算。`}
         confirmLabel={isDeleting ? "删除中..." : "删除"}
@@ -2254,7 +2266,7 @@ export function InventoryDetailPanel({ record, suppliers, onClose, onTotalChange
       />
 
       <ConfirmDialog
-        open={replaceFile !== null}
+        open={canImport && replaceFile !== null}
         title="确认重新导入明细"
         description={`确定导入 ${replaceFile?.name || "这个 Excel"}？同款色明细会更新，不在 Excel 中的原明细会保留。`}
         confirmLabel={isReplacing ? "导入中..." : "确认导入"}

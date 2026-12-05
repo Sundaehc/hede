@@ -135,7 +135,7 @@ class ClearanceWrite(BaseModel):
 @router.put("/overview/clearance")
 def save_clearance(request: Request, body: ClearanceWrite):
     user = _actor(request)
-    _manager(user)
+    _manager(user, "/stock-alerts/overview", "edit")
     _validate_brand(request, body.brand)
     state = request.app.state
     if not state.repository.get_products_by_ids(body.brand, [body.product_id]):
@@ -167,7 +167,7 @@ class AutoAssignmentWrite(BaseModel):
 
 @router.get("/overview/auto-assignment")
 def get_auto_assignment(request: Request, brand: str = Query(min_length=1, max_length=100)):
-    _manager(_actor(request))
+    _manager(_actor(request), "/stock-alerts/overview", "edit")
     _validate_brand(request, brand)
     rules = request.app.state.stock_operating.assignments(brand)
     return _response({"items": [rule for rule in rules if rule["kind"] != "clearance"]})
@@ -176,7 +176,7 @@ def get_auto_assignment(request: Request, brand: str = Query(min_length=1, max_l
 @router.put("/overview/auto-assignment")
 def save_auto_assignment(request: Request, body: AutoAssignmentWrite):
     user = _actor(request)
-    _manager(user)
+    _manager(user, "/stock-alerts/overview", "edit")
     _validate_brand(request, body.brand)
     if body.enabled:
         _assignee(request, body.assignee_id)

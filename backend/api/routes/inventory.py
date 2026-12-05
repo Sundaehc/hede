@@ -36,7 +36,10 @@ from api.inventory_selection import (
     INVENTORY_EXPORT_DOCUMENT_LIMIT, InventoryExportRequest, InventoryExportSelection, InventorySelectionFilters,
 )
 from api.product_cost_access import is_product_cost_field, request_can_view_product_cost
-from api.page_access import require_inventory_document_access, restrict_inventory_filters
+from api.page_access import (
+    INVENTORY_DOCUMENT_PAGES, feature_access, inventory_document_page, inventory_history_action, page_access,
+    require_inventory_document_access, restrict_inventory_filters,
+)
 from api.routes.auth import user_has_permission
 from storage.inventory_import_tasks import complete_inventory_import
 from storage.inventory_purchase_price_backfill import backfill_purchase_prices
@@ -4824,7 +4827,7 @@ def list_inventory(
 @router.post("/inventory/auto-fill-purchase-prices")
 def auto_fill_inventory_purchase_prices(request: Request):
     user = getattr(request.state, "current_user", None) or {}
-    if not {"*", "inventory.manage"}.intersection(user.get("permissions") or ()):
+    if not {"*", "inventory.manage"}.intersection(user.get("permissions") or ()) and feature_access(user, "/inventory", "edit") != "allow":
         raise HTTPException(status_code=403, detail="需要经营历程编辑权限")
     _require_inventory_history_write(request, {"document_type": "进货单"})
     return backfill_purchase_prices(request.app.state.inventory_repository, PURCHASE_COST_DOCUMENT_TYPES)
@@ -5086,6 +5089,7 @@ def export_inventory(
     purchase_colors: list[str] | None = Query(None),
 ):
     started_at = perf_counter()
+    user = actor_from_request(request)
     repository = request.app.state.inventory_repository
     document_type = normalize_document_type(document_type) if document_type else None
     exclude_document_type = normalize_document_type(exclude_document_type) if exclude_document_type else None
@@ -5097,10 +5101,10 @@ def export_inventory(
         for value in _query_values(document_types)
         if str(value or "").strip()
     ))
-    access_filters = restrict_inventory_filters(actor_from_request(request), {
+    access_filters = restrict_inventory_filters(user, {
         "document_type": document_type, "document_types": normalized_document_types,
         "exclude_document_type": normalize_document_type(exclude_document_type) if exclude_document_type else None,
-    }, exporting=True)
+    }, exporting=True, enforce_scope=user is not None)
     document_type = access_filters["document_type"]
     normalized_document_types = access_filters["document_types"]
     exclude_document_type = access_filters["exclude_document_type"]
@@ -5154,7 +5158,11 @@ def export_inventory(
 
 @router.post("/inventory/export")
 def export_selected_inventory(request: Request, selection: InventoryExportSelection):
-    filters = restrict_inventory_filters(actor_from_request(request), selection.repository_filters(exclude={"ids", "purchase_export_mode"}), exporting=True)
+    user = actor_from_request(request)
+    filters = restrict_inventory_filters(
+        user, selection.repository_filters(exclude={"ids", "purchase_export_mode"}),
+        exporting=True, enforce_scope=user is not None,
+    )
     return _generate_inventory_export(request.app.state.inventory_repository, selection, filters=filters)
 
 
@@ -5162,7 +5170,10 @@ def _export_owner(request: Request) -> int:
     user = getattr(request.state, "current_user", None) or {}
     if not user.get("id"):
         raise HTTPException(401, "未登录")
-    if not {"*", "inventory.export", "purchase.export"}.intersection(user.get("permissions") or ()):
+    if (
+        not {"*", "inventory.export", "purchase.export"}.intersection(user.get("permissions") or ())
+        and not any(feature_access(user, page, "export") == "allow" for page in INVENTORY_DOCUMENT_PAGES)
+    ):
         raise HTTPException(403, "权限不足")
     return int(user["id"])
 
@@ -5170,12 +5181,15 @@ def _export_owner(request: Request) -> int:
 @router.post("/inventory/export/jobs", status_code=202, include_in_schema=False)
 def submit_inventory_export_job(request: Request, selection: InventoryExportRequest):
     owner = _export_owner(request)
-    filters = restrict_inventory_filters(actor_from_request(request), selection.repository_filters(exclude={"ids", "purchase_export_mode"}), exporting=True)
+    filters = restrict_inventory_filters(
+        actor_from_request(request), selection.repository_filters(exclude={"ids", "purchase_export_mode"}),
+        exporting=True, enforce_scope=True,
+    )
     repository = request.app.state.inventory_repository
     jobs = request.app.state.inventory_export_jobs
 
     def authorize_download(user):
-        if restrict_inventory_filters(user, filters, exporting=True) != filters:
+        if restrict_inventory_filters(user, filters, exporting=True, enforce_scope=True) != filters:
             raise HTTPException(403, "页面权限已变更，请重新导出")
 
     result = jobs.submit(owner, lambda path, check: _generate_inventory_export(
@@ -5565,6 +5579,8 @@ async def preview_inventory_template(request: Request, file: UploadFile = None):
 
 def _preview_inventory_template(request: Request, content: bytes):
     kind, _, documents = _read_inventory_template_for_account(request, content)
+    for document in documents:
+        _require_inventory_history_write(request, {"document_type": document.document_type}, action="import")
     repository = request.app.state.inventory_repository
     _validate_inventory_template_master_data(repository, documents)
     preview = repository.preview_template_documents(documents)
@@ -5660,6 +5676,8 @@ def _import_inventory_template(request: Request, filename: str | None, form: Map
         if not isinstance(decisions.get(document.key), dict)
         or decisions[document.key].get("action") != "skip"
     ]
+    for document in active_documents:
+        _require_inventory_history_write(request, {"document_type": document.document_type}, action="import")
     if active_documents:
         _validate_inventory_template_master_data(repository, active_documents)
     document_brands = {}
@@ -5760,6 +5778,7 @@ async def submit_purchase_import_task(request: Request, task_id: str, file: Uplo
     form = await request.form()
     if normalize_document_type(form.get("document_type")) != "进货订单":
         raise HTTPException(status_code=400, detail="采购后台任务只支持进货订单")
+    _require_inventory_history_write(request, {"document_type": "进货订单"}, action="import")
     content = await file.read()
     result = await run_in_threadpool(
         submit_inventory_import, request, task_id, file.filename, form, content,
@@ -5787,7 +5806,7 @@ def _import_purchase_inventory(request: Request, filename: str | None, form: Map
     if not isinstance(decisions, dict):
         raise HTTPException(status_code=400, detail="确认信息格式不正确")
     document_type = normalize_document_type(form.get("document_type")) or "进货订单"
-    _require_inventory_history_write(request, {"document_type": document_type})
+    _require_inventory_history_write(request, {"document_type": document_type}, action="import")
     if document_type not in PURCHASE_IMPORT_TYPES:
         raise HTTPException(status_code=400, detail="只支持进货订单、进货单、进货退货单、报溢单、报损单、批发销售单、批发销售退货单、同价调拨单导入")
     supplier = str(form.get("supplier") or "").strip()
@@ -6956,6 +6975,7 @@ def lookup_inventory_detail(
     record = repository.get_record(document_id) if document_id is not None else None
     if document_id is not None and record is None:
         raise HTTPException(status_code=404, detail="Record not found")
+    require_inventory_document_access(request, record)
     document_type = normalize_document_type(record.get("document_type")) if record is not None else ""
     if record is not None and not brand and document_type in PURCHASE_COST_DOCUMENT_TYPES:
         brand = _purchase_import_brand_for_record(repository, record)
@@ -7024,13 +7044,28 @@ def get_inventory_record(request: Request, record_id: int):
     return record
 
 
-def _require_inventory_history_write(request: Request, *records: Mapping[str, object] | None) -> None:
-    for record in records:
-        require_inventory_document_access(request, record)
-    user = getattr(request.state, "current_user", None) or {}
+def _require_inventory_history_write(
+    request: Request, *records: Mapping[str, object] | None, action: str | None = None,
+) -> None:
+    if action is None and isinstance(request, Request):
+        action = inventory_history_action(request)
+    user = actor_from_request(request) or {}
     permissions = user.get("permissions") or ()
-    if "inventory.history_readonly" in permissions and "*" not in permissions:
-        if any(normalize_document_type((record or {}).get("document_type")) != "进货订单" for record in records):
+    explicit_import = action == "import" and any(feature_access(user, page, "import") == "allow" for page in INVENTORY_DOCUMENT_PAGES)
+    if action == "import" and "permissions" in user and not explicit_import and not {
+        "*", "inventory.manage", "purchase.import", "purchase.manage",
+    }.intersection(permissions):
+        raise HTTPException(403, "没有单据导入权限")
+    if action == "import" and getattr(getattr(request, "state", None), "import_operation", None) == "inventory":
+        if page_access(user, "/inventory") == "deny":
+            raise HTTPException(403, "没有经营历程的访问权限")
+    for record in records:
+        require_inventory_document_access(request, record, action=action)
+        if "inventory.history_readonly" not in permissions or "*" in permissions:
+            continue
+        if inventory_document_page(record or {}) == "/inventory" and (
+            not action or feature_access(user, "/inventory", action) != "allow"
+        ):
             raise HTTPException(status_code=403, detail="经营历程仅允许查看和导出")
 
 
@@ -7113,6 +7148,8 @@ def delete_inventory_record(request: Request, record_id: int):
 def restore_inventory_record(request: Request, record_id: int):
     repository = request.app.state.inventory_repository
     before = repository.get_record_any_status(record_id)
+    if before is None:
+        raise HTTPException(status_code=404, detail="Record not found")
     _require_inventory_history_write(request, before)
     record = repository.restore_record(record_id)
     if record is None:
@@ -7135,7 +7172,7 @@ def batch_restore_inventory(request: Request, payload: dict):
     repository = request.app.state.inventory_repository
     before_records = [record for record_id in record_ids if (record := repository.get_record_any_status(record_id)) is not None]
     _require_inventory_history_write(request, *before_records)
-    restored = repository.restore_records(record_ids)
+    restored = repository.restore_records([record["id"] for record in before_records])
     grouped: dict[str, list[dict[str, object]]] = defaultdict(list)
     for record in before_records:
         grouped[inventory_module_for_record(record)].append(record)
@@ -7171,7 +7208,7 @@ def batch_permanently_delete_inventory(request: Request, payload: dict):
     repository = request.app.state.inventory_repository
     before_records = [record for record_id in record_ids if (record := repository.get_record_any_status(record_id)) is not None]
     _require_inventory_history_write(request, *before_records)
-    deleted = repository.permanently_delete_records(record_ids)
+    deleted = repository.permanently_delete_records([record["id"] for record in before_records])
     grouped: dict[str, list[dict[str, object]]] = defaultdict(list)
     for record in before_records:
         grouped[inventory_module_for_record(record)].append(record)
@@ -7211,7 +7248,7 @@ def batch_delete_inventory(request: Request, payload: dict):
     record_ids = list(dict.fromkeys(record_ids))
     before_records = repository.get_records_by_ids(record_ids)
     _require_inventory_history_write(request, *before_records)
-    deleted = repository.delete_records(record_ids)
+    deleted = repository.delete_records([record["id"] for record in before_records])
     grouped: dict[str, list[dict[str, object]]] = defaultdict(list)
     for record in before_records:
         grouped[inventory_module_for_record(record)].append(record)
@@ -7297,8 +7334,9 @@ def list_inventory_detail_archive_price_options(
     product_code: str | None = Query(default=None, max_length=200),
 ):
     user = getattr(request.state, "current_user", None)
-    if not user_has_permission(user, "product.view") or not any(
-        user_has_permission(user, permission) for permission in ("inventory.manage", "purchase.manage")
+    can_manage_documents = any(user_has_permission(user, permission) for permission in ("inventory.manage", "purchase.manage"))
+    if not user_has_permission(user, "product.view") or (
+        not can_manage_documents and feature_access(user, "/inventory", "edit") != "allow"
     ):
         raise HTTPException(status_code=403, detail="没有查看商品档案价格的权限")
 
@@ -7498,7 +7536,7 @@ def list_inventory_print_labels(
     record = repository.get_record(record_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Record not found")
-    require_inventory_document_access(request, record)
+    require_inventory_document_access(request, record, action="print")
     if _cell_text(record.get("document_type")) != "进货订单":
         raise HTTPException(status_code=400, detail="仅进货订单支持打印鞋盒标签")
 
@@ -7647,10 +7685,9 @@ def _reimport_inventory_details_from_excel(request: Request, record_id: int, fil
     record = repository.get_record(record_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Record not found")
-    before_details = repository.list_details(record_id)
-
     document_type = normalize_document_type(record.get("document_type"))
     _require_inventory_history_write(request, record)
+    before_details = repository.list_details(record_id)
     brand = _purchase_import_brand_for_supplier(
         repository,
         _cell_text(record.get("supplier")),
@@ -7820,6 +7857,7 @@ def delete_inventory_detail(request: Request, record_id: int, detail_id: int):
 
 @router.post("/inventory/batch-update-costs")
 def batch_update_inventory_costs(request: Request, payload: dict):
+    _require_inventory_history_write(request, {"document_type": "进货单"})
     repository = request.app.state.inventory_repository
     date_start = _normalize_date(str(payload.get("date_start") or "").strip()) or None
     date_end = _normalize_date(str(payload.get("date_end") or "").strip()) or None
@@ -7963,6 +8001,11 @@ def _import_inventory(request: Request, filename: str | None, content: bytes):
 
         # Validate document_type
         doc_type = normalize_document_type(doc_payload.get("document_type"))
+        try:
+            _require_inventory_history_write(request, {"document_type": doc_type}, action="import")
+        except HTTPException:
+            wb.close()
+            raise
         doc_payload["document_type"] = doc_type
         if doc_type == "进货订单":
             purchase_order_rows.append({

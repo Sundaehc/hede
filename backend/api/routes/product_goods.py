@@ -13,6 +13,7 @@ import re
 from sqlalchemy import Date, Text, and_, case, cast, column, delete, desc, exists, false, func, inspect, literal, or_, select, values
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from api.page_access import feature_access
 from api.product_goods_cache import (
     clear_product_goods_cache,
     get_product_goods_cache,
@@ -1584,6 +1585,8 @@ def get_factory_channel_dashboard(
     cache_bust: str | None = None,
 ):
     """Aggregate seasonal factory styles and sales by traditional, live and clearance channels."""
+    user = getattr(request.state, "current_user", None)
+    show_details = feature_access(user, "/factory-channel-dashboard", "detail") != "deny"
     if brand not in PRODUCT_TABLES:
         raise HTTPException(status_code=400, detail=f"Invalid brand: {brand}")
     if date_start is not None and date_end is not None and date_start > date_end:
@@ -1608,7 +1611,7 @@ def get_factory_channel_dashboard(
     cache_key = (*cache_context, sales_year, *cache_filters)
     cached = None if cache_bust else get_product_goods_cache(cache_key)
     if cached is not None:
-        return cached
+        return cached if show_details else {**cached, "seasons": []}
 
     product_table = PRODUCT_TABLES[brand]
     with repository.engine.connect() as connection:
@@ -1860,7 +1863,7 @@ def get_factory_channel_dashboard(
     set_product_goods_cache((*cache_context, selected_sales_year, *cache_filters), payload)
     if selected_sales_year == latest_sales_year:
         set_product_goods_cache((*cache_context, None, *cache_filters), payload)
-    return payload
+    return payload if show_details else {**payload, "seasons": []}
 
 
 def _resolve_jst_product_code(
@@ -3886,6 +3889,11 @@ def update_product_goods(request: Request, product_id: int, body: ProductGoodsUp
         },
     )
     return {"message": "Product goods fields updated"}
+
+
+@router.get("/product-goods/export-access")
+def product_goods_export_access():
+    return {"allowed": True}
 
 
 @router.post("/product-goods/export-log")

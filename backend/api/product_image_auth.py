@@ -11,7 +11,7 @@ from storage.product_image_tokens import TOKEN_PREFIX, is_active_token
 
 
 _IMAGE_URL_PREFIX = "/images/serve/"
-_ALLOWED_IMAGE = re.compile(r"/images/serve/(cbanner_womens|smiley)/([^/\\\x00-\x1f\x7f]{1,200})\.jpg")
+_ALLOWED_IMAGE = re.compile(r"/images/serve/(cbanner_mens|cbanner_womens|smiley)/([^/\\\x00-\x1f\x7f]{1,200})\.jpg")
 _BEARER = re.compile(r"(?i:Bearer) +(" + re.escape(TOKEN_PREFIX) + r"[A-Za-z0-9_-]{43})")
 _TOKEN_MARKER = re.compile(r"\b" + re.escape(TOKEN_PREFIX), re.IGNORECASE)
 _NO_STORE = {"Cache-Control": "no-store"}

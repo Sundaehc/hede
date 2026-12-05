@@ -40,13 +40,14 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { useAuth } from "@/components/auth/auth-provider"
+import { canUseFeature } from "@/lib/feature-access"
 import { SortableColumnLabel } from "@/components/inventory-admin/sortable-column-label"
 import { OperationLogDialog } from "@/components/operation-log-dialog"
 import { Input } from "@/components/ui/input"
 import { DatePicker } from "@/components/ui/date-picker"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { BRANDS, type BrandKey } from "@/lib/brands"
-import { ApiError, downloadBlob, getFineTableSnapshotByDate, listFineTable, listFineTableFilterOptions, logFineTableExport, type FineTableFilter, type FineTableFilterField, type FineTableFilterOption, type FineTableFilterOptionsResponse, type FineTableSort } from "@/lib/api"
+import { ApiError, downloadBlob, getFineTableSnapshotByDate, listFineTable, listFineTableFilterOptions, logFineTableExport, requestPageExportAccess, type FineTableFilter, type FineTableFilterField, type FineTableFilterOption, type FineTableFilterOptionsResponse, type FineTableSort } from "@/lib/api"
 import type { FineTableItem, FineTableResponse, FineTableSnapshotResponse, ProductListItem } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -1519,7 +1520,7 @@ function getCachedFineTablePage(cache: Map<string, FineTablePageCacheEntry>, key
 }
 
 export function FineTablePage() {
-  const { hasPermission } = useAuth()
+  const { hasPermission, user } = useAuth()
   const [brand, setBrand] = useSessionQueryState<FineTableBrandKey>("fine-table:brand", DEFAULT_FINE_TABLE_BRAND)
   const [appliedRouteContext, setAppliedRouteContext] = useSessionQueryState("fine-table:routeContext", "")
   const routeContextInitializedRef = useRef(false)
@@ -1575,7 +1576,7 @@ export function FineTablePage() {
   const pageCacheRef = useRef(fineTablePageCache)
 
   const maxHistoryDate = getMaxHistoryDate()
-  const canExportFineTable = hasPermission("fine_table.export")
+  const canExportFineTable = canUseFeature(user, "/fine-table", "export", hasPermission("fine_table.export"))
 
   useEffect(() => {
     if (routeContextInitializedRef.current) return
@@ -2060,6 +2061,7 @@ export function FineTablePage() {
             snapshotDate: historyDate,
             page: pageToLoad,
             pageSize: EXPORT_PAGE_SIZE,
+            purpose: "export",
             query: query || undefined,
             skuPrefix: skuPrefix || undefined,
             filters: filters.length ? filters : undefined,
@@ -2069,6 +2071,7 @@ export function FineTablePage() {
             brand,
             page: pageToLoad,
             pageSize: EXPORT_PAGE_SIZE,
+            purpose: "export",
             query: query || undefined,
             skuPrefix: skuPrefix || undefined,
             filters: filters.length ? filters : undefined,
@@ -2114,6 +2117,8 @@ export function FineTablePage() {
       const excelRows = buildFineTableExcelRows(rowsForExport, visibleColumns)
       const brandLabel = FINE_TABLE_BRANDS.find((item) => item.key === brand)?.label ?? "商品"
       const filename = `${brandLabel}_商品精细表_${timestampForFilename(new Date())}.xlsx`
+      await requestPageExportAccess("fine-table", signal)
+      signal.throwIfAborted()
       await downloadFineTableExcel(filename, excelRows, signal)
       void logFineTableExport({
         brand,
@@ -2226,10 +2231,10 @@ export function FineTablePage() {
                 <RefreshCw className="h-4 w-4" />
                 刷新
               </Button>
-              <Button variant="outline" className="h-8 px-3 text-xs font-semibold" onClick={() => setOperationLogOpen(true)}>
+              {canUseFeature(user, "/fine-table", "logs", true) && <Button variant="outline" className="h-8 px-3 text-xs font-semibold" onClick={() => setOperationLogOpen(true)}>
                 <History className="h-4 w-4" />
                 操作日志
-              </Button>
+              </Button>}
               {canExportFineTable ? (
                 <Button variant="outline" className="h-8 px-3 text-xs font-semibold" onClick={handleExport} disabled={isExporting || isLoading}>
                   <Download className="h-4 w-4" />

@@ -30,12 +30,16 @@ def business_today() -> date:
     return datetime.now(SHANGHAI_TIMEZONE).date()
 
 
-def refresh_images(settings, repository, *, brand=None, overwrite=False, skip_us3=False, force_us3=False, dry_run_us3=False) -> dict:
+def refresh_images(
+    settings, repository, *, brand=None, overwrite=False, skip_us3=False,
+    force_us3=False, dry_run_us3=False, repair_broken=False,
+) -> dict:
     result = run_product_image_refresh(
         settings=settings,
         repository=repository,
         brand=brand,
         overwrite=overwrite,
+        repair_broken=repair_broken,
     )
     if not result.get("accepted", True):
         print("[WAIT] product image refresh is already running")
@@ -49,6 +53,12 @@ def refresh_images(settings, repository, *, brand=None, overwrite=False, skip_us
             f"[{brand_key}] scanned={brand_result['scanned']} "
             f"matched={brand_result['matched']} updated={brand_result['updated']} missing={brand_result['missing']}"
         )
+        if "broken" in brand_result:
+            print(
+                f"[{brand_key}] broken={brand_result['broken']} relinked={brand_result['relinked']} "
+                f"broken_remaining={brand_result['broken_remaining']} path_unverified={brand_result['path_unverified']} "
+                f"copy_failures={brand_result['copy_failures']}"
+            )
 
     print(result.get("message", "Done."))
     sync_result = None
@@ -92,7 +102,7 @@ def run_daily_refresh(settings, statuses, business_date: date) -> int:
                 print(f"[FAILED] configured image directory is unavailable: {image_brand}")
                 raise RuntimeError("图片共享目录不可访问")
         repository = ProductRepository(settings.database_url)
-        result = refresh_images(settings, repository)
+        result = refresh_images(settings, repository, repair_broken=True)
         if business_today() != business_date:
             print("[FAILED] image refresh crossed midnight; retry with the new business date")
             raise RuntimeError("图片同步跨日，不能标记当天成功")

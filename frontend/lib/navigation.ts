@@ -234,6 +234,7 @@ export function getVisibleNavigation(
 
 export function isPageAccessDenied(user: AuthUser, pathname: string) {
   if (user.role_code === "super_admin" || !user.page_access) return false
+  if (pathname === "/account-settings") return user.page_access[pathname] === "deny"
   const page = NAV_ITEMS.flatMap((group) => group.items)
     .find((item) => pathname === item.href || pathname.startsWith(item.href + "/"))
   if (!page || !user.page_access[page.href]) return false

@@ -5,10 +5,13 @@
 取图仅允许以下 HTTPS 请求，`{货号}` 取只读 MCP 商品档案中的 `sku`，作为单个 URL 路径段编码：
 
 ```text
+GET https://platform.hedespace.com/api/images/serve/cbanner_mens/{货号}.jpg
 GET https://platform.hedespace.com/api/images/serve/cbanner_womens/{货号}.jpg
 GET https://platform.hedespace.com/api/images/serve/smiley/{货号}.jpg
 Authorization: Bearer <商品图片服务令牌>
 ```
+
+当前开放千百度男鞋（`cbanner_mens`）、千百度女鞋（`cbanner_womens`）和笑脸（`smiley`）。千百度男鞋加入后，原有有效令牌可继续使用。
 
 令牌独立于中台账号和 MCP。服务端先按品牌和货号查有效商品档案，只下载档案关联的图片。URL 末尾的 `.jpg` 是接口约定，实际内容格式以响应的 `Content-Type` 为准。没有有效令牌返回 `401`，带服务令牌访问其他方法、品牌或接口返回 `403`，档案或图片不存在时返回 `404`。
 
@@ -24,6 +27,6 @@ uv run python -m product_image_token_admin list
 uv run python -m product_image_token_admin revoke <令牌ID>
 ```
 
-上线验收：对 `cbanner_womens/RZ954054M02.jpg` 和 `smiley/6362022340600.jpg` 均先查看原接口状态，按上文处理可能的 `307`，确认最终为 `200` 且能解码为图片；再确认无凭证返回 `401`、其他品牌与 `POST` 返回 `403`。撤销验收请用独立的临时令牌，避免影响定时任务。
+上线验收：从千百度男鞋选一款已关联图片的货号，并使用 `cbanner_womens/RZ954054M02.jpg` 和 `smiley/6362022340600.jpg` 各验一款。查看原接口状态，按上文处理可能的 `307`，确认最终为 `200` 且能解码为图片；再确认无凭证返回 `401`、其他品牌与 `POST` 返回 `403`。撤销验收请用独立的临时令牌，避免影响定时任务。
 
 2026-11-21 隔离验收：使用真实档案的只读图片关联、隔离数据库中的临时服务令牌以及真实对象存储。两款均返回 `307 → 200` 且解码为 JPEG，尺寸分别为 `435 × 287`、`1799 × 1014`。项目相关测试 34 项通过，5 项因没有独立的 PostgreSQL 测试库跳过。此验收不代表生产域名已启用服务令牌。

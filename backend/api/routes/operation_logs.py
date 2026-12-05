@@ -3,7 +3,8 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from api.operation_log_utils import localize_mcp_token_log_item
-from api.routes.auth import get_current_user_from_request, require_permission, user_has_permission
+from api.page_access import LOG_PAGES, feature_access, require_feature
+from api.routes.auth import get_current_user_from_request, require_permission
 from api.product_cost_access import redact_product_cost_log_item, user_can_view_product_cost
 from storage.inventory_price_log_details import enrich_legacy_purchase_price_logs
 
@@ -44,13 +45,13 @@ def list_operation_logs(
     permission = MODULE_PERMISSIONS.get(module)
     if permission is None:
         raise HTTPException(status_code=400, detail="日志模块无效")
-    if isinstance(permission, tuple):
-        user = get_current_user_from_request(request)
-        if user is None:
-            raise HTTPException(status_code=401, detail="未登录")
-        if not any(user_has_permission(user, item) for item in permission):
-            raise HTTPException(status_code=403, detail="权限不足")
-    else:
+    page = LOG_PAGES[module]
+    user = get_current_user_from_request(request)
+    if user is None:
+        raise HTTPException(status_code=401, detail="未登录")
+    request.state.current_user = user
+    require_feature(request, page, "logs")
+    if feature_access(user, page, "logs") != "allow":
         user = require_permission(request, permission)
     if module == "product_tag":
         role_code = str(user.get("role_code") or "").strip()

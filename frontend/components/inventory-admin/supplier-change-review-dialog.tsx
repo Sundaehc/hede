@@ -173,7 +173,7 @@ export function SupplierChangeReviewDialog({
           <div className="min-w-0 flex-1 space-y-1">
             <DialogTitle>供应商变更审核</DialogTitle>
             <DialogDescription className="text-xs leading-5 sm:text-sm">
-              供应商已有费用单据时，资料变更须由商品组或超级管理员审核通过后生效。
+              供应商已有费用单据时，资料变更须由有审批权限的账号审核通过后生效。
             </DialogDescription>
           </div>
           <DialogClose

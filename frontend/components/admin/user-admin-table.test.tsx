@@ -90,10 +90,35 @@ test("saves page access for just the selected account and reopens its saved sett
   const openAccess = table.getByRole("button", { name: "设置 陈杰 的页面权限" })
   await actor.click(openAccess)
   let dialog = within(screen.getByRole("dialog", { name: "页面权限 · 陈杰" }))
-  const settings = { "/inventory": "allow", "/purchase-orders": "deny" }
+  const settings = {
+    "/inventory": "allow",
+    "/purchase-orders": "deny",
+    "/inventory:export": "allow",
+    "/inventory:edit": "deny",
+    "/suppliers:review": "allow",
+    "/products:price_export": "deny",
+    "/purchase-orders:print": "deny",
+    "/scheduled-tasks:history": "deny",
+  }
   mocks.updatePageAccess.mockResolvedValue({ item: { ...users[0], page_access: settings } })
   await actor.selectOptions(dialog.getByRole("combobox", { name: "经营历程" }), "allow")
   await actor.selectOptions(dialog.getByRole("combobox", { name: "采购单管理" }), "deny")
+  await actor.click(dialog.getByLabelText("商品信息档案功能权限"))
+  await actor.selectOptions(dialog.getByRole("combobox", { name: "商品信息档案 · 物价导出" }), "deny")
+  await actor.click(dialog.getByLabelText("采购单管理功能权限"))
+  await actor.selectOptions(dialog.getByRole("combobox", { name: "采购单管理 · 打印标签" }), "deny")
+  await actor.click(dialog.getByLabelText("定时任务功能权限"))
+  await actor.selectOptions(dialog.getByRole("combobox", { name: "定时任务 · 查看历史详情" }), "deny")
+  await actor.click(dialog.getByLabelText("经营历程功能权限"))
+  await actor.selectOptions(dialog.getByRole("combobox", { name: "经营历程 · 导出" }), "allow")
+  await actor.selectOptions(dialog.getByRole("combobox", { name: "经营历程 · 编辑" }), "deny")
+  await actor.click(dialog.getByLabelText("供应商管理功能权限"))
+  await actor.selectOptions(dialog.getByRole("combobox", { name: "供应商管理 · 审批变更" }), "allow")
+  const search = dialog.getByRole("textbox", { name: "搜索页面或功能" })
+  await actor.type(search, "打印标签")
+  expect(dialog.getByRole("combobox", { name: "采购单管理 · 打印标签" })).toHaveValue("deny")
+  expect(dialog.queryByRole("combobox", { name: "经营历程" })).not.toBeInTheDocument()
+  await actor.clear(search)
   await actor.click(dialog.getByRole("button", { name: "保存权限" }))
   expect(mocks.updatePageAccess).toHaveBeenCalledExactlyOnceWith(1, settings, {})
   await screen.findByText("页面权限已保存")
@@ -102,6 +127,9 @@ test("saves page access for just the selected account and reopens its saved sett
   dialog = within(screen.getByRole("dialog", { name: "页面权限 · 陈杰" }))
   expect(dialog.getByRole("combobox", { name: "经营历程" })).toHaveValue("allow")
   expect(dialog.getByRole("combobox", { name: "采购单管理" })).toHaveValue("deny")
+  await actor.click(dialog.getByLabelText("经营历程功能权限"))
+  expect(dialog.getByRole("combobox", { name: "经营历程 · 导出" })).toHaveValue("allow")
+  expect(dialog.getByRole("combobox", { name: "经营历程 · 编辑" })).toHaveValue("deny")
   expect(mocks.updateUser).not.toHaveBeenCalled()
 })
 

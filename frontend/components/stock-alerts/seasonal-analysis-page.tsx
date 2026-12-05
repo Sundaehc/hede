@@ -1,5 +1,7 @@
 "use client"
 
+import { useFeatureAccess } from "@/components/auth/feature-access-context"
+
 import { useEffect, useRef, useState } from "react"
 import {
   Archive,
@@ -245,6 +247,7 @@ function SalesTrend({ rows }: { rows: SeasonalResponse["trend"] }) {
 }
 
 export function SeasonalAnalysisPage() {
+  const canViewDetail = useFeatureAccess("/stock-alerts/seasonal-analysis")("detail")
   const [filters, setFilters] = useSessionQueryState<SeasonalFilters>(
     "seasonal-analysis:filters",
     defaults()
@@ -1043,7 +1046,7 @@ export function SeasonalAnalysisPage() {
                         <div className="min-w-0 flex-1">
                           <button
                             type="button"
-                            disabled={!data}
+                            disabled={!data || !canViewDetail}
                             onClick={() => setReviewId(item.id)}
                             aria-label={`复盘 ${item.sku}`}
                             className="cursor-pointer rounded-sm font-medium text-primary underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:text-foreground"
@@ -1075,7 +1078,7 @@ export function SeasonalAnalysisPage() {
                       ) : (
                         <button
                           type="button"
-                          disabled={!data}
+                          disabled={!data || !canViewDetail}
                           onClick={() => setReviewId(item.id)}
                           aria-label={`查看 ${item.sku} 本季进货明细，共 ${number(item.inbound_quantity)} 双`}
                           className="cursor-pointer rounded-sm text-primary underline decoration-primary/40 underline-offset-4 outline-none hover:decoration-current focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:text-foreground"
@@ -1171,7 +1174,7 @@ export function SeasonalAnalysisPage() {
           </div>
         </div>
       </section>
-      {review && data && (
+      {canViewDetail && review && data && (
         <SeasonalItemReviewDialog
           key={`${filters.brand}-${filters.year}-${filters.quarter}-${review.id}`}
           item={review}

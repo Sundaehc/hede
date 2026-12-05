@@ -18,6 +18,7 @@ import {
   Truck,
 } from "lucide-react"
 import { useAuth } from "@/components/auth/auth-provider"
+import { canUseFeature } from "@/lib/feature-access"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select } from "@/components/ui/select"
@@ -72,8 +73,9 @@ function MinimumLabel({ summary }: { summary: SupplierReplenishmentSummary }) {
 }
 
 export function ReplenishmentPage() {
-  const { hasPermission } = useAuth()
-  const canManage = hasPermission("product.manage")
+  const { hasPermission, user } = useAuth()
+  const canManage = canUseFeature(user, "/stock-alerts/replenishment", "rules", hasPermission("product.manage"))
+  const canViewDetail = canUseFeature(user, "/stock-alerts/overview", "detail", true)
   const [filters, setFilters] = useSessionQueryState<ReplenishmentFilters>(
     "stock-alerts:replenishment:filters",
     DEFAULT_FILTERS
@@ -565,6 +567,7 @@ export function ReplenishmentPage() {
                             type="button"
                             className="font-mono font-medium break-all text-primary hover:underline"
                             onClick={() => setPortfolioItem(item.id)}
+                            disabled={!canViewDetail}
                           >
                             {item.sku}
                           </button>
@@ -848,12 +851,12 @@ export function ReplenishmentPage() {
           </p>
         </div>
       </details>
-      {portfolioItem !== null && (
+      {canViewDetail && portfolioItem !== null && (
         <StockPortfolioDetail
           key={`${filters.brand}/${portfolioItem}`}
           brand={filters.brand}
           productId={portfolioItem}
-          manager={canManage}
+          manager={canUseFeature(user, "/stock-alerts/overview", "edit", hasPermission("product.manage"))}
           onClose={() => setPortfolioItem(null)}
           onChanged={() => setRevision((value) => value + 1)}
         />

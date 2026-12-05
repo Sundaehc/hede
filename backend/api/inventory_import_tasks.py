@@ -215,6 +215,12 @@ def _run_import(tasks, task_id, run_import, request, filename, form, content):
             return
         heartbeat.start()
         logger.info("Inventory import task %s started: user=%s filename=%s", task_id, task_user_id(request), filename)
+        auth_repository = getattr(request.app.state, "auth_repository", None)
+        if auth_repository is not None and (user_id := task_user_id(request)) is not None:
+            current_user = auth_repository.get_user(user_id)
+            if not current_user or current_user.get("status") != "active":
+                raise HTTPException(403, "账号已停用或不存在，无法导入")
+            request.state.current_user = current_user
         run_import(request, filename, form, content, task_id=task_id)
         row = tasks.get(task_id, task_user_id(request))
         if row is None or row["status"] != "succeeded":
