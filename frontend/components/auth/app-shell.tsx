@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation"
 
 import { SidebarNav } from "@/components/sidebar-nav"
 import { useAuth } from "@/components/auth/auth-provider"
+import { FeishuBindingDialog } from "@/components/auth/feishu-binding-dialog"
 import { PageTabs } from "@/components/auth/page-tabs"
 import { SessionQueryProvider } from "@/lib/session-query-state"
 import { SessionScrollRestoration } from "@/lib/session-scroll-restoration"
@@ -34,13 +35,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       router.replace("/login")
       return
     }
-    if (user && isAuthPage) {
+    if (user && isAuthPage && !user.feishu_binding) {
       router.replace(getDefaultPage(user))
     }
   }, [isAuthPage, loading, router, user])
 
   useEffect(() => {
-    if (user && pathname === "/products" && pageDenied) router.replace(getDefaultPage(user))
+    if (user && !user.feishu_binding && pathname === "/products" && pageDenied) router.replace(getDefaultPage(user))
   }, [pageDenied, pathname, router, user])
 
   if (loading && !isAuthPage) {
@@ -49,6 +50,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         正在验证登录状态...
       </div>
     )
+  }
+
+  if (user?.feishu_binding) {
+    return <main className="min-h-svh bg-muted/40"><FeishuBindingDialog key={user.id} binding={user.feishu_binding} /></main>
   }
 
   if (isAuthPage) {

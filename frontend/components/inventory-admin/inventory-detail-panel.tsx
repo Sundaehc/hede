@@ -1927,7 +1927,7 @@ export function InventoryDetailPanel({
                       placeholder="商品档案未填写备注"
                       aria-describedby="detail-purchase-remark-help"
                     />
-                    <p id="detail-purchase-remark-help" className="text-xs text-muted-foreground">来自商品信息档案，请在商品档案中修改。</p>
+                    <p id="detail-purchase-remark-help" className="text-xs text-muted-foreground">已关联商品的备注、工厂货号、材质和鞋盒规格由商品信息档案维护。</p>
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="detail-image-code">图片</Label>
@@ -1943,6 +1943,7 @@ export function InventoryDetailPanel({
                     <Input
                       id="detail-factory-code"
                       value={formData.factory_code || ""}
+                      readOnly={Boolean(formData.product_identity_id)}
                       onChange={(e) => setFormData((prev) => ({ ...prev, factory_code: e.target.value }))}
                       placeholder="工厂货号"
                     />
@@ -1976,23 +1977,23 @@ export function InventoryDetailPanel({
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="detail-upper-material">鞋面材质</Label>
-                    <Input id="detail-upper-material" value={formData.upper_material || ""} onChange={(e) => setFormData((prev) => ({ ...prev, upper_material: e.target.value }))} />
+                    <Input id="detail-upper-material" value={formData.upper_material || ""} readOnly={Boolean(formData.product_identity_id)} onChange={(e) => setFormData((prev) => ({ ...prev, upper_material: e.target.value }))} />
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="detail-lining-material">内里材质</Label>
-                    <Input id="detail-lining-material" value={formData.lining_material || ""} onChange={(e) => setFormData((prev) => ({ ...prev, lining_material: e.target.value }))} />
+                    <Input id="detail-lining-material" value={formData.lining_material || ""} readOnly={Boolean(formData.product_identity_id)} onChange={(e) => setFormData((prev) => ({ ...prev, lining_material: e.target.value }))} />
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="detail-outsole-material">大底材质</Label>
-                    <Input id="detail-outsole-material" value={formData.outsole_material || ""} onChange={(e) => setFormData((prev) => ({ ...prev, outsole_material: e.target.value }))} />
+                    <Input id="detail-outsole-material" value={formData.outsole_material || ""} readOnly={Boolean(formData.product_identity_id)} onChange={(e) => setFormData((prev) => ({ ...prev, outsole_material: e.target.value }))} />
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="detail-insole-material">鞋垫材质</Label>
-                    <Input id="detail-insole-material" value={formData.insole_material || ""} onChange={(e) => setFormData((prev) => ({ ...prev, insole_material: e.target.value }))} />
+                    <Input id="detail-insole-material" value={formData.insole_material || ""} readOnly={Boolean(formData.product_identity_id)} onChange={(e) => setFormData((prev) => ({ ...prev, insole_material: e.target.value }))} />
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="detail-shoe-box-spec">鞋盒规格</Label>
-                    <Input id="detail-shoe-box-spec" value={formData.shoe_box_spec || ""} onChange={(e) => setFormData((prev) => ({ ...prev, shoe_box_spec: e.target.value }))} />
+                    <Input id="detail-shoe-box-spec" value={formData.shoe_box_spec || ""} readOnly={Boolean(formData.product_identity_id)} onChange={(e) => setFormData((prev) => ({ ...prev, shoe_box_spec: e.target.value }))} />
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="detail-execution-standard">执行标准</Label>

@@ -12,7 +12,8 @@ from api.page_access import (
     inventory_history_action, is_page_data_read, is_shared_page_read, page_access,
 )
 from api.supplier_review_permissions import may_review_supplier_changes
-from api.routes.auth import get_current_user_from_request, user_has_permission
+from api.routes.auth import get_current_user_from_request, requires_feishu_binding, user_has_permission
+from api.routes.feishu_offboarding import FEISHU_EVENTS_PATH
 
 
 PUBLIC_PATHS = (
@@ -118,6 +119,8 @@ async def auth_middleware(request: Request, call_next):
         return await call_next(request)
 
     path = request.url.path
+    if request.method == "POST" and path == FEISHU_EVENTS_PATH:
+        return await call_next(request)
     if any(path == public or path.startswith(public + "/") for public in PUBLIC_PATHS):
         return await call_next(request)
     if path == "/export" and len(request.query_params.getlist("mode")) > 1:
@@ -132,6 +135,12 @@ async def auth_middleware(request: Request, call_next):
         if not await run_in_threadpool(repository.has_users):
             return await call_next(request)
         return JSONResponse({"detail": "未登录"}, status_code=401)
+
+    if requires_feishu_binding(user) and (request.method, path) not in {("GET", "/auth/me"), ("POST", "/auth/logout")}:
+        return JSONResponse(
+            {"detail": "请先绑定飞书后再使用中台功能", "code": "feishu_binding_required"},
+            status_code=403, headers={"Cache-Control": "no-store"},
+        )
 
     page = api_page(request) if user.get("page_access") else None
     override = page_access(user, page) if page else None

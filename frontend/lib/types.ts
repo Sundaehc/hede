@@ -16,6 +16,7 @@ export type AuthUser = {
   permissions: string[]
   page_access?: PageAccessSettings
   feishu_bound?: boolean
+  feishu_binding?: { origin: string; allowed: boolean }
   avatar_url?: string | null
   created_at?: string | null
   updated_at?: string | null

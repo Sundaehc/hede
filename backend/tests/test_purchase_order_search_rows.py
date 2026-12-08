@@ -21,14 +21,14 @@ from storage.inventory_repository import InventoryRepository
 @pytest.mark.parametrize("mode", ["summary", "size_rows"])
 def test_purchase_color_filter_applies_to_all_pages_selection_and_export(monkeypatch, mode):
     repository = Mock()
-    repository.list_records.return_value = {"items": [_record(), {**_record(), "id": 11}]}
+    repository.list_records.return_value = {"items": [_record(), {**_record(), "id": 11}], "total": 2}
     repository.list_record_ids.return_value = [10, 11]
     repository.list_matching_details_for_documents.return_value = [
         _detail(1, "01", {"220": "1"}),
         _detail(2, "02", {"220": "2", "225": "1"}),
         {**_detail(3, "", {"220": "3"}), "document_id": 11, "color_name": "", "color_spec": "白色"},
     ]
-    monkeypatch.setattr("api.routes.inventory.enrich_purchase_product_remarks", Mock())
+    monkeypatch.setattr("api.routes.inventory.enrich_purchase_archive_fields", Mock())
     monkeypatch.setattr("api.routes.inventory._load_supplier_export_lookup", Mock(return_value={}))
     app = FastAPI()
     app.state.inventory_repository = repository

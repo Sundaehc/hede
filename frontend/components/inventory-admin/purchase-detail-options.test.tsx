@@ -127,16 +127,23 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
-test("purchase remarks display the archive value read-only, including long remarks", async () => {
+test("linked purchase details show archive remarks and materials as read-only", async () => {
   const remark = "外箱注明商品货号，鞋垫增加防磨条，左右脚分别包装并附上说明。"
-  detailsMock.mockResolvedValue({ items: [{ ...details[0], remark }], total: 1, page: 1, page_size: 100 })
+  detailsMock.mockResolvedValue({
+    items: [{ ...details[0], product_identity_id: 1, remark, extra_fields: { insole_material: "猪皮" } }],
+    total: 1,
+    page: 1,
+    page_size: 100,
+  })
   render(panel())
   await screen.findByText(remark)
   await userEvent.click(screen.getByRole("button", { name: "编辑明细" }))
   const input = screen.getByRole("textbox", { name: "商品备注" })
   expect(input).toHaveValue(remark)
   expect(input).toHaveAttribute("readonly")
-  expect(screen.getByText("来自商品信息档案，请在商品档案中修改。")).toBeInTheDocument()
+  const insole = screen.getByRole("textbox", { name: "鞋垫材质" })
+  expect(insole).toHaveValue("猪皮")
+  expect(insole).toHaveAttribute("readonly")
 })
 
 test("shows the archive product name in the purchase detail table", async () => {

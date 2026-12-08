@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -13,13 +13,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from api.feishu_config import feishu_config
 from api.operation_log_utils import (
     USER_FIELD_LABELS,
     build_changed_fields,
     summarize_changes,
     write_operation_log,
 )
-from api.page_access import ACCESS_LABELS, FEATURE_LABELS, require_feature
+from api.page_access import ACCESS_LABELS, FEATURE_LABELS, feature_access, page_access, require_feature
 from storage.auth_repository import SESSION_COOKIE_NAME, SESSION_MAX_AGE_SECONDS
 
 
@@ -56,6 +57,7 @@ router = APIRouter(prefix="/auth", route_class=AuthRoute)
 
 DepartmentCode = str
 StatusCode = Literal["active", "disabled"]
+PageAccessSettings = Annotated[dict[str, Literal["allow", "deny"]], Field(max_length=len(ACCESS_LABELS))]
 PageTabPath = Literal[
     "/products", "/fine-table", "/product-goods", "/factory-channel-dashboard",
     "/purchase-orders", "/purchase-order-details", "/inventory", "/inventory-purchase-details", "/inventory-sales-details", "/suppliers",
@@ -92,8 +94,8 @@ class AdminUserUpdateRequest(BaseModel):
 class AdminPageAccessRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    settings: dict[str, Literal["allow", "deny"]] = Field(max_length=len(ACCESS_LABELS))
-    expected: dict[str, Literal["allow", "deny"]] = Field(max_length=len(ACCESS_LABELS))
+    settings: PageAccessSettings
+    expected: PageAccessSettings
 
 
 class AdminUserCreateRequest(BaseModel):
@@ -105,20 +107,54 @@ class AdminUserCreateRequest(BaseModel):
     department_code: DepartmentCode
     role_code: str
     status: StatusCode = "active"
+    page_access: PageAccessSettings = Field(default_factory=dict)
+
+
+def validate_page_access_keys(*settings: PageAccessSettings) -> None:
+    if any(item.keys() - ACCESS_LABELS.keys() for item in settings):
+        raise HTTPException(400, "包含不可配置的页面或功能")
+
+
+def page_access_changes(before: Mapping[str, str], after: Mapping[str, str]) -> list[dict[str, object]]:
+    changes = []
+    for key, label in ACCESS_LABELS.items():
+        if before.get(key) == after.get(key):
+            continue
+        display = {None: "沿用默认", "allow": "允许使用", "deny": "禁止使用"} if key in FEATURE_LABELS else {
+            None: "沿用默认", "allow": "允许访问", "deny": "禁止访问",
+        }
+        changes.append({
+            "field": key, "label": label, "before": display.get(before.get(key), "沿用默认"),
+            "after": display[after.get(key)],
+        })
+    return changes
 
 
 def sanitize_user(user: dict[str, object]) -> dict[str, object]:
     return {key: value for key, value in user.items() if key not in {"password", "password_hash"}}
 
 
+def requires_feishu_binding(user: Mapping[str, object]) -> bool:
+    exempt = user.get("username") == "hede" and user.get("role_code") == "super_admin"
+    return user.get("feishu_bound") is False and not exempt
+
+
+def can_bind_feishu(user: Mapping[str, object]) -> bool:
+    if requires_feishu_binding(user):
+        # The mandatory binding dialog is independent of access to account settings.
+        return page_access(user, "/account-settings:feishu") != "deny"
+    return feature_access(user, "/account-settings", "feishu") != "deny"
+
+
 def current_user_profile(request: Request, user: dict[str, object]) -> dict[str, object]:
     profile = sanitize_user(user)
-    settings = getattr(request.app.state, "settings", None)
-    app_id = getattr(settings, "feishu_app_id", "")
-    tenant = getattr(settings, "feishu_tenant_key", "")
-    if app_id and tenant:
+    config = feishu_config(getattr(request.app.state, "settings", None))
+    if config is not None:
         repository = request.app.state.auth_repository
-        profile["avatar_url"] = repository.feishu_avatar_url(app_id, tenant, int(user["id"]))
+        if "feishu_bound" not in profile:
+            profile.update(repository.feishu_binding_profile(config.app_id, config.tenant_key, int(user["id"])))
+        if requires_feishu_binding(profile):
+            profile["feishu_binding"] = {"origin": config.origin, "allowed": can_bind_feishu(profile)}
     return profile
 
 
@@ -163,7 +199,11 @@ def get_current_user_from_request(request: Request) -> dict[str, object] | None:
     if user is not None:
         return user
     repository = request.app.state.auth_repository
-    return repository.get_user_by_session(request.cookies.get(SESSION_COOKIE_NAME))
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    config = feishu_config(getattr(request.app.state, "settings", None))
+    if config is None:
+        return repository.get_user_by_session(token)
+    return repository.get_user_by_session(token, feishu_app=(config.app_id, config.tenant_key))
 
 
 def session_cookie_is_secure(request: Request) -> bool:
@@ -207,10 +247,13 @@ def login(request: Request, response: Response, body: LoginRequest):
     if user is None:
         raise HTTPException(status_code=401, detail="用户名或密码错误")
 
-    token, _expires_at = repository.create_session(
+    session = repository.create_session(
         int(user["id"]), ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )
+    if session is None:
+        raise HTTPException(status_code=401, detail="账号已停用")
+    token, _expires_at = session
     set_session_cookie(response, token, secure=session_cookie_is_secure(request))
     return {"user": current_user_profile(request, user), "message": "登录成功"}
 
@@ -307,13 +350,19 @@ def admin_create_user(request: Request, body: AdminUserCreateRequest):
     require_feature(request, "/admin", "create")
     repository = request.app.state.auth_repository
 
-    payload = body.model_dump()
+    payload = body.model_dump(exclude={"page_access"})
     payload["username"] = body.username.strip()
     payload["display_name"] = body.display_name.strip()
     payload["department_code"] = body.department_code.strip()
     payload["role_code"] = body.role_code.strip()
     if payload["role_code"] == "super_admin" and actor.get("role_code") != "super_admin":
         raise HTTPException(403, "只有超级管理员可以创建超级管理员账号")
+    if body.page_access:
+        if actor.get("role_code") != "super_admin":
+            raise HTTPException(403, "只有超级管理员可以设置页面权限")
+        if payload["role_code"] == "super_admin":
+            raise HTTPException(403, "超级管理员拥有全部页面权限")
+        validate_page_access_keys(body.page_access)
 
     if len(str(payload["username"])) < 2:
         raise HTTPException(status_code=400, detail="账号至少需要 2 个字符")
@@ -343,7 +392,7 @@ def admin_create_user(request: Request, body: AdminUserCreateRequest):
         raise HTTPException(status_code=400, detail="所选角色不属于该部门")
 
     try:
-        user = repository.create_user(payload, first_user_is_admin=False)
+        user = repository.create_user(payload, first_user_is_admin=False, page_access=body.page_access)
     except IntegrityError as exc:
         raise HTTPException(status_code=409, detail="该账号已存在") from exc
     except ValueError as exc:
@@ -352,6 +401,7 @@ def admin_create_user(request: Request, body: AdminUserCreateRequest):
     after_log = user_log_payload(user)
     after_log["password"] = "已设置"
     changes = build_changed_fields({}, after_log, USER_FIELD_LABELS)
+    changes.extend(page_access_changes({}, body.page_access))
     label = user_entity_label(user)
     write_operation_log(
         request,
@@ -414,8 +464,7 @@ def admin_update_page_access(request: Request, user_id: int, body: AdminPageAcce
     actor = require_permission(request, "system.admin")
     if actor.get("role_code") != "super_admin":
         raise HTTPException(403, "只有超级管理员可以修改页面权限")
-    if (body.settings.keys() | body.expected.keys()) - ACCESS_LABELS.keys():
-        raise HTTPException(400, "包含不可配置的页面或功能")
+    validate_page_access_keys(body.settings, body.expected)
     request.state.current_user = actor
     try:
         result = request.app.state.auth_repository.update_user_page_access(user_id, body.settings, body.expected)
@@ -427,17 +476,7 @@ def admin_update_page_access(request: Request, user_id: int, body: AdminPageAcce
         raise HTTPException(404, "用户不存在")
     before, user = result
     label = user_entity_label(user)
-    changes = []
-    for key, access_label in ACCESS_LABELS.items():
-        if before.get(key) == body.settings.get(key):
-            continue
-        display = {None: "沿用默认", "allow": "允许使用", "deny": "禁止使用"} if key in FEATURE_LABELS else {
-            None: "沿用默认", "allow": "允许访问", "deny": "禁止访问",
-        }
-        changes.append({
-            "field": key, "label": access_label, "before": display.get(before.get(key), "沿用默认"),
-            "after": display[body.settings.get(key)],
-        })
+    changes = page_access_changes(before, body.settings)
     if changes:
         try:
             write_operation_log(

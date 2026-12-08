@@ -71,6 +71,7 @@ class FakeAuthRepository:
         payload: Mapping[str, object],
         *,
         first_user_is_admin: bool = True,
+        page_access: Mapping[str, str] | None = None,
     ) -> dict[str, object]:
         username = str(payload["username"])
         if username in self.users:
@@ -85,6 +86,7 @@ class FakeAuthRepository:
             "role_name": "商品组",
             "status": payload["status"],
             "permissions": ["product.view"],
+            "page_access": dict(page_access or {}),
         }
         self.users[username] = user
         return user
@@ -125,16 +127,52 @@ def user_payload(username: str = "product-user") -> dict[str, str]:
 def test_super_admin_can_create_user_and_creation_is_logged(admin_user_client):
     client, _auth_repository, log_repository = admin_user_client
     client.cookies.set("hede_session", "admin-session")
+    access = {"/inventory": "allow", "/inventory:export": "allow", "/inventory:edit": "deny"}
 
-    response = client.post("/auth/admin/users", json=user_payload())
+    response = client.post("/auth/admin/users", json={**user_payload(), "page_access": access})
 
     assert response.status_code == 201
     assert response.json()["item"]["username"] == "product-user"
+    assert response.json()["item"]["page_access"] == access
     assert "password_hash" not in response.json()["item"]
     assert log_repository.items[0]["action"] == "create"
     assert log_repository.items[0]["entity_label"] == "product-user"
     assert log_repository.items[0]["after_data"]["password"] == "已设置"
+    assert {change["field"]: change["after"] for change in log_repository.items[0]["changed_fields"] if change["field"] in access} == {
+        "/inventory": "允许访问",
+        "/inventory:export": "允许使用",
+        "/inventory:edit": "禁止使用",
+    }
     assert "product-password" not in str(log_repository.items[0])
+
+
+def test_admin_without_super_admin_role_can_create_user_only_with_default_access(admin_user_client):
+    client, repository, _log_repository = admin_user_client
+    repository.sessions["member-session"]["permissions"].append("system.admin")
+    client.cookies.set("hede_session", "member-session")
+
+    response = client.post("/auth/admin/users", json={**user_payload(), "page_access": {"/inventory": "allow"}})
+
+    assert response.status_code == 403
+    assert repository.users == {}
+    assert client.post("/auth/admin/users", json=user_payload()).status_code == 201
+
+
+@pytest.mark.parametrize("patch, status_code", [
+    ({"page_access": {"/inventory:unknown": "allow"}}, 400),
+    ({"page_access": {"/inventory": "always"}}, 422),
+    ({"role_code": "super_admin", "page_access": {"/inventory": "deny"}}, 403),
+])
+def test_invalid_page_access_does_not_create_user(admin_user_client, patch, status_code):
+    client, repository, log_repository = admin_user_client
+    client.cookies.set("hede_session", "admin-session")
+
+    response = client.post("/auth/admin/users", json={**user_payload(), **patch})
+
+    assert response.status_code == status_code
+    assert "product-password" not in response.text
+    assert repository.users == {}
+    assert log_repository.items == []
 
 
 def test_non_admin_cannot_create_user(admin_user_client):

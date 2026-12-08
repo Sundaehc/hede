@@ -1,6 +1,6 @@
 "use client"
 
-import { Suspense, useEffect, useState, type FormEvent } from "react"
+import { Suspense, useEffect, useId, useState, type FormEvent } from "react"
 import { useSearchParams } from "next/navigation"
 import { ArrowUpRight, CircleAlert, CircleCheck, Link2, LoaderCircle, LogIn, RotateCw } from "lucide-react"
 
@@ -18,21 +18,84 @@ const messages: Record<string, string> = {
   failed: "飞书授权未完成，请稍后重试。",
   tenant: "请使用本企业的飞书账号。",
   conflict: "此飞书账号或中台账号已有绑定，请联系管理员核对。",
-  unavailable: "此飞书账号尚未绑定或中台账号已停用。首次使用请先通过中台账号登录，再到个人设置绑定飞书。",
+  unavailable: "此飞书账号尚未绑定或中台账号已停用。首次使用请先通过中台账号登录，再按提示绑定飞书。",
 }
 
-function FeishuResult() {
+function FeishuResultMessage() {
   const result = useSearchParams().get("feishu")
   if (!result || !Object.hasOwn(messages, result)) return null
   const success = result === "bound"
   return <p role={success ? "status" : "alert"} className={success ? "text-sm text-primary" : "text-sm text-destructive"}>{messages[result]}</p>
 }
 
+export function FeishuResult() {
+  return <Suspense fallback={null}><FeishuResultMessage /></Suspense>
+}
+
+function useFeishuAuthorization() {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+
+  async function authorize(payload: Parameters<typeof startFeishuAuthorization>[0]) {
+    if (busy) return
+    setBusy(true)
+    setError("")
+    try {
+      const result = await startFeishuAuthorization(payload)
+      window.location.assign(result.authorize_url)
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "无法开始飞书授权")
+      setBusy(false)
+    }
+  }
+
+  return { authorize, busy, error }
+}
+
+export function FeishuBindingButton() {
+  const { authorize, busy, error } = useFeishuAuthorization()
+
+  return (
+    <div className="grid gap-3">
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      <Button type="button" className="h-10 w-full justify-between px-3" disabled={busy} onClick={() => void authorize({ mode: "bind" })}>
+        {busy ? "正在前往飞书…" : "绑定飞书"}
+        {busy ? <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" /> : <ArrowUpRight aria-hidden="true" className="size-4" />}
+      </Button>
+    </div>
+  )
+}
+
+function FeishuBindingForm() {
+  const passwordId = useId()
+  const { authorize, busy, error } = useFeishuAuthorization()
+
+  function submitBinding(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const password = String(new FormData(event.currentTarget).get("password") ?? "")
+    void authorize({ mode: "bind", password })
+  }
+
+  return (
+    <form onSubmit={submitBinding} className="grid gap-4">
+      <p className="text-sm leading-6 text-muted-foreground">先验证当前账号，再到飞书确认授权。绑定后即可使用飞书登录中台。</p>
+      <div className="max-w-sm space-y-1.5">
+        <Label htmlFor={passwordId}>登录中台时使用的密码</Label>
+        <Input id={passwordId} name="password" type="password" autoComplete="current-password" required disabled={busy} />
+      </div>
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      <Button type="submit" className="w-fit" disabled={busy}>
+        {busy ? "正在前往飞书…" : "绑定飞书"}
+        {busy ? <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" /> : <ArrowUpRight aria-hidden="true" className="size-4" />}
+      </Button>
+    </form>
+  )
+}
+
 export function FeishuAuthorization({ mode }: { mode: "login" | "bind" }) {
   const [status, setStatus] = useState<{ enabled: boolean; bound: boolean } | "error" | null>(null)
   const [statusRevision, setStatusRevision] = useState(0)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState("")
+  const { authorize, busy, error } = useFeishuAuthorization()
 
   useEffect(() => {
     const controller = new AbortController()
@@ -44,31 +107,13 @@ export function FeishuAuthorization({ mode }: { mode: "login" | "bind" }) {
     return () => controller.abort()
   }, [statusRevision])
 
-  async function authorize(password?: string) {
-    if (busy) return
-    setBusy(true)
-    setError("")
-    try {
-      const result = await startFeishuAuthorization(mode === "bind" ? { mode, password: password ?? "" } : { mode })
-      window.location.assign(result.authorize_url)
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "无法开始飞书授权")
-      setBusy(false)
-    }
-  }
-
-  function submitBinding(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    void authorize(String(new FormData(event.currentTarget).get("password") ?? ""))
-  }
-
-  const result = <Suspense fallback={null}><FeishuResult /></Suspense>
+  const result = <FeishuResult />
   const enabled = status !== "error" && status?.enabled
   if (mode === "login") {
     return <div className={enabled ? "mt-4 space-y-3 border-t border-border pt-4" : "mt-2 empty:hidden"}>
       {result}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      {enabled && <Button type="button" variant="outline" className="h-10 w-full" disabled={busy} onClick={() => void authorize()}>
+      {enabled && <Button type="button" variant="outline" className="h-10 w-full" disabled={busy} onClick={() => void authorize({ mode: "login" })}>
         <LogIn className="size-4" />{busy ? "正在前往飞书…" : "飞书登录"}
       </Button>}
     </div>
@@ -114,21 +159,7 @@ export function FeishuAuthorization({ mode }: { mode: "login" | "bind" }) {
             <p className="text-sm font-medium">下次可直接使用飞书登录中台。</p>
             <p className="text-sm leading-6 text-muted-foreground">如需更换绑定的飞书账号，请联系管理员。</p>
           </div>
-        ) : (
-          <form onSubmit={submitBinding} className="grid gap-4">
-            <p className="text-sm leading-6 text-muted-foreground">先验证当前账号，再到飞书确认授权。绑定后即可使用飞书登录中台。</p>
-            <div className="max-w-sm space-y-1.5">
-              <Label htmlFor="feishu-binding-password">登录中台时使用的密码</Label>
-              <Input id="feishu-binding-password" name="password" type="password" autoComplete="current-password" required disabled={busy} aria-describedby="feishu-binding-password-hint" />
-              <p id="feishu-binding-password-hint" className="text-xs leading-5 text-muted-foreground">请填写平时用账号和密码登录本系统时输入的密码。</p>
-            </div>
-            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-            <Button type="submit" className="w-fit" disabled={busy}>
-              {busy ? "正在前往飞书…" : "绑定飞书"}
-              {busy ? <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" /> : <ArrowUpRight aria-hidden="true" className="size-4" />}
-            </Button>
-          </form>
-        )}
+        ) : <FeishuBindingForm />}
       </div>
     </section>
   )

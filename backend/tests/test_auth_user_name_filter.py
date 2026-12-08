@@ -1,4 +1,5 @@
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from domain.auth_schema import METADATA
 from storage.auth_repository import AuthRepository
@@ -71,3 +72,26 @@ def test_unmatched_name_filter_returns_empty_results_and_stats(user_repository):
     assert result["items"] == []
     assert result["total"] == 0
     assert result["stats"] == {"active": 0, "disabled": 0, "department_count": 0}
+
+
+def test_create_user_saves_page_access_and_rolls_back_if_it_cannot_be_saved(user_repository):
+    payload = {
+        "username": "history-reader",
+        "password": "test-password",
+        "department_code": "商品部",
+    }
+    settings = {"/inventory": "allow", "/inventory:export": "allow", "/inventory:edit": "deny"}
+    with user_repository.engine.begin() as connection:
+        connection.exec_driver_sql("""
+            CREATE TRIGGER reject_test_access BEFORE INSERT ON auth_page_access
+            BEGIN SELECT RAISE(ABORT, 'page access unavailable'); END
+        """)
+    with pytest.raises(IntegrityError, match="page access unavailable"):
+        user_repository.create_user(payload, page_access=settings)
+    assert user_repository.authenticate("history-reader", "test-password") is None
+
+    with user_repository.engine.begin() as connection:
+        connection.exec_driver_sql("DROP TRIGGER reject_test_access")
+    user = user_repository.create_user(payload, page_access=settings)
+    assert user["page_access"] == settings
+    assert user_repository.authenticate("history-reader", "test-password")["page_access"] == settings

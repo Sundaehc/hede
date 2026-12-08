@@ -375,3 +375,29 @@ def test_product_lookup_batches_preserve_alias_order_prices_and_identity(context
         assert lookup["AA-STYLE"]["insole_material"] == "货号最新鞋垫"
         assert lookup["ZZ-ALIAS"]["insole_material"] == "别名最新鞋垫"
         assert lookup["MM-SECOND"]["unit_price"] == Decimal("33.50")
+
+
+def test_purchase_order_uses_archive_material_even_with_legacy_and_import_values(context):
+    repository, _request = context
+    archive = PRODUCT_ARCHIVE_TABLES["ni"]
+    with repository.engine.begin() as connection:
+        connection.execute(archive.update().where(archive.c.id == 1).values(
+            product_name="档案品名", insole_material="猪皮", cost=Decimal("94"),
+        ))
+        connection.execute(GJ_MERGED_PRODUCT_INFO_TABLE.insert().values(
+            id=2, source_date="2026-10-29", goods_code=SKU, insole_material="猪皮（石墨烯振涛）",
+        ))
+
+    rows = [{"product_code": f"{SKU}39", "quantity": "2", "extra_fields": {
+        "insole_material": "Excel 内的旧材质", "inner_color_code": "09",
+    }}]
+    context = routes._prepare_purchase_order_archive_context(repository, [(rows, "采购测试")])
+    details = routes._build_purchase_details_from_rows(
+        repository, rows, brand="", fallback_unit_price=Decimal("0"), document_type="进货订单",
+        require_archive_product_code=True, archive_context=context,
+    )
+    assert details[0]["product_identity_id"] == 1
+    assert details[0]["product_name"] == "档案品名"
+    assert details[0]["extra_fields"]["insole_material"] == "猪皮"
+    assert details[0]["extra_fields"]["inner_color_code"] == "09"
+    assert details[0]["unit_price"] == "94"

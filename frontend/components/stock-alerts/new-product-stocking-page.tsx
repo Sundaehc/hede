@@ -46,11 +46,16 @@ const formatter = new Intl.NumberFormat("zh-CN")
 const sizeOrder = new Intl.Collator("zh-CN", { numeric: true })
 const number = (value: number | null) =>
   value == null ? "—" : formatter.format(value)
-const tones: Record<StockingGroup, string> = {
-  stocking:
-    "bg-emerald-100/80 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300",
-  size_risk: "bg-rose-100/80 text-rose-800 dark:bg-rose-950 dark:text-rose-300",
-  watch: "bg-amber-100/80 text-amber-900 dark:bg-amber-950 dark:text-amber-200",
+const tones: Record<StockingGroup, { text: string; tint: string }> = {
+  stocking: { text: "text-primary", tint: "bg-primary/8" },
+  size_risk: {
+    text: "text-rose-800 dark:text-rose-300",
+    tint: "bg-rose-500/10 dark:bg-rose-400/10",
+  },
+  watch: {
+    text: "text-amber-900 dark:text-amber-200",
+    tint: "bg-amber-500/12 dark:bg-amber-400/10",
+  },
 }
 const groupIcons = {
   stocking: PackageCheck,
@@ -73,6 +78,7 @@ function StockingDetail({
   close: () => void
 }) {
   const label = stockingGroups.find(([group]) => group === item.group)?.[1]
+  const tone = tones[item.group]
   return (
     <Dialog
       open
@@ -94,12 +100,12 @@ function StockingDetail({
         </header>
         <section
           className={cn(
-            "rounded-lg border border-current/10 px-4 py-3",
-            tones[item.group]
+            "rounded-lg border border-border px-4 py-3",
+            tone.tint
           )}
           aria-label="判断依据"
         >
-          <h3 className="text-xs font-semibold">{label}</h3>
+          <h3 className={cn("text-xs font-semibold", tone.text)}>{label}</h3>
           <p className="mt-2 text-sm leading-6">{item.reason}</p>
         </section>
         <dl className="grid grid-cols-2 gap-3 rounded-lg border px-4 py-3 text-xs sm:grid-cols-4">
@@ -178,7 +184,7 @@ function StockingDetail({
                   <tr
                     key={size.name}
                     className={cn(
-                      item.broken_sizes.includes(size.name) && tones.size_risk
+                      item.broken_sizes.includes(size.name) && tones.size_risk.tint
                     )}
                   >
                     <th scope="row" className="px-3 py-2 text-left font-medium">
@@ -283,7 +289,7 @@ function StockingRules({ rules }: { rules: StockingReport["rules"] }) {
                 key={label}
                 className="grid grid-cols-[4.5rem_1fr] gap-2 py-2"
               >
-                <dt className="font-semibold text-emerald-800 dark:text-emerald-300">
+                <dt className="font-semibold text-foreground">
                   {label}
                 </dt>
                 <dd>{description}</dd>
@@ -374,12 +380,7 @@ export function NewProductStockingPage() {
               <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">
                 新品提前备货分析
               </h1>
-              <span
-                className={cn(
-                  "rounded-md px-2 py-0.5 text-xs font-semibold",
-                  tones.stocking
-                )}
-              >
+              <span className="rounded-md border border-border bg-muted/50 px-2 py-0.5 text-xs font-semibold text-foreground">
                 伊伴
               </span>
             </div>
@@ -458,13 +459,17 @@ export function NewProductStockingPage() {
                   onClick={() => setSelectedGroup(active ? null : group)}
                   className={cn(
                     "flex min-w-0 items-center gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring enabled:cursor-pointer enabled:hover:border-foreground/30 sm:gap-3",
-                    active ? tones[group] : "border-border/85 bg-muted/25"
+                    active
+                      ? cn("border-current/35", tones[group].tint, tones[group].text)
+                      : "border-border bg-card enabled:hover:bg-muted/40"
                   )}
                 >
                   <span
                     className={cn(
                       "hidden shrink-0 rounded-md p-1.5 sm:block",
-                      count ? tones[group] : "bg-muted text-muted-foreground"
+                      count
+                        ? cn(tones[group].tint, tones[group].text)
+                        : "bg-muted text-muted-foreground"
                     )}
                   >
                     <Icon className="size-4" aria-hidden="true" />
@@ -481,8 +486,8 @@ export function NewProductStockingPage() {
                 </button>
               )
             })}
-            <div className="flex items-center gap-2.5 rounded-lg border border-border/85 bg-muted/25 px-3 py-2.5 sm:gap-3">
-              <span className="hidden rounded-md bg-muted p-1.5 text-muted-foreground sm:block">
+            <div className="flex items-center gap-2.5 rounded-lg border border-primary/15 bg-primary/5 px-3 py-2.5 sm:gap-3">
+              <span className="hidden rounded-md bg-primary/10 p-1.5 text-primary sm:block">
                 <Warehouse className="size-4" aria-hidden="true" />
               </span>
               <div>
@@ -589,7 +594,7 @@ export function NewProductStockingPage() {
                     scope="col"
                     className={cn(
                       headerCell,
-                      "border-l border-border/65 bg-emerald-500/6 text-right"
+                      "border-l border-border/65 bg-primary/6 text-right font-semibold text-foreground"
                     )}
                   >
                     建议备货
@@ -598,7 +603,7 @@ export function NewProductStockingPage() {
                     <th
                       key={size}
                       scope="col"
-                      className={cn(headerCell, "bg-emerald-500/6 text-right")}
+                      className={cn(headerCell, "bg-primary/6 text-right text-foreground")}
                       aria-label={`${size} 码建议备货`}
                     >
                       {size}
@@ -626,19 +631,16 @@ export function NewProductStockingPage() {
                         columns.length +
                         4
                       }
-                      className={cn(
-                        "border-b border-border/65 px-3 py-2.5 text-left text-xs",
-                        tones[group]
-                      )}
+                      className="border-b border-border/65 bg-muted/45 px-3 py-2.5 text-left text-xs"
                     >
-                      <span className="sticky left-3 inline-flex items-center gap-2">
+                      <span className={cn("sticky left-3 inline-flex items-center gap-2", tones[group].text)}>
                         <span
                           className="size-1.5 rounded-full bg-current"
                           aria-hidden="true"
                         />
                         <span>
                           {label}{" "}
-                          <span className="ml-1.5 font-normal">
+                          <span className="ml-1.5 font-normal text-muted-foreground">
                             {items.length} 款
                             {quantity > 0 && ` · 建议 ${number(quantity)} 双`}
                           </span>
@@ -701,7 +703,8 @@ export function NewProductStockingPage() {
                           <span
                             className={cn(
                               "rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap",
-                              tones[group]
+                              tones[group].tint,
+                              tones[group].text
                             )}
                           >
                             {group === "watch" ? "次日观察" : label}
@@ -728,10 +731,10 @@ export function NewProductStockingPage() {
                         <td
                           className={cn(
                             numberCell,
-                            "border-l bg-emerald-500/4 font-semibold",
+                            "border-l bg-primary/4 font-semibold",
                             item.suggested_quantity == null
                               ? "text-muted-foreground"
-                              : "text-emerald-800 dark:text-emerald-300"
+                              : "text-foreground"
                           )}
                         >
                           {number(item.suggested_quantity)}
@@ -741,7 +744,7 @@ export function NewProductStockingPage() {
                             key={size}
                             className={cn(
                               numberCell,
-                              "min-w-10 bg-emerald-500/4 text-xs font-medium text-emerald-800 dark:text-emerald-300"
+                              "min-w-10 bg-primary/4 text-xs font-medium text-foreground"
                             )}
                           >
                             {item.suggested_by_size[size] ?? ""}

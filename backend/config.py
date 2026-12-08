@@ -100,6 +100,9 @@ class Settings:
     feishu_tenant_key: str = ""
     feishu_redirect_uri: str = ""
     feishu_supplier_review_recipient_user_id: int = 0
+    feishu_offboarding_enabled: bool = False
+    feishu_event_verification_token: str = field(default="", repr=False)
+    feishu_event_encrypt_key: str = field(default="", repr=False)
 
     @property
     def frontend_origins(self) -> tuple[str, ...]:
@@ -279,6 +282,9 @@ def load_settings(require_database: bool = True) -> Settings:
         feishu_app_secret=os.getenv("FEISHU_APP_SECRET", "").strip(),
         feishu_tenant_key=os.getenv("FEISHU_TENANT_KEY", "").strip(),
         feishu_redirect_uri=os.getenv("FEISHU_REDIRECT_URI", "").strip(),
+        feishu_offboarding_enabled=_bool_from_env("FEISHU_OFFBOARDING_ENABLED"),
+        feishu_event_verification_token=os.getenv("FEISHU_EVENT_VERIFICATION_TOKEN", "").strip(),
+        feishu_event_encrypt_key=os.getenv("FEISHU_EVENT_ENCRYPT_KEY", "").strip(),
         feishu_supplier_review_recipient_user_id=_int_from_env(
             "FEISHU_SUPPLIER_REVIEW_RECIPIENT_USER_ID", 0, minimum=0, maximum=2_147_483_647
         ),

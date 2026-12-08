@@ -248,7 +248,8 @@ async function readApiError(response: Response) {
   const text = (await response.text()).trim()
   const isHtml = (value: string) => /<!doctype\s+html\b|<\/?(?:html|head|body|title)\b/i.test(value)
   try {
-    const parsed = JSON.parse(text) as { detail?: unknown }
+    const parsed = JSON.parse(text) as { detail?: unknown; code?: unknown }
+    if (response.status === 403 && parsed?.code === "feishu_binding_required") requestSessionCheck()
     if (isProductImportValidation(parsed?.detail)) return parsed.detail
     if (isPostedProductChangeWarning(parsed?.detail)) return parsed.detail
     if (typeof parsed?.detail === "string" && !isHtml(parsed.detail)) {
@@ -328,7 +329,7 @@ export function getFeishuStatus(signal?: AbortSignal) {
   return request<{ enabled: boolean; bound: boolean }>("/auth/feishu/status", { signal, cache: "no-store" })
 }
 
-export function startFeishuAuthorization(payload: { mode: "login" } | { mode: "bind"; password: string }) {
+export function startFeishuAuthorization(payload: { mode: "login" } | { mode: "bind"; password?: string }) {
   return request<{ authorize_url: string }>("/auth/feishu/start", {
     method: "POST",
     body: JSON.stringify(payload),
@@ -376,6 +377,7 @@ export function createAdminUser(payload: {
   department_code: string
   role_code: string
   status: string
+  page_access?: PageAccessSettings
 }) {
   return request<{ item: AuthUser; message: string }>("/auth/admin/users", {
     method: "POST",

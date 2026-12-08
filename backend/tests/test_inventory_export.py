@@ -70,6 +70,28 @@ def _rows(worksheet):
     return [dict(zip(values[0], row)) for row in values[1:]]
 
 
+def test_purchase_summary_export_includes_colors_without_splitting_quantities(monkeypatch):
+    monkeypatch.setattr("api.routes.inventory.enrich_purchase_archive_fields", lambda *_: None)
+    record = {**_record(document_type="进货订单"), "supplier": ""}
+    detail = {"document_id": 1, "quantity": 2, "amount": 30}
+    repository = _repository([record], [
+        {**detail, "product_code": "SKU-1", "color_name": "黑色", "color_spec": "旧规格"},
+        {**detail, "product_code": "SKU-1", "color_spec": "黑色"},
+        {**detail, "product_code": "SKU-1", "color_spec": "棕色"},
+        {**detail, "product_code": "SKU-2"},
+    ])
+
+    workbook = _export(repository, document_type="进货订单", purchase_export_mode="summary")
+    try:
+        rows = _rows(workbook["汇总明细"])
+        assert [(row["货号"], row["颜色"], row["订货数量"], row["订货金额"]) for row in rows] == [
+            ("SKU-1", "棕色、黑色", "6", "90"),
+            ("SKU-2", None, "2", "30"),
+        ]
+    finally:
+        workbook.close()
+
+
 def test_export_all_types_with_fine_filter_keeps_all_accounting_records():
     records = [_record(record_id) for record_id in range(1, 31)]
     repository = _repository(records, [_detail(record_id) for record_id in range(1, 31)])

@@ -356,7 +356,13 @@ class AuthRepository:
             row["permissions"] = _split_permissions(row.get("permissions"))
         return rows
 
-    def create_user(self, payload: Mapping[str, object], *, first_user_is_admin: bool = True) -> dict[str, object]:
+    def create_user(
+        self,
+        payload: Mapping[str, object],
+        *,
+        first_user_is_admin: bool = True,
+        page_access: Mapping[str, str] | None = None,
+    ) -> dict[str, object]:
         username = str(payload.get("username") or "").strip()
         password = str(payload.get("password") or "")
         display_name = str(payload.get("display_name") or username).strip()
@@ -369,6 +375,8 @@ class AuthRepository:
             role_code = "super_admin"
         if not role_code:
             role_code = DEFAULT_ROLE_BY_DEPARTMENT.get(department_code, "operation_user")
+        if page_access and role_code == "super_admin":
+            raise ValueError("超级管理员拥有全部页面权限")
 
         record = {
             "username": username,
@@ -380,8 +388,13 @@ class AuthRepository:
         }
 
         with self.engine.begin() as connection:
-            row = connection.execute(insert(AUTH_USER_TABLE).values(**record).returning(AUTH_USER_TABLE)).mappings().one()
-        return self._user_with_permissions(dict(row))
+            user_id = connection.execute(
+                insert(AUTH_USER_TABLE).values(**record).returning(AUTH_USER_TABLE.c.id)
+            ).scalar_one()
+            if page_access:
+                connection.execute(insert(AUTH_PAGE_ACCESS_TABLE).values(user_id=user_id, settings=dict(page_access)))
+            profile = connection.execute(_user_profile_statement().where(AUTH_USER_TABLE.c.id == user_id)).mappings().one()
+        return _serialize_user(profile)
 
     def authenticate(self, username: str, password: str) -> dict[str, object] | None:
         normalized_username = username.strip()
@@ -404,8 +417,14 @@ class AuthRepository:
             )
         return self._user_with_permissions(item)
 
-    def create_session(self, user_id: int, *, ip_address: str | None = None, user_agent: str | None = None) -> tuple[str, datetime]:
+    def create_session(self, user_id: int, *, ip_address: str | None = None,
+                       user_agent: str | None = None) -> tuple[str, datetime] | None:
+        users = AUTH_USER_TABLE.c
         with self.engine.begin() as connection:
+            if connection.scalar(
+                select(users.id).where(users.id == user_id, users.status == "active").with_for_update()
+            ) is None:
+                return None
             return self._create_session_on(connection, user_id, ip_address=ip_address, user_agent=user_agent)
 
     @staticmethod
@@ -430,6 +449,18 @@ class AuthRepository:
                 users.id == user_id, users.status == "active",
             )).scalar_one_or_none()
         return stored is not None and secrets.compare_digest(stored, hash_password_md5(password.strip()))
+
+    def has_recent_session(self, user_id: int, session_token: str, *, max_age: timedelta) -> bool:
+        sessions = AUTH_SESSION_TABLE.c
+        now = datetime.now(timezone.utc)
+        with self.engine.connect() as connection:
+            return connection.scalar(select(sessions.id).where(
+                sessions.user_id == user_id,
+                sessions.token_hash == hash_session_token(session_token),
+                sessions.revoked_at.is_(None),
+                sessions.expires_at > now,
+                sessions.created_at >= now - max_age,
+            )) is not None
 
     def create_feishu_attempt(self, state, browser_secret, app_id, mode, user_id, session_token):
         attempts = AUTH_FEISHU_ATTEMPTS
@@ -460,12 +491,13 @@ class AuthRepository:
                 binding.app_id == app_id, binding.tenant_key == tenant_key, binding.user_id == user_id,
             )).scalar_one_or_none()
 
-    def feishu_avatar_url(self, app_id: str, tenant_key: str, user_id: int) -> str | None:
+    def feishu_binding_profile(self, app_id: str, tenant_key: str, user_id: int) -> dict[str, object]:
         binding = AUTH_FEISHU_BINDINGS.c
         with self.engine.connect() as connection:
-            return connection.execute(select(binding.avatar_url).where(
+            row = connection.execute(select(binding.avatar_url).where(
                 binding.app_id == app_id, binding.tenant_key == tenant_key, binding.user_id == user_id,
-            )).scalar_one_or_none()
+            )).one_or_none()
+        return {"feishu_bound": row is not None, "avatar_url": row.avatar_url if row is not None else None}
 
     def bind_feishu(self, app_id: str, tenant_key: str, open_id: str, user_id: int, session_token: str,
                     *, avatar_url: str | None = None) -> bool:
@@ -552,7 +584,9 @@ class AuthRepository:
                 ).values(revoked_at=datetime.now(timezone.utc)))
         return bool(removed)
 
-    def get_user_by_session(self, token: str | None) -> dict[str, object] | None:
+    def get_user_by_session(
+        self, token: str | None, *, feishu_app: tuple[str, str] | None = None,
+    ) -> dict[str, object] | None:
         if not token:
             return None
         now = datetime.now(timezone.utc)
@@ -561,11 +595,22 @@ class AuthRepository:
         session = sessions.c
         user = AUTH_USER_TABLE.c
         valid_session = and_(session.revoked_at.is_(None), session.expires_at > now)
+        source = sessions.join(AUTH_USER_TABLE, session.user_id == user.id)
+        if feishu_app is not None:
+            app_id, tenant_key = feishu_app
+            binding = AUTH_FEISHU_BINDINGS.c
+            source = source.outerjoin(AUTH_FEISHU_BINDINGS, and_(
+                binding.user_id == user.id,
+                binding.app_id == app_id,
+                binding.tenant_key == tenant_key,
+            ))
         profile = (
-            _user_profile_statement(sessions.join(AUTH_USER_TABLE, session.user_id == user.id))
+            _user_profile_statement(source)
             .add_columns(session.id.label("session_id"), session.last_seen_at)
             .where(session.token_hash == hash_session_token(token), valid_session, user.status == "active")
         )
+        if feishu_app is not None:
+            profile = profile.add_columns(binding.user_id.is_not(None).label("feishu_bound"), binding.avatar_url)
         with self.engine.begin() as connection:
             row = connection.execute(profile).mappings().first()
             if row is None:
@@ -584,7 +629,10 @@ class AuthRepository:
                 connection.execute(
                     update(sessions).where(session.id == stale_session.scalar_subquery()).values(last_seen_at=now)
                 )
-        return _serialize_user(row)
+        result = _serialize_user(row)
+        if feishu_app is not None:
+            result.update(feishu_bound=row["feishu_bound"], avatar_url=row["avatar_url"])
+        return result
 
     def revoke_session(self, token: str | None) -> None:
         if not token:

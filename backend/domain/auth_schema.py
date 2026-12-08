@@ -128,6 +128,17 @@ AUTH_FEISHU_ATTEMPTS = Table(
 )
 
 
+AUTH_FEISHU_OFFBOARDING_EVENTS = Table(
+    "auth_feishu_offboarding_events",
+    METADATA,
+    Column("app_id", Text, primary_key=True),
+    Column("tenant_key", Text, primary_key=True),
+    Column("event_id", Text, primary_key=True),
+    Column("outcome", Text, nullable=False),
+    Column("received_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
+
 PRODUCT_IMAGE_TOKEN_TABLE = Table(
     "product_image_service_tokens",
     METADATA,

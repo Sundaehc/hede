@@ -14,11 +14,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
 from api.auth_middleware import auth_middleware
+from api.feishu_offboarding_check import FeishuOffboardingCheck
 from api.inventory_import_tasks import configure_inventory_import_tasks
 from api.inventory_export_jobs import InventoryExportJobs
 from api.request_rate_limit import RequestRateLimitMiddleware
 from api.routes.auth import router as auth_router
 from api.routes.auth_feishu import admin_router as feishu_admin_router, feishu_config, router as feishu_auth_router
+from api.routes.feishu_offboarding import router as feishu_offboarding_router
 from api.supplier_review_notifications import SupplierReviewNotifier
 from api.routes.mcp_tokens import router as mcp_tokens_router
 from api.routes.images import router as images_router
@@ -58,6 +60,7 @@ from storage.operation_log_repository import OperationLogRepository
 from storage.product_repository import ProductRepository
 from storage.product_copywriting_repository import ProductCopywritingRepository
 from storage.supplier_review_notices import SupplierReviewNotices
+from storage.task_status_repository import ScheduledTaskStatusRepository
 from storage.us3_image_storage import UCloudUS3ImageStorage
 
 
@@ -101,10 +104,13 @@ async def _app_lifespan(app: FastAPI):
     app.state.inventory_export_jobs = InventoryExportJobs()
     inventory_monitor = getattr(app.state, "inventory_import_monitor", None)
     supplier_review_notifier = getattr(app.state, "supplier_review_notifier", None)
+    feishu_offboarding_check = getattr(app.state, "feishu_offboarding_check", None)
     if inventory_monitor is not None:
         inventory_monitor.start()
     if supplier_review_notifier is not None:
         supplier_review_notifier.start()
+    if feishu_offboarding_check is not None:
+        feishu_offboarding_check.start()
     Thread(
         target=_warm_default_product_goods_page,
         args=(app,),
@@ -117,6 +123,8 @@ async def _app_lifespan(app: FastAPI):
         await run_in_threadpool(app.state.inventory_export_jobs.close)
         if supplier_review_notifier is not None:
             supplier_review_notifier.stop()
+        if feishu_offboarding_check is not None:
+            await run_in_threadpool(feishu_offboarding_check.stop)
         executor = getattr(app.state, "product_copywriting_executor", None)
         if executor is not None:
             executor.shutdown(wait=False, cancel_futures=True)
@@ -261,6 +269,18 @@ def create_app(*, settings, repository=None, image_matchers=None, inventory_repo
     app.state.operation_log_repository = resolved_operation_log_repository
     resolved_auth_repository.create_tables()
     resolved_operation_log_repository.create_tables()
+    if getattr(settings, "feishu_offboarding_enabled", False):
+        config = feishu_config(settings)
+        auth_engine = getattr(resolved_auth_repository, "engine", None)
+        if (config is not None and config.secure and auth_engine is not None
+                and auth_engine.dialect.name == "postgresql"
+                and getattr(settings, "feishu_event_verification_token", "")
+                and getattr(settings, "feishu_event_encrypt_key", "")):
+            app.state.feishu_offboarding_check = FeishuOffboardingCheck(
+                config, auth_engine, ScheduledTaskStatusRepository(settings.database_url),
+            )
+        else:
+            logger.warning("飞书离职核对未启动：请检查 HTTPS、事件密钥及数据库配置")
     app.state.image_matchers = resolved_matchers
     try:
         app.state.us3_image_storage = UCloudUS3ImageStorage.from_settings(settings)
@@ -270,6 +290,7 @@ def create_app(*, settings, repository=None, image_matchers=None, inventory_repo
 
     app.include_router(auth_router)
     app.include_router(feishu_auth_router)
+    app.include_router(feishu_offboarding_router)
     app.include_router(feishu_admin_router)
     app.include_router(mcp_tokens_router)
     app.include_router(products_router)

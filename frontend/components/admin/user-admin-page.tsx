@@ -4,14 +4,14 @@ import { useSessionQueryState } from "@/lib/session-query-state"
 
 import Link from "next/link"
 import { useEffect, useMemo, useState, type ReactNode } from "react"
-import { AlertCircle, Ban, Building2, Check, CheckCircle2, Eye, EyeOff, History, Info, Loader2, Plus, RefreshCw, Save, Search, ShieldCheck, Undo2, Unlink2, Users, type LucideIcon } from "lucide-react"
+import { AlertCircle, Ban, Building2, Check, CheckCircle2, ChevronDown, Eye, EyeOff, History, Info, Loader2, Plus, RefreshCw, Save, Search, ShieldCheck, Undo2, Unlink2, Users, type LucideIcon } from "lucide-react"
 import { Popover } from "radix-ui"
 
 import { useAuth } from "@/components/auth/auth-provider"
 import { canUseFeature } from "@/lib/feature-access"
 import { ConfirmDialog } from "@/components/confirm-dialog"
 import { OperationLogDialog } from "@/components/operation-log-dialog"
-import { UserPageAccessDialog } from "@/components/admin/user-page-access-dialog"
+import { PageAccessFields, UserPageAccessDialog } from "@/components/admin/user-page-access-dialog"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -33,7 +33,7 @@ import {
 } from "@/components/ui/pagination"
 import { Select } from "@/components/ui/select"
 import { createAdminUser, getAuthOptions, listAdminUsers, unbindAdminUserFeishu, updateAdminUser } from "@/lib/api"
-import type { AuthDepartment, AuthRole, AuthUser } from "@/lib/types"
+import type { AuthDepartment, AuthRole, AuthUser, PageAccessSettings } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 
@@ -53,6 +53,7 @@ type CreateUserDraft = {
   status: string
   password: string
   confirm_password: string
+  page_access: PageAccessSettings
 }
 
 
@@ -224,6 +225,7 @@ function FieldLabel({ children }: { children: ReactNode }) {
 export function UserAdminPage() {
   const { user: currentUser, hasPermission } = useAuth()
   const canCreateAccount = canUseFeature(currentUser, "/admin", "create", true)
+  const canSetPageAccess = currentUser?.role_code === "super_admin"
   const canEditAccount = canUseFeature(currentUser, "/admin", "edit", true)
   const canUnbindAccount = canUseFeature(currentUser, "/admin", "unbind", true)
   const [users, setUsers] = useState<AuthUser[]>([])
@@ -248,6 +250,7 @@ export function UserAdminPage() {
   const [showCreateConfirmPassword, setShowCreateConfirmPassword] = useState(false)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState("")
+  const [createAccessExpanded, setCreateAccessExpanded] = useState(false)
   const [createDraft, setCreateDraft] = useState<CreateUserDraft>({
     username: "",
     display_name: "",
@@ -256,6 +259,7 @@ export function UserAdminPage() {
     status: "active",
     password: "",
     confirm_password: "",
+    page_access: {},
   })
 
   const rolesByDepartment = useMemo(() => {
@@ -274,6 +278,8 @@ export function UserAdminPage() {
     ...(rolesByDepartment.all ?? []),
     ...(rolesByDepartment[createDraft.department_code] ?? []),
   ], [createDraft.department_code, rolesByDepartment])
+  const createRole = roleByCode[createDraft.role_code]
+  const createAccessCount = Object.keys(createDraft.page_access).length
 
   const load = async (preserveMessage = false) => {
     setLoading(true)
@@ -356,15 +362,21 @@ export function UserAdminPage() {
       status: "active",
       password: "",
       confirm_password: "",
+      page_access: {},
     })
     setCreateError("")
+    setCreateAccessExpanded(false)
     setShowCreatePassword(false)
     setShowCreateConfirmPassword(false)
     setCreateOpen(true)
   }
 
   const updateCreateDraft = (patch: Partial<CreateUserDraft>) => {
-    setCreateDraft((current) => ({ ...current, ...patch }))
+    setCreateDraft((current) => ({
+      ...current,
+      ...patch,
+      ...(patch.role_code === "super_admin" ? { page_access: {} } : {}),
+    }))
   }
 
   const changeCreateDepartment = (departmentCode: string) => {
@@ -417,6 +429,9 @@ export function UserAdminPage() {
         role_code: createDraft.role_code,
         status: createDraft.status,
         password: createDraft.password,
+        ...(canSetPageAccess && createDraft.role_code !== "super_admin" && createAccessCount > 0
+          ? { page_access: createDraft.page_access }
+          : {}),
       })
       setCreateOpen(false)
       setNameInput("")
@@ -934,134 +949,180 @@ export function UserAdminPage() {
             if (!creating) setCreateOpen(open)
           }}
         >
-          <DialogContent className="max-w-xl p-0">
-            <DialogHeader className="border-b border-border px-6 py-4">
+          <DialogContent className="flex max-h-[88svh] max-w-xl flex-col gap-0 overflow-hidden p-0">
+            <DialogHeader className="shrink-0 border-b border-border px-4 py-4 sm:px-6">
               <DialogTitle>创建账号</DialogTitle>
-              <DialogDescription>新账号创建后可立即使用，权限由部门和角色共同决定。</DialogDescription>
+              <DialogDescription>选择部门和角色，确定新账号的默认权限。</DialogDescription>
             </DialogHeader>
             <form
-              className="space-y-5 px-6 py-5"
+              className="flex min-h-0 flex-col"
               onSubmit={(event) => {
                 event.preventDefault()
-                void submitCreateUser()
+                if (!creating) void submitCreateUser()
               }}
             >
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-muted-foreground" htmlFor="create-username">登录账号</label>
-                  <Input
-                    id="create-username"
-                    value={createDraft.username}
-                    onChange={(event) => updateCreateDraft({ username: event.target.value })}
-                    placeholder="请输入登录账号"
-                    autoComplete="off"
-                    autoFocus
-                  />
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-muted-foreground" htmlFor="create-display-name">姓名</label>
-                  <Input
-                    id="create-display-name"
-                    value={createDraft.display_name}
-                    onChange={(event) => updateCreateDraft({ display_name: event.target.value })}
-                    placeholder="请输入姓名"
-                    autoComplete="off"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-muted-foreground" htmlFor="create-department">部门</label>
-                  <Select
-                    id="create-department"
-                    value={createDraft.department_code}
-                    onChange={(event) => changeCreateDepartment(event.target.value)}
-                  >
-                    {departments.map((department) => (
-                      <option key={department.code} value={department.code}>{department.name}</option>
-                    ))}
-                  </Select>
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-muted-foreground" htmlFor="create-role">角色</label>
-                  <Select
-                    id="create-role"
-                    value={createDraft.role_code}
-                    onChange={(event) => updateCreateDraft({ role_code: event.target.value })}
-                  >
-                    {createRoleOptions.map((role) => (
-                      <option key={role.code} value={role.code}>{role.name}</option>
-                    ))}
-                  </Select>
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-muted-foreground" htmlFor="create-password">初始密码</label>
-                  <div className="relative">
+              <div className="min-h-0 space-y-5 overflow-y-auto px-4 py-5 sm:px-6">
+                <fieldset disabled={creating} className="grid min-w-0 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-muted-foreground" htmlFor="create-username">登录账号</label>
                     <Input
-                      id="create-password"
-                      className="pr-10"
-                      type={showCreatePassword ? "text" : "password"}
-                      value={createDraft.password}
-                      onChange={(event) => updateCreateDraft({ password: event.target.value })}
-                      placeholder="至少 8 个字符"
-                      autoComplete="new-password"
+                      id="create-username"
+                      value={createDraft.username}
+                      onChange={(event) => updateCreateDraft({ username: event.target.value })}
+                      placeholder="请输入登录账号"
+                      autoComplete="off"
+                      autoFocus
                     />
-                    <button
-                      type="button"
-                      className="absolute inset-y-0 right-0 flex w-10 cursor-pointer items-center justify-center rounded-r-lg text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                      aria-label={showCreatePassword ? "隐藏初始密码" : "显示初始密码"}
-                      aria-pressed={showCreatePassword}
-                      aria-controls="create-password"
-                      onClick={() => setShowCreatePassword((visible) => !visible)}
-                    >
-                      {showCreatePassword ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
-                    </button>
                   </div>
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-muted-foreground" htmlFor="create-confirm-password">确认密码</label>
-                  <div className="relative">
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-muted-foreground" htmlFor="create-display-name">姓名</label>
                     <Input
-                      id="create-confirm-password"
-                      className="pr-10"
-                      type={showCreateConfirmPassword ? "text" : "password"}
-                      value={createDraft.confirm_password}
-                      onChange={(event) => updateCreateDraft({ confirm_password: event.target.value })}
-                      placeholder="再次输入密码"
-                      autoComplete="new-password"
+                      id="create-display-name"
+                      value={createDraft.display_name}
+                      onChange={(event) => updateCreateDraft({ display_name: event.target.value })}
+                      placeholder="请输入姓名"
+                      autoComplete="off"
                     />
-                    <button
-                      type="button"
-                      className="absolute inset-y-0 right-0 flex w-10 cursor-pointer items-center justify-center rounded-r-lg text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                      aria-label={showCreateConfirmPassword ? "隐藏确认密码" : "显示确认密码"}
-                      aria-pressed={showCreateConfirmPassword}
-                      aria-controls="create-confirm-password"
-                      onClick={() => setShowCreateConfirmPassword((visible) => !visible)}
-                    >
-                      {showCreateConfirmPassword ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
-                    </button>
                   </div>
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-muted-foreground" htmlFor="create-status">账号状态</label>
-                  <Select
-                    id="create-status"
-                    value={createDraft.status}
-                    onChange={(event) => updateCreateDraft({ status: event.target.value })}
-                  >
-                    {STATUS_OPTIONS.map((status) => (
-                      <option key={status.value} value={status.value}>{status.label}</option>
-                    ))}
-                  </Select>
-                </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-muted-foreground" htmlFor="create-department">部门</label>
+                    <Select
+                      id="create-department"
+                      value={createDraft.department_code}
+                      onChange={(event) => changeCreateDepartment(event.target.value)}
+                    >
+                      {departments.map((department) => (
+                        <option key={department.code} value={department.code}>{department.name}</option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-muted-foreground" htmlFor="create-role">角色</label>
+                    <Select
+                      id="create-role"
+                      value={createDraft.role_code}
+                      onChange={(event) => updateCreateDraft({ role_code: event.target.value })}
+                    >
+                      {createRoleOptions.map((role) => (
+                        <option key={role.code} value={role.code}>{role.name}</option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-muted-foreground" htmlFor="create-password">初始密码</label>
+                    <div className="relative">
+                      <Input
+                        id="create-password"
+                        className="pr-10"
+                        type={showCreatePassword ? "text" : "password"}
+                        value={createDraft.password}
+                        onChange={(event) => updateCreateDraft({ password: event.target.value })}
+                        placeholder="至少 8 个字符"
+                        autoComplete="new-password"
+                      />
+                      <button
+                        type="button"
+                        className="absolute inset-y-0 right-0 flex w-10 cursor-pointer items-center justify-center rounded-r-lg text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                        aria-label={showCreatePassword ? "隐藏初始密码" : "显示初始密码"}
+                        aria-pressed={showCreatePassword}
+                        aria-controls="create-password"
+                        onClick={() => setShowCreatePassword((visible) => !visible)}
+                      >
+                        {showCreatePassword ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-muted-foreground" htmlFor="create-confirm-password">确认密码</label>
+                    <div className="relative">
+                      <Input
+                        id="create-confirm-password"
+                        className="pr-10"
+                        type={showCreateConfirmPassword ? "text" : "password"}
+                        value={createDraft.confirm_password}
+                        onChange={(event) => updateCreateDraft({ confirm_password: event.target.value })}
+                        placeholder="再次输入密码"
+                        autoComplete="new-password"
+                      />
+                      <button
+                        type="button"
+                        className="absolute inset-y-0 right-0 flex w-10 cursor-pointer items-center justify-center rounded-r-lg text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                        aria-label={showCreateConfirmPassword ? "隐藏确认密码" : "显示确认密码"}
+                        aria-pressed={showCreateConfirmPassword}
+                        aria-controls="create-confirm-password"
+                        onClick={() => setShowCreateConfirmPassword((visible) => !visible)}
+                      >
+                        {showCreateConfirmPassword ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-muted-foreground" htmlFor="create-status">账号状态</label>
+                    <Select
+                      id="create-status"
+                      value={createDraft.status}
+                      onChange={(event) => updateCreateDraft({ status: event.target.value })}
+                    >
+                      {STATUS_OPTIONS.map((status) => (
+                        <option key={status.value} value={status.value}>{status.label}</option>
+                      ))}
+                    </Select>
+                  </div>
+                </fieldset>
+
+                {canSetPageAccess && createRole && (
+                  <section className="rounded-lg border border-border">
+                    {createRole.code === "super_admin" ? (
+                      <div className="flex items-center gap-3 px-3 py-3">
+                        <ShieldCheck aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                        <div>
+                          <h3 className="text-sm font-medium">页面权限</h3>
+                          <p className="text-xs text-muted-foreground">超级管理员拥有全部页面和功能权限</p>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          aria-expanded={createAccessExpanded}
+                          aria-controls="create-page-access-fields"
+                          onClick={() => setCreateAccessExpanded((expanded) => !expanded)}
+                          className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-3 text-left hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <ShieldCheck aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                          <span className="flex-1">
+                            <span className="block text-sm font-medium">页面权限</span>
+                            <span className="block text-xs text-muted-foreground">
+                              {createAccessCount ? `已单独设置 ${createAccessCount} 项` : `沿用${createRole.name}的默认权限`}
+                            </span>
+                          </span>
+                          <ChevronDown aria-hidden className={cn("size-4 shrink-0 text-muted-foreground transition-transform", createAccessExpanded && "rotate-180")} />
+                        </button>
+                        {createAccessExpanded && (
+                          <div id="create-page-access-fields" className="space-y-3 border-t border-border p-3">
+                            <p className="text-xs text-muted-foreground">允许访问页面后，可在「功能权限」单独设置导出、编辑等操作。</p>
+                            <PageAccessFields
+                              user={{ role_code: createRole.code, department_code: createDraft.department_code, permissions: createRole.permissions }}
+                              settings={createDraft.page_access}
+                              onChange={(page_access) => updateCreateDraft({ page_access })}
+                              disabled={creating}
+                            />
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </section>
+                )}
               </div>
 
               {createError ? (
-                <div className="flex items-center gap-2 rounded-lg border border-destructive/25 bg-destructive/5 px-3 py-2.5 text-sm text-destructive">
+                <div role="alert" className="mx-4 mb-3 flex shrink-0 items-center gap-2 rounded-lg border border-destructive/25 bg-destructive/5 px-3 py-2.5 text-sm text-destructive sm:mx-6">
                   <AlertCircle className="h-4 w-4 shrink-0" />
                   <span>{createError}</span>
                 </div>
               ) : null}
 
-              <DialogFooter className="border-t border-border pt-4">
+              <DialogFooter className="shrink-0 border-t border-border px-4 py-3 sm:px-6">
                 <Button type="button" variant="outline" onClick={() => setCreateOpen(false)} disabled={creating}>取消</Button>
                 <Button type="submit" disabled={creating}>
                   {creating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}

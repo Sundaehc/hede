@@ -2,7 +2,7 @@ import { cleanup, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 
-import { FeishuAuthorization } from "./feishu-authorization"
+import { FeishuAuthorization, FeishuBindingButton } from "./feishu-authorization"
 
 const mocks = vi.hoisted(() => ({ status: vi.fn(), start: vi.fn(), query: "" }))
 vi.mock("@/lib/api", () => ({ getFeishuStatus: mocks.status, startFeishuAuthorization: mocks.start }))
@@ -22,6 +22,17 @@ test("starts Feishu login from the login screen and shows the server error", asy
   await user.click(await screen.findByRole("button", { name: "飞书登录" }))
   expect(mocks.start).toHaveBeenCalledWith({ mode: "login" })
   expect(await screen.findByRole("alert")).toHaveTextContent("无法连接飞书")
+})
+
+test("starts mandatory Feishu binding without asking for the password again", async () => {
+  const user = userEvent.setup()
+  mocks.start.mockRejectedValue(new Error("登录时间较早，请退出后重新登录，再绑定飞书"))
+  render(<FeishuBindingButton />)
+
+  await user.click(screen.getByRole("button", { name: "绑定飞书" }))
+
+  expect(mocks.start).toHaveBeenCalledWith({ mode: "bind" })
+  expect(await screen.findByRole("alert")).toHaveTextContent("重新登录")
 })
 
 test("confirms the employee's password for binding and shows existing binding", async () => {

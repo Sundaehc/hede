@@ -1,8 +1,8 @@
 """Feishu OAuth for existing Hede accounts."""
 
-from dataclasses import dataclass, field
 import logging
 import secrets
+from datetime import timedelta
 from typing import Literal
 from urllib.parse import urlencode, urlsplit
 
@@ -11,63 +11,32 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.feishu_client import FeishuAPIError as FeishuOAuthError, feishu_request as _feishu_request
+from api.feishu_config import FeishuConfig, feishu_config
 from api.operation_log_utils import write_operation_log
-from api.page_access import feature_access, require_feature
-from api.routes.auth import AuthRoute, get_current_user_from_request, require_permission, set_session_cookie
+from api.page_access import page_access, require_feature
+from api.routes.auth import (
+    AuthRoute, can_bind_feishu, get_current_user_from_request, require_permission, requires_feishu_binding,
+    set_session_cookie,
+)
 from storage.auth_repository import SESSION_COOKIE_NAME, hash_session_token
 
 
 router = APIRouter(prefix="/auth/feishu", route_class=AuthRoute)
 admin_router = APIRouter(prefix="/auth/admin", route_class=AuthRoute)
-CALLBACK_PATH = "/api/auth/feishu/callback"
 OAUTH_COOKIE = "hede_feishu_flow"
 OAUTH_REDIRECT_HEADERS = {"Referrer-Policy": "no-referrer"}
+BINDING_SESSION_MAX_AGE = timedelta(minutes=10)
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class FeishuConfig:
-    app_id: str
-    app_secret: str = field(repr=False)
-    tenant_key: str
-    redirect_uri: str
-    origin: str
-    secure: bool
 
 
 def _config(request: Request) -> FeishuConfig | None:
     return feishu_config(getattr(request.app.state, "settings", None))
 
 
-def feishu_config(settings) -> FeishuConfig | None:
-    app_id = getattr(settings, "feishu_app_id", "")
-    secret = getattr(settings, "feishu_app_secret", "")
-    tenant = getattr(settings, "feishu_tenant_key", "")
-    uri = getattr(settings, "feishu_redirect_uri", "")
-    if not all((app_id, secret, tenant, uri)):
-        return None
-    try:
-        url = urlsplit(uri)
-        valid_scheme = url.scheme == "https" or (
-            url.scheme == "http" and url.hostname in {"127.0.0.1", "localhost", "::1"}
-        )
-        port = url.port
-    except ValueError:
-        return None
-    if not valid_scheme or not url.hostname or url.username is not None or url.password is not None:
-        return None
-    if url.path != CALLBACK_PATH or url.query or url.fragment:
-        return None
-    host = f"[{url.hostname}]" if ":" in url.hostname else url.hostname
-    default_port = 443 if url.scheme == "https" else 80
-    origin = f"{url.scheme}://{host}" + (f":{port}" if port is not None and port != default_port else "")
-    return FeishuConfig(app_id, secret, tenant, uri, origin, url.scheme == "https")
-
-
 class FeishuStart(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: Literal["login", "bind"]
-    password: str = Field(default="", max_length=1024, repr=False)
+    password: str | None = Field(default=None, max_length=1024, repr=False)
 
 
 def _avatar_url(user: dict) -> str | None:
@@ -115,8 +84,7 @@ def status(request: Request):
     if config is None:
         return {"enabled": False, "bound": False}
     user = get_current_user_from_request(request)
-    repo = request.app.state.auth_repository
-    return {"enabled": True, "bound": bool(user and repo.feishu_open_id(config.app_id, config.tenant_key, user["id"]))}
+    return {"enabled": True, "bound": bool(user and user.get("feishu_bound"))}
 
 
 @router.post("/start")
@@ -133,13 +101,18 @@ def start(request: Request, response: Response, body: FeishuStart):
     if body.mode == "bind":
         if not user or not session:
             raise HTTPException(401, "请先使用中台账号登录")
-        if feature_access(user, "/account-settings", "feishu") == "deny":
+        if not can_bind_feishu(user):
             raise HTTPException(403, "没有绑定飞书权限")
         user_id = int(user["id"])
-        if not repo.confirm_password(user_id, body.password):
-            raise HTTPException(403, "中台账号密码不正确")
-        if repo.feishu_open_id(config.app_id, config.tenant_key, user_id):
+        if user.get("feishu_bound"):
             raise HTTPException(409, "中台账号已绑定飞书，如需更换请联系管理员")
+        if body.password is not None:
+            if not repo.confirm_password(user_id, body.password):
+                raise HTTPException(403, "中台账号密码不正确")
+        elif not requires_feishu_binding(user):
+            raise HTTPException(403, "请验证中台账号密码后再绑定飞书")
+        elif not repo.has_recent_session(user_id, session, max_age=BINDING_SESSION_MAX_AGE):
+            raise HTTPException(403, "登录时间较早，请退出后重新登录，再绑定飞书")
     elif user:
         raise HTTPException(409, "当前已登录，请先退出中台账号")
 
@@ -181,7 +154,7 @@ def callback(request: Request, state: str = "", code: str = "", error: str = "")
     if binding and (not current or not session or current["id"] != attempt["user_id"]
                     or hash_session_token(session) != attempt["session_hash"]):
         return redirect("expired", destination="/account-settings" if current else "/login")
-    if binding and feature_access(current, "/account-settings", "feishu") == "deny":
+    if binding and not can_bind_feishu(current):
         return redirect("forbidden")
     if not binding and current:
         return redirect("", destination="/products")
@@ -196,6 +169,8 @@ def callback(request: Request, state: str = "", code: str = "", error: str = "")
             return redirect("conflict")
         request.state.current_user = current
         _log_binding_change(request, current["id"], "绑定飞书账号")
+        if page_access(current, "/account-settings") == "deny":
+            return redirect(destination="/products")
         return redirect("bound")
 
     session = repo.create_feishu_session(config.app_id, tenant, open_id,

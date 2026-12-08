@@ -9,6 +9,7 @@ description = "Excel product archive importer for PostgreSQL"
 requires-python = ">=3.13"
 dependencies = [
     "alembic>=1.13.0",
+    "cryptography>=46.0.5,<48",
     "fastapi>=0.115.0",
     "openpyxl>=3.1.5",
     "orjson>=3.10.0",

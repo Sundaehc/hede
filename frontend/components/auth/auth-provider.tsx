@@ -79,8 +79,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (!controller.signal.aborted && refreshTokenRef.current === generation) {
           setUser((current) => {
             if (!current || current.id !== nextUser.id) return current
-            const currentAccess = [current.role_code, current.department_code, current.permissions, current.page_access]
-            const nextAccess = [nextUser.role_code, nextUser.department_code, nextUser.permissions, nextUser.page_access]
+            const currentAccess = [current.role_code, current.department_code, current.permissions, current.page_access, current.feishu_binding, current.feishu_bound, current.avatar_url]
+            const nextAccess = [nextUser.role_code, nextUser.department_code, nextUser.permissions, nextUser.page_access, nextUser.feishu_binding, nextUser.feishu_bound, nextUser.avatar_url]
             return JSON.stringify(currentAccess) === JSON.stringify(nextAccess) ? current : nextUser
           })
         }

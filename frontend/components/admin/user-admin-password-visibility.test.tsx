@@ -21,7 +21,10 @@ vi.mock("@/lib/api", () => ({
   updateAdminUser: vi.fn(),
   getAuthOptions: async () => ({
     departments: [{ id: 1, code: "finance", name: "财务部" }],
-    roles: [{ id: 1, code: "finance_staff", name: "财务组", department_code: "finance", description: null, permissions: [] }],
+    roles: [
+      { id: 1, code: "finance_staff", name: "财务组", department_code: "finance", description: null, permissions: [] },
+      { id: 2, code: "super_admin", name: "超级管理员", department_code: null, description: null, permissions: ["*"] },
+    ],
   }),
   listAdminUsers: mocks.listAdminUsers,
 }))
@@ -34,6 +37,59 @@ beforeEach(() => {
     items: [], total: 41, page, page_size: pageSize,
     stats: { active: 41, disabled: 0, department_count: 1 },
   }))
+})
+
+describe("Create account page access", () => {
+  it("includes page and feature overrides in the account request", async () => {
+    const actor = userEvent.setup()
+    render(<UserAdminPage />)
+    await waitFor(() => expect(screen.getByRole("button", { name: "查询" })).toBeEnabled())
+    await actor.click(screen.getByRole("button", { name: "创建账号" }))
+    const dialog = within(screen.getByRole("dialog", { name: "创建账号" }))
+    await actor.type(dialog.getByLabelText("登录账号"), "history.reader")
+    await actor.type(dialog.getByLabelText("姓名"), "测试用户")
+    await actor.type(dialog.getByLabelText("初始密码"), "Test-Password-123")
+    await actor.type(dialog.getByLabelText("确认密码"), "Test-Password-123")
+    await actor.click(dialog.getByRole("button", { name: /页面权限/ }))
+    await actor.type(dialog.getByRole("textbox", { name: "搜索页面或功能" }), "经营历程{Enter}")
+    expect(dialog.queryByLabelText("商品信息档案")).not.toBeInTheDocument()
+    expect(mocks.createAdminUser).not.toHaveBeenCalled()
+    await actor.selectOptions(dialog.getByLabelText("经营历程"), "allow")
+    await actor.click(dialog.getByLabelText("经营历程功能权限"))
+    await actor.selectOptions(dialog.getByLabelText("经营历程 · 导出"), "allow")
+    await actor.selectOptions(dialog.getByLabelText("经营历程 · 编辑"), "deny")
+    expect(dialog.getByText("已单独设置 3 项")).toBeInTheDocument()
+    await actor.click(dialog.getByRole("button", { name: "创建账号" }))
+
+    await waitFor(() => expect(mocks.createAdminUser).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      username: "history.reader",
+      page_access: { "/inventory": "allow", "/inventory:export": "allow", "/inventory:edit": "deny" },
+    })))
+  })
+
+  it("clears overrides for the super admin role and starts a fresh draft after canceling", async () => {
+    const actor = userEvent.setup()
+    render(<UserAdminPage />)
+    await waitFor(() => expect(screen.getByRole("button", { name: "查询" })).toBeEnabled())
+    await actor.click(screen.getByRole("button", { name: "创建账号" }))
+    const dialog = within(screen.getByRole("dialog", { name: "创建账号" }))
+    await actor.click(dialog.getByRole("button", { name: /页面权限/ }))
+    await actor.selectOptions(dialog.getByLabelText("经营历程"), "deny")
+    await actor.selectOptions(dialog.getByLabelText("角色"), "super_admin")
+    expect(dialog.getByText("超级管理员拥有全部页面和功能权限")).toBeInTheDocument()
+    expect(dialog.queryByLabelText("经营历程")).not.toBeInTheDocument()
+
+    await actor.selectOptions(dialog.getByLabelText("角色"), "finance_staff")
+    expect(dialog.getByLabelText("经营历程")).toHaveValue("")
+    await actor.selectOptions(dialog.getByLabelText("经营历程"), "allow")
+    await actor.click(dialog.getByRole("button", { name: "取消" }))
+    await actor.click(screen.getByRole("button", { name: "创建账号" }))
+    const reopenedDialog = within(screen.getByRole("dialog", { name: "创建账号" }))
+    expect(reopenedDialog.getByRole("button", { name: /页面权限/ })).toHaveAttribute("aria-expanded", "false")
+    await actor.click(reopenedDialog.getByRole("button", { name: /页面权限/ }))
+    expect(reopenedDialog.getByLabelText("经营历程")).toHaveValue("")
+    expect(mocks.createAdminUser).not.toHaveBeenCalled()
+  })
 })
 afterEach(cleanup)
 

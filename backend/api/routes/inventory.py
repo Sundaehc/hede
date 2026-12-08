@@ -66,7 +66,7 @@ from domain.inventory_schema import SUPPLIER_BRAND_TABLE, SUPPLIER_TABLE
 from domain.inventory_template_import import TEMPLATE_HEADERS, read_template_documents
 from domain.ni_gendered_costs import GENDER_COSTS_FIELD, NI_COST_FIELDS, ni_cost_values, price_for_sizes, split_sizes_by_gender
 from domain.product_defaults import BARCODE_SIZE_RULE
-from domain.product_archive_identity_schema import PRODUCT_ARCHIVE_IDENTITY_TABLE
+from domain.product_archive_identity_schema import PRODUCT_ARCHIVE_IDENTITY_TABLE, PURCHASE_PRODUCT_EXTRA_FIELD_MAPPING
 from domain.product_size_code import build_product_size_code
 from domain.product_import_validation import raise_product_import_errors
 from domain.smiley_schema import SMILEY_FINE_TABLE
@@ -87,7 +87,7 @@ from domain.product_archive_naming import manual_product_table_name
 from domain.size_group_schema import SIZE_GROUP_ITEMS_TABLE, SIZE_GROUPS_TABLE
 from domain.sources import CBANNER_HEJIN_BRAND
 from domain.vip_schema import JST_PRICE_TABLE
-from storage.purchase_execution_standards import enrich_purchase_archive_fields, enrich_purchase_product_remarks
+from storage.purchase_execution_standards import enrich_purchase_archive_fields
 from storage.date_normalization import parse_date
 
 router = APIRouter()
@@ -265,6 +265,7 @@ PURCHASE_SUMMARY_EXPORT_HEADERS = [
     "原始货号",
     "工厂货号",
     "商品全名",
+    "颜色",
     "单据编号",
     "摘要",
     "附加说明",
@@ -1507,10 +1508,13 @@ def _purchase_detail_completion_text(extra_fields: dict[str, object]) -> str:
     )
 
 
-def _apply_purchase_product_remark(repository, record: dict[str, object], payload: dict[str, object]) -> None:
+def _apply_purchase_archive_fields(repository, record: dict[str, object], payload: dict[str, object]) -> None:
     if _cell_text(record.get("document_type")) != "进货订单":
         return
-    enrich_purchase_product_remarks(repository, [payload])
+    enrich_purchase_archive_fields(repository, [payload])
+    archive_name = payload.pop("archive_product_name", None)
+    if archive_name is not None:
+        payload["product_name"] = archive_name
 
 
 def _normalize_inventory_product_identity(payload: dict[str, object]) -> None:
@@ -1669,6 +1673,11 @@ def _purchase_production_order_title(brand: object) -> str:
     return f"赫德电商（{brand_label}）生产采购单" if brand_label else "赫德电商生产采购单"
 
 
+def _purchase_export_product_name(detail: dict[str, object], product_code: str) -> str:
+    archive_name = detail.get("archive_product_name")
+    return _first_text(detail.get("product_name") if archive_name is None else archive_name, product_code)
+
+
 def _purchase_summary_export_rows(
     details: list[dict[str, object]],
     records_by_id: dict[object, dict[str, object]],
@@ -1697,7 +1706,8 @@ def _purchase_summary_export_rows(
                 # SKU. Export the original SKU of the linked archive instead.
                 "original_code": _cell_text(detail.get("original_sku")),
                 "factory_code": _cell_text(detail_extra_fields.get("factory_code")),
-                "product_name": _first_text(detail.get("product_name"), product_code),
+                "product_name": _purchase_export_product_name(detail, product_code),
+                "colors": set(),
                 "quantity": Decimal("0"),
                 "amount": Decimal("0"),
                 "arrival_quantity": Decimal("0"),
@@ -1711,6 +1721,9 @@ def _purchase_summary_export_rows(
         detail_extra_fields = _dict_or_empty(detail.get("extra_fields"))
         if not group["factory_code"]:
             group["factory_code"] = _cell_text(detail_extra_fields.get("factory_code"))
+        color = _first_text(detail.get("color_name"), detail.get("color_spec"))
+        if color:
+            group["colors"].add(color)
         size_quantities = _dict_or_empty(detail.get("size_quantities"))
         quantity = _purchase_detail_quantity(detail, size_quantities)
         amount = _purchase_detail_amount(detail, quantity)
@@ -1756,6 +1769,7 @@ def _purchase_summary_export_rows(
             group["original_code"],
             group["factory_code"],
             group["product_name"],
+            "、".join(sorted(group["colors"])),
             record_context["document_number"],
             record_context["summary"],
             record_context["additional_note"],
@@ -1806,7 +1820,7 @@ def _append_purchase_size_rows_export(
         product_code = _cell_text(detail.get("product_code"))
         if not product_code:
             continue
-        product_name = _first_text(detail.get("product_name"), product_code)
+        product_name = _purchase_export_product_name(detail, product_code)
         color_barcode = _purchase_color_barcode(product_code, record_context["brand"])
         color_name = _first_text(detail.get("color_name"), detail.get("color_spec"))
         size_quantities = _dict_or_empty(detail.get("size_quantities"))
@@ -3155,13 +3169,12 @@ def _prepare_purchase_order_archive_context(repository, batches, *, require_full
         if not enrich:
             return [], resolved, sizes
 
-        # Enrich only the archives actually matched. GJ/price lookups are not
-        # repeated for unrelated brands, nor queried for each Excel row.
+        # Load full archive fields only for the brands and products matched.
         codes_by_brand = defaultdict(set)
         for code, info in resolved.items():
             codes_by_brand[info["_archive_brand"]].add(code)
         for brand, brand_codes in codes_by_brand.items():
-            lookup = _load_purchase_product_lookup(connection, brand, brand_codes)
+            lookup = _load_purchase_product_lookup(connection, brand, brand_codes, archive_only=True)
             for code in brand_codes:
                 info = resolved[code]
                 match = next((candidate
@@ -3178,7 +3191,9 @@ def _prepare_purchase_order_archive_context(repository, batches, *, require_full
         return _load_color_barcodes(connection), resolved, sizes
 
 
-def _load_purchase_product_lookup(connection, brand: str, product_codes: set[str]) -> dict[str, dict[str, object]]:
+def _load_purchase_product_lookup(
+    connection, brand: str, product_codes: set[str], *, archive_only: bool = False,
+) -> dict[str, dict[str, object]]:
     expanded_codes = sorted({
         candidate
         for code in product_codes
@@ -3189,7 +3204,7 @@ def _load_purchase_product_lookup(connection, brand: str, product_codes: set[str
     # not the input rows, to stay below PostgreSQL's 65,535-parameter limit.
     for offset in range(0, len(expanded_codes), PURCHASE_PRODUCT_LOOKUP_BATCH_SIZE):
         codes = set(expanded_codes[offset:offset + PURCHASE_PRODUCT_LOOKUP_BATCH_SIZE])
-        lookup.update(_load_purchase_product_lookup_batch(connection, brand, codes))
+        lookup.update(_load_purchase_product_lookup_batch(connection, brand, codes, archive_only=archive_only))
     return lookup
 
 
@@ -3197,12 +3212,7 @@ def _inventory_import_lookup_codes(codes: set[str]) -> set[str]:
     return codes | {code.upper() for code in codes}
 
 
-def _load_purchase_product_lookup_batch(connection, brand: str, codes: set[str]) -> dict[str, dict[str, object]]:
-    # Each batch owns disjoint lookup keys. A row matching aliases in other
-    # batches must not update them, or it could override their source ordering.
-    # Archive identity IDs are batched separately because an original-code
-    # alias can identify more than one archive row.
-    lookup: dict[str, dict[str, object]] = {code: {} for code in codes}
+def _load_legacy_document_product_info(connection, brand, codes, lookup):
     gj_statement = (
         sa_select(
             GJ_MERGED_PRODUCT_INFO_TABLE.c.goods_code,
@@ -3279,6 +3289,16 @@ def _load_purchase_product_lookup_batch(connection, brand: str, codes: set[str])
         if price not in (None, "") and not lookup[code].get("unit_price"):
             lookup[code]["unit_price"] = price
 
+
+def _load_purchase_product_lookup_batch(
+    connection, brand: str, codes: set[str], *, archive_only: bool = False,
+) -> dict[str, dict[str, object]]:
+    # Each batch owns disjoint lookup keys so aliases cannot override a
+    # different batch's source ordering.
+    lookup: dict[str, dict[str, object]] = {code: {} for code in codes}
+    if not archive_only:
+        _load_legacy_document_product_info(connection, brand, codes, lookup)
+
     product_table = _product_archive_table_for_brand(connection, brand)
     if product_table is not None:
         archive_candidates: dict[str, list[dict[str, object]]] = defaultdict(list)
@@ -3287,6 +3307,7 @@ def _load_purchase_product_lookup_batch(connection, brand: str, codes: set[str])
                 product_table.c.id,
                 product_table.c.sku,
                 product_table.c.original_sku,
+                product_table.c.product_name,
                 product_table.c.cost,
                 product_table.c.color,
                 product_table.c.color_code,
@@ -3342,17 +3363,15 @@ def _load_purchase_product_lookup_batch(connection, brand: str, codes: set[str])
                 # legacy GJ/fine-table rows or a different product alias.
                 product_info["execution_standard"] = _cell_text(row.get("execution_standard"))
                 product_info["remark"] = _cell_text(row.get("remark"))
+                if archive_only:
+                    product_info["product_name"] = _cell_text(row.get("product_name"))
                 gender_costs = _dict_or_empty(row.get("extra_fields")).get(GENDER_COSTS_FIELD)
                 if gender_costs and not product_info.get(GENDER_COSTS_FIELD):
                     product_info[GENDER_COSTS_FIELD] = gender_costs
                 fallback_fields = {
                     "original_goods_code": _cell_text(row.get("original_sku")),
-                    "factory_code": _cell_text(row.get("factory_sku")),
-                    "upper_material": _cell_text(row.get("upper_material")),
-                    "lining_material": _cell_text(row.get("lining_material")),
-                    "outsole_material": _cell_text(row.get("outsole_material")),
-                    "insole_material": _cell_text(row.get("insole_material")),
-                    "shoe_box_spec": _cell_text(row.get("shoe_box_spec")),
+                    **{target: _cell_text(row.get(source))
+                       for source, target in PURCHASE_PRODUCT_EXTRA_FIELD_MAPPING.items()},
                     "size_range": _cell_text(row.get("size_range")),
                 }
                 _merge_product_info(product_info, fallback_fields)
@@ -3385,7 +3404,7 @@ def _load_purchase_product_lookup_batch(connection, brand: str, codes: set[str])
             lookup[code] = dict(candidates[0])
             if len(candidates) > 1:
                 lookup[code]["_archive_candidates"] = tuple(candidates)
-    if brand == "smiley":
+    if not archive_only and brand == "smiley":
         for row in connection.execute(
             sa_select(
                 SMILEY_FINE_TABLE.c.sku,
@@ -3524,48 +3543,6 @@ def _build_purchase_detail_candidates(connection, query: str, brand: str | None 
         normalized_brand = _normalize_product_archive_brand(candidate_brand)
         if not normalized_brand:
             continue
-        if normalized_brand == "smiley":
-            statement = (
-                sa_select(
-                    SMILEY_FINE_TABLE.c.sku,
-                    SMILEY_FINE_TABLE.c.original_sku,
-                    SMILEY_FINE_TABLE.c.product_name,
-                    SMILEY_FINE_TABLE.c.factory_sku,
-                    SMILEY_FINE_TABLE.c.raw_payload,
-                )
-                .where(or_(
-                    SMILEY_FINE_TABLE.c.sku.ilike(f"%{keyword}%"),
-                    SMILEY_FINE_TABLE.c.original_sku.ilike(f"%{keyword}%"),
-                ))
-                .order_by(SMILEY_FINE_TABLE.c.snapshot_date.desc().nulls_last(), desc(SMILEY_FINE_TABLE.c.updated_at), desc(SMILEY_FINE_TABLE.c.id))
-                .limit(limit)
-            )
-            rows = connection.execute(statement).mappings()
-            for row in rows:
-                sku = _cell_text(row.get("sku"))
-                original_sku = _cell_text(row.get("original_sku")) or sku
-                key = (normalized_brand, sku)
-                if not sku or key in seen:
-                    continue
-                raw_payload = _dict_or_empty(row.get("raw_payload"))
-                items.append({
-                    "product_code": sku,
-                    "sku": sku,
-                    "original_sku": original_sku,
-                    "product_name": _cell_text(row.get("product_name")),
-                    "color_name": _first_text(
-                        raw_payload.get("颜色名称"),
-                        raw_payload.get("颜色"),
-                        raw_payload.get("新色"),
-                        raw_payload.get("颜色及规格"),
-                    ),
-                    "factory_code": _cell_text(row.get("factory_sku")),
-                    "brand": normalized_brand,
-                })
-                seen.add(key)
-                if len(items) >= limit:
-                    return items
-
         product_table = _product_archive_table_for_brand(connection, normalized_brand)
         if product_table is not None:
             rows = connection.execute(
@@ -3574,12 +3551,13 @@ def _build_purchase_detail_candidates(connection, query: str, brand: str | None 
                     product_table.c.original_sku,
                     product_table.c.color,
                     product_table.c.factory_sku,
-                    product_table.c.product_model,
+                    product_table.c.product_name,
                 )
                 .where(or_(
                     product_table.c.sku.ilike(f"%{keyword}%"),
                     product_table.c.original_sku.ilike(f"%{keyword}%"),
                 ))
+                .where(product_table.c.deleted_at.is_(None))
                 .order_by(desc(product_table.c.updated_at), desc(product_table.c.id))
                 .limit(limit)
             ).mappings()
@@ -3593,7 +3571,7 @@ def _build_purchase_detail_candidates(connection, query: str, brand: str | None 
                     "product_code": sku,
                     "sku": sku,
                     "original_sku": original_sku,
-                    "product_name": _cell_text(row.get("product_model")),
+                    "product_name": _cell_text(row.get("product_name")),
                     "color_name": _cell_text(row.get("color")),
                     "factory_code": _cell_text(row.get("factory_sku")),
                     "brand": normalized_brand,
@@ -3602,50 +3580,13 @@ def _build_purchase_detail_candidates(connection, query: str, brand: str | None 
                 if len(items) >= limit:
                     return items
 
-        gj_statement = (
-            sa_select(
-                GJ_MERGED_PRODUCT_INFO_TABLE.c.goods_code,
-                GJ_MERGED_PRODUCT_INFO_TABLE.c.original_goods_code,
-                GJ_MERGED_PRODUCT_INFO_TABLE.c.goods_full_name,
-                GJ_MERGED_PRODUCT_INFO_TABLE.c.product_name,
-                GJ_MERGED_PRODUCT_INFO_TABLE.c.factory_code,
-                GJ_MERGED_PRODUCT_INFO_TABLE.c.fine_table_brand,
-            )
-            .where(or_(
-                GJ_MERGED_PRODUCT_INFO_TABLE.c.goods_code.ilike(f"%{keyword}%"),
-                GJ_MERGED_PRODUCT_INFO_TABLE.c.original_goods_code.ilike(f"%{keyword}%"),
-            ))
-            .where(GJ_MERGED_PRODUCT_INFO_TABLE.c.fine_table_brand == normalized_brand)
-            .order_by(
-                GJ_MERGED_PRODUCT_INFO_TABLE.c.source_date_value.desc().nulls_last(),
-                desc(GJ_MERGED_PRODUCT_INFO_TABLE.c.updated_at),
-                desc(GJ_MERGED_PRODUCT_INFO_TABLE.c.id),
-            )
-            .limit(limit)
-        )
-        for row in connection.execute(gj_statement).mappings():
-            sku = _cell_text(row.get("goods_code"))
-            original_sku = _cell_text(row.get("original_goods_code")) or sku
-            key = (normalized_brand, sku)
-            if not sku or key in seen:
-                continue
-            items.append({
-                "product_code": sku,
-                "sku": sku,
-                "original_sku": original_sku,
-                "product_name": _first_text(row.get("goods_full_name"), row.get("product_name")),
-                "color_name": "",
-                "factory_code": _cell_text(row.get("factory_code")),
-                "brand": _cell_text(row.get("fine_table_brand")) or normalized_brand,
-            })
-            seen.add(key)
-            if len(items) >= limit:
-                return items
-
     return items
 
 
-def _purchase_detail_extra_fields(product_info: dict[str, object], detail_code: object, imported_extra_fields: object | None = None) -> dict[str, str]:
+def _purchase_detail_extra_fields(
+    product_info: dict[str, object], detail_code: object, imported_extra_fields: object | None = None, *,
+    archive_only: bool = False,
+) -> dict[str, str]:
     code = _cell_text(detail_code)
     original_code = _first_text(
         product_info.get("_archive_sku"),
@@ -3669,6 +3610,8 @@ def _purchase_detail_extra_fields(product_info: dict[str, object], detail_code: 
         for key, value in imported_extra_fields.items():
             if key not in PURCHASE_DETAIL_EXTRA_FIELDS:
                 continue
+            if archive_only and key in PURCHASE_PRODUCT_EXTRA_FIELD_MAPPING.values():
+                continue
             text = _cell_text(value)
             if text or key == "inner_color_code":
                 extra_fields[key] = text
@@ -3686,13 +3629,17 @@ def _lookup_has_product_data(item: dict[str, object]) -> bool:
     return bool(item.get("_matched_product"))
 
 
-def _build_purchase_detail_lookup_for_brand(connection, product_code: str, quantity: Decimal, brand: str, *, normalize_import_code: bool = False) -> dict[str, object]:
+def _build_purchase_detail_lookup_for_brand(
+    connection, product_code: str, quantity: Decimal, brand: str, *, normalize_import_code: bool = False,
+    archive_only: bool = False,
+) -> dict[str, object]:
     raw_code = product_code.strip()
     if not raw_code:
         raise HTTPException(status_code=400, detail="货号不能为空")
 
     codes = _inventory_import_lookup_codes({raw_code}) if normalize_import_code else {raw_code}
-    product_lookup = _load_purchase_product_lookup(connection, brand, codes)
+    lookup_options = {"archive_only": True} if archive_only else {}
+    product_lookup = _load_purchase_product_lookup(connection, brand, codes, **lookup_options)
     size_groups = _load_purchase_size_group_items(connection, {
         _cell_text(info.get("size_range")) for info in _purchase_product_lookup_infos(product_lookup)
         if _cell_text(info.get("size_range"))
@@ -3784,22 +3731,25 @@ def _build_purchase_detail_lookup(
     ]))
     fallback: dict[str, object] | None = None
     matched_fallback: dict[str, object] | None = None
+    lookup_options = {"archive_only": True} if document_type == "进货订单" else {}
     for candidate in brands:
         if not candidate:
             continue
-        item = _build_purchase_detail_lookup_for_brand(connection, product_code, quantity, candidate)
+        item = _build_purchase_detail_lookup_for_brand(connection, product_code, quantity, candidate, **lookup_options)
         if fallback is None:
             fallback = item
         if _lookup_has_product_data(item):
             if matched_fallback is None:
                 matched_fallback = item
-            if item.get("size_labels") or item.get("size_range"):
+            if document_type == "进货订单" or item.get("size_labels") or item.get("size_range"):
                 break
     else:
-        item = matched_fallback or fallback or _build_purchase_detail_lookup_for_brand(connection, product_code, quantity, "cbanner_mens")
+        item = matched_fallback or fallback or _build_purchase_detail_lookup_for_brand(
+            connection, product_code, quantity, "cbanner_mens", **lookup_options,
+        )
     item["matched_product"] = _lookup_has_product_data(item)
     item.pop("_matched_product", None)
-    if document_type in PURCHASE_COST_DOCUMENT_TYPES:
+    if document_type in PURCHASE_COST_DOCUMENT_TYPES or document_type == "进货订单":
         price = _purchase_detail_default_price(item, document_type)
         item["unit_price"] = _fmt_decimal(price) if price else None
         item["amount"] = _fmt_decimal(quantity * price) if quantity and price else None
@@ -3807,7 +3757,7 @@ def _build_purchase_detail_lookup(
 
 
 def _purchase_detail_default_price(product_info: dict[str, object], document_type: str) -> Decimal:
-    if document_type in PURCHASE_COST_DOCUMENT_TYPES:
+    if document_type in PURCHASE_COST_DOCUMENT_TYPES or document_type == "进货订单":
         if product_info.get(GENDER_COSTS_FIELD):
             return price_for_sizes(product_info[GENDER_COSTS_FIELD], product_info.get("size_quantities")) or Decimal("0")
         price = _to_decimal(product_info.get("_archive_factory_price"))
@@ -3860,6 +3810,7 @@ def _gendered_detail_payloads(repository, record: dict[str, object], payload: di
             product_code,
             _to_decimal(payload.get("quantity")),
             brand,
+            document_type=normalize_document_type(record.get("document_type")),
         )
     if (
         hasattr(repository, "latest_document_costs")
@@ -4169,7 +4120,8 @@ def _build_purchase_details_from_rows(
         }
     if archive_context is None:
         with repository.engine.connect() as connection:
-            product_lookup = _load_purchase_product_lookup(connection, brand, lookup_codes)
+            lookup_options = {"archive_only": True} if document_type == "进货订单" else {}
+            product_lookup = _load_purchase_product_lookup(connection, brand, lookup_codes, **lookup_options)
             size_ranges = {
                 _cell_text(product_info.get("size_range"))
                 for product_info in _purchase_product_lookup_infos(product_lookup)
@@ -4308,7 +4260,9 @@ def _build_purchase_details_from_rows(
         product_name = str(product_info.get("product_name") or "").strip()
         if not product_name:
             product_name = f"{original_sku}{color_name}" if color_name else original_sku
-        extra_fields = _purchase_detail_extra_fields(product_info, original_sku, row.get("extra_fields"))
+        extra_fields = _purchase_detail_extra_fields(
+            product_info, original_sku, row.get("extra_fields"), archive_only=document_type == "进货订单",
+        )
         size_range = _cell_text(product_info.get("size_range"))
         size_group_items = size_group_items_by_range.get(size_range, ())
         if size_range:
@@ -5048,7 +5002,6 @@ def _list_inventory_export_details(
     *,
     document_type: str | None,
     product_code: str | None,
-    include_purchase_remarks: bool = True,
 ) -> list[dict[str, object]]:
     document_ids = [int(item["id"]) for item in items]
     normalized_product_code = _cell_text(product_code)
@@ -5059,9 +5012,8 @@ def _list_inventory_export_details(
         )
     else:
         details = repository.list_details_for_documents(document_ids)
-    if include_purchase_remarks:
-        purchase_ids = {item["id"] for item in items if _cell_text(item.get("document_type")) == "进货订单"}
-        enrich_purchase_product_remarks(repository, [detail for detail in details if detail.get("document_id") in purchase_ids])
+    purchase_ids = {item["id"] for item in items if _cell_text(item.get("document_type")) == "进货订单"}
+    enrich_purchase_archive_fields(repository, [detail for detail in details if detail.get("document_id") in purchase_ids])
     return details
 
 
@@ -5253,12 +5205,10 @@ def _export_inventory_workbook(
     check_cancelled: Callable[[], None] | None = None,
 ):
     is_purchase_detail_export = document_type == "进货订单"
-    is_purchase_summary = is_purchase_detail_export and (purchase_export_mode or "summary").strip() in {"", "summary"}
     has_purchase_orders = any(item.get("document_type") == "进货订单" for item in items)
     if is_purchase_detail_export or has_purchase_orders:
         details = _list_inventory_export_details(
             repository, items, document_type=document_type, product_code=product_code,
-            include_purchase_remarks=not is_purchase_summary,
         )
         if check_cancelled:
             check_cancelled()
@@ -7759,7 +7709,7 @@ def create_inventory_detail(request: Request, record_id: int, payload: dict):
         raise HTTPException(status_code=404, detail="Record not found")
     _require_inventory_history_write(request, record)
     _normalize_inventory_product_identity(payload)
-    _apply_purchase_product_remark(repository, record, payload)
+    _apply_purchase_archive_fields(repository, record, payload)
     payload["document_id"] = record_id
     detail_payloads = [
         _apply_product_archive_cost(repository, record, detail_payload)
@@ -7786,7 +7736,7 @@ def update_inventory_detail(request: Request, record_id: int, detail_id: int, pa
         raise HTTPException(status_code=404, detail="Detail not found")
     _require_inventory_history_write(request, record)
     _normalize_inventory_product_identity(payload)
-    _apply_purchase_product_remark(repository, record, payload)
+    _apply_purchase_archive_fields(repository, record, payload)
     payload["document_id"] = record_id
     detail_payloads = [
         _apply_product_archive_cost(repository, record, detail_payload)
@@ -8063,6 +8013,7 @@ def _import_inventory(request: Request, filename: str | None, content: bytes):
                     normalized_lookup = _build_purchase_detail_lookup_for_brand(
                         connection, product_code, _to_decimal(detail_payload.get("quantity")), imported_brand,
                         normalize_import_code=True,
+                        **({"archive_only": True} if doc_type == "进货订单" else {}),
                     )
                     if normalized_lookup.get("product_identity_id"):
                         lookup = normalized_lookup
@@ -8070,6 +8021,7 @@ def _import_inventory(request: Request, filename: str | None, content: bytes):
                 if lookup is None:
                     lookup = _build_purchase_detail_lookup(
                         connection, product_code, _to_decimal(detail_payload.get("quantity")), imported_brand,
+                        document_type=doc_type,
                     )
                 recent_cost = (
                     _latest_document_cost(repository, product_code, lookup, doc_payload)
@@ -8087,6 +8039,13 @@ def _import_inventory(request: Request, filename: str | None, content: bytes):
             if size_labels:
                 extra_fields["size_labels"] = "|".join(size_labels)
             gender_costs = lookup.get(GENDER_COSTS_FIELD)
+            if doc_type == "进货订单" and lookup.get("product_identity_id"):
+                detail_payload["product_code"] = lookup["product_code"]
+                detail_payload["product_identity_id"] = lookup["product_identity_id"]
+                detail_payload["product_name"] = lookup["product_name"]
+                extra_fields.update({
+                    key: lookup["extra_fields"][key] for key in PURCHASE_PRODUCT_EXTRA_FIELD_MAPPING.values()
+                })
             if gender_costs:
                 detail_payload["product_code"] = lookup.get("product_code") or product_code
                 if lookup.get("product_identity_id") is not None:
