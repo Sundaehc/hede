@@ -117,9 +117,15 @@ def test_cbanner_womens_size_export_style_context_reads_archive_fields():
                 "toe_shape": "方头",
                 "heel_height": "高跟",
                 "rear_heel_height": "5cm",
+                "product_name": "档案鞋款",
+                "original_sku": "ARCHIVE-STYLE",
+                "upper_material": "档案鞋面",
+                "lining_material": "档案内里",
+                "outsole_material": "档案大底",
+                "insole_material": "档案鞋垫",
+                "execution_standard": "档案标准",
             }
         },
-        {},
     )
 
     assert [
@@ -134,6 +140,13 @@ def test_cbanner_womens_size_export_style_context_reads_archive_fields():
         context["heel_height"],
         context["rear_heel_height"],
     ] == ["厚底", "蝴蝶结", "低帮", "浅口", "短筒", "系带", "网面", "方头", "高跟", "5cm"]
+    assert context["product_name"] == "档案鞋款"
+    assert context["original_sku"] == "ARCHIVE-STYLE"
+    assert context["upper_material"] == "档案鞋面"
+    assert context["lining_material"] == "档案内里"
+    assert context["outsole_material"] == "档案大底"
+    assert context["insole_material"] == "档案鞋垫"
+    assert context["execution_standard"] == "档案标准"
 
 
 def test_size_export_uses_archive_fallback_when_profile_is_missing():
@@ -157,6 +170,7 @@ def test_size_export_uses_archive_fallback_when_profile_is_missing():
             "id": "archive-11",
             "product_code": "MISSING",
             "style_code": "MISSING",
+            "_archive_sku": "MISSING",
             "color_name": "白色",
             "size_barcode": "",
             "raw_payload": {},

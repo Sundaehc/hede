@@ -3846,6 +3846,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
         title={isPurchasePage ? "采购单管理操作日志" : "经营历程操作日志"}
         open={operationLogOpen}
         onOpenChange={setOperationLogOpen}
+        warehouseOptions={warehouseSelectOptions}
       />}
 
       {detailDocumentId !== null && <InventoryDetailPanel

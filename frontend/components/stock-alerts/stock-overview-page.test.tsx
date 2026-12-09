@@ -554,6 +554,12 @@ test("opens the matching suggestions from the inventory overview", async () => {
 })
 
 test("an operator can inspect sizes and confirm the exact decision snapshot in the existing workflow", async () => {
+  assignees.mockResolvedValueOnce({
+    items: [
+      { id: 7, name: "王伟", department: "运营" },
+      { id: 8, name: "陈明", department: "开发部", username: "chenming" },
+    ],
+  })
   render(<StockOverviewPage />)
   fireEvent.click(screen.getByRole("tab", { name: "处理建议" }))
   fireEvent.click(await screen.findByRole("button", { name: "STOCK-42" }))
@@ -566,9 +572,20 @@ test("an operator can inspect sizes and confirm the exact decision snapshot in t
   ).toBeInTheDocument()
   fireEvent.click(within(detail).getByRole("button", { name: "分配待办" }))
   const dialog = await screen.findByRole("dialog", { name: "分配预警待办" })
-  await waitFor(() =>
-    expect(within(dialog).getByLabelText("负责人")).toHaveValue("7")
-  )
+  const assignee = within(dialog).getByRole("combobox", { name: "负责人" })
+  await waitFor(() => expect(assignee).toHaveValue("王伟 - 运营"))
+  fireEvent.focus(assignee)
+  fireEvent.change(assignee, { target: { value: "没有匹配" } })
+  expect(await within(dialog).findByText("没有匹配的负责人")).toBeVisible()
+  fireEvent.keyDown(assignee, { key: "Enter" })
+  expect(assign).not.toHaveBeenCalled()
+  fireEvent.change(assignee, { target: { value: "MING 开发" } })
+  const option = await within(dialog).findByRole("option", { name: /陈明/ })
+  expect(assignee).toHaveAttribute("aria-activedescendant", option.id)
+  expect(within(dialog).queryByRole("option", { name: /王伟/ })).toBeNull()
+  fireEvent.keyDown(assignee, { key: "Enter" })
+  expect(assignee).toHaveValue("陈明 - 开发部 · chenming")
+  expect(assign).not.toHaveBeenCalled()
   const submit = within(dialog)
     .getAllByRole("button")
     .find((button) => button.getAttribute("type") === "submit")!
@@ -580,7 +597,7 @@ test("an operator can inspect sizes and confirm the exact decision snapshot in t
         product_id: 42,
         due_date: "2099-01-09",
         signature: "a".repeat(64),
-        assignee_id: 7,
+        assignee_id: 8,
       })
     )
   )

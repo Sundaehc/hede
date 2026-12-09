@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from api.routes.images import image_url_for, router as images_router
 from domain.sources import CBANNER_HEJIN_BRAND
+from storage.us3_image_storage import us3_object_key
 
 
 def test_serve_image_resolves_product_archive_brand(tmp_path):
@@ -45,10 +46,36 @@ def test_hejin_product_image_lookup_and_serving_use_cbanner_root(tmp_path):
     assert lookup.json()["matched_by"] == "original_sku"
 
     url = image_url_for(CBANNER_HEJIN_BRAND, lookup.json()["image_path"], app.state.settings)
-    assert url == f"/images/serve/{CBANNER_HEJIN_BRAND}/hejin/{image_path.name}"
-    served = client.get(url)
-    assert served.status_code == 200
-    assert served.content == b"hejin-image"
+    assert url == f"/images/serve/cbanner_hejin/hejin/{image_path.name}"
+    for path in (url, f"/images/serve/{CBANNER_HEJIN_BRAND}/hejin/{image_path.name}"):
+        served = client.get(path)
+        assert served.status_code == 200
+        assert served.content == b"hejin-image"
+
+
+def test_hejin_image_urls_use_the_same_us3_key(tmp_path):
+    filename = "QJ-A171118D09.jpg"
+
+    class FakeUS3Storage:
+        def object_key(self, brand, relative_path):
+            return us3_object_key(brand=brand, relative_path=relative_path)
+
+        def has_synced_object(self, object_key):
+            return object_key == f"cbanner_hejin/{filename}"
+
+        def private_download_url(self, object_key):
+            return f"https://private.example/{object_key}"
+
+    app = FastAPI()
+    app.state.settings = SimpleNamespace(image_roots={"cbanner": tmp_path})
+    app.state.us3_image_storage = FakeUS3Storage()
+    app.include_router(images_router)
+    client = TestClient(app)
+
+    for brand in ("cbanner_hejin", CBANNER_HEJIN_BRAND):
+        response = client.get(f"/images/serve/{brand}/{filename}", follow_redirects=False)
+        assert response.status_code == 307
+        assert response.headers["location"] == f"https://private.example/cbanner_hejin/{filename}"
 
 
 def test_serve_image_redirects_to_private_us3_url_when_synced(tmp_path):

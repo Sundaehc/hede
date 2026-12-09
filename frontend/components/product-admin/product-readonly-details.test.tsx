@@ -246,6 +246,12 @@ it("finance can edit existing products with dedicated editing permission", async
 
 it.each([false, true])("opens quality reports from the archive with edit access set to %s", async (canEdit) => {
   const user = userEvent.setup()
+  mockListProducts.mockResolvedValue({
+    items: [{ ...sampleItem, quality_report_status: "available" }],
+    total: 1,
+    page: 1,
+    page_size: 10,
+  })
   mockAuth.hasPermission.mockImplementation((permission) =>
     permission === "product.view" || (canEdit && permission === "product.edit")
   )
@@ -261,12 +267,12 @@ it.each([false, true])("opens quality reports from the archive with edit access 
   render(<ProductAdminPage />)
   const card = await screen.findByRole("group", { name: "商品信息 READONLY-007" })
   expect(Boolean(within(card).queryByRole("button", { name: "编辑" }))).toBe(canEdit)
-  await user.click(within(card).getByRole("button", { name: "查看详情" }))
-  const dialog = within(screen.getByRole("dialog", { name: "商品详情" }))
-  expect(dialog.getByRole("heading", { name: "基础信息" })).toBeVisible()
+  expect(within(card).getByText("有质检报告")).toBeVisible()
+  expect(within(card).getByRole("button", { name: "质检报告" })).toBeVisible()
   expect(mockQualityReports).not.toHaveBeenCalled()
 
-  await user.click(dialog.getByRole("tab", { name: "质检报告" }))
+  await user.click(within(card).getByRole("button", { name: "质检报告" }))
+  const dialog = within(screen.getByRole("dialog", { name: "商品详情" }))
   const reports = within(await dialog.findByRole("region", { name: "质检报告列表" }))
   expect(mockQualityReports).toHaveBeenCalledWith("cbanner_mens", 7, expect.any(AbortSignal))
   const first = await reports.findByRole("link", { name: "合格报告.pdf" })
@@ -280,7 +286,7 @@ it.each([false, true])("opens quality reports from the archive with edit access 
   expect(reports.queryByRole("link", { name: "质检汇总.xlsx" })).not.toBeInTheDocument()
   expect(reports.getByText("未找到原件")).toBeVisible()
   expect(reports.getAllByRole("link")).toHaveLength(3)
-  await user.click(dialog.getByRole("tab", { name: "商品资料" }))
+  await user.click(dialog.getByRole("button", { name: "商品资料" }))
   expect(dialog.getByRole("heading", { name: "基础信息" })).toBeVisible()
 })
 

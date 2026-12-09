@@ -46,7 +46,12 @@ export type StockAlertTask = StockAlertTaskSummary & {
   updated_at: string
   completed_at: string | null
 }
-export type TaskAssignee = { id: number; name: string; department: string }
+export type TaskAssignee = {
+  id: number
+  name: string
+  username?: string
+  department: string
+}
 export type TaskFilters = {
   scope: "mine" | "all"
   status: "open" | "overdue" | "completed" | "all"

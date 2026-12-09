@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react"
 import { useCrossTabRefresh } from "@/lib/use-cross-tab-refresh"
-import { Plus, Trash2, Edit, X, Upload, Search, Printer, Settings2, ChevronLeft, ChevronRight, Filter, LoaderCircle } from "lucide-react"
+import { AlertCircle, Check, Copy, Plus, Trash2, Edit, X, Upload, Search, Printer, Settings2, ChevronLeft, ChevronRight, Filter, LoaderCircle } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -24,6 +24,7 @@ import {
 } from "@/components/inventory-admin/purchase-print-template-editor"
 import { cancelLabelsWithLocalAgent, printLabelsWithLocalAgent } from "@/lib/local-label-print"
 import { getPurchasePrintToday } from "@/lib/purchase-print-date"
+import { copyTextareaText } from "@/lib/copy-textarea"
 import { useAccountPreferenceState } from "@/lib/session-query-state"
 import { DEFAULT_PURCHASE_DETAIL_COLUMN_ORDER, DEFAULT_PURCHASE_DETAIL_COLUMN_WIDTHS, PURCHASE_DETAIL_COLUMNS, normalizePurchaseDetailColumnOrder, normalizePurchaseDetailColumnWidths, purchaseDetailColumnWidthLimits, type PurchaseDetailColumnKey } from "@/lib/purchase-detail-columns"
 import { PurchaseDetailColumnSettings } from "./purchase-detail-column-settings"
@@ -415,6 +416,60 @@ function purchaseColumnValue(item: InventoryDetail, key: PurchaseDetailColumnKey
     case "inner_color_code": return getPurchaseDetailExtra(item, key) || ""
     default: return getPurchaseDetailExtra(item, key) || "-"
   }
+}
+
+function CopyablePurchaseCode({ code }: { code: string }) {
+  const [copyState, setCopyState] = useState<"copied" | "failed" | null>(null)
+
+  useEffect(() => {
+    if (!copyState) return
+    const timeout = window.setTimeout(() => setCopyState(null), 2000)
+    return () => window.clearTimeout(timeout)
+  }, [copyState])
+
+  const Icon = copyState === "copied" ? Check : copyState === "failed" ? AlertCircle : Copy
+  const feedback = copyState === "copied" ? "已复制货号" : copyState === "failed" ? "复制失败，请重试" : ""
+
+  return (
+    <>
+      <button
+        type="button"
+        className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded px-0.5 text-left hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        aria-label={`复制货号 ${code}`}
+        title={feedback || `复制货号 ${code}`}
+        onClick={async (event) => {
+          event.stopPropagation()
+          const button = event.currentTarget
+          const previousFocus = document.activeElement
+          const textarea = document.createElement("textarea")
+          textarea.value = code
+          textarea.readOnly = true
+          textarea.tabIndex = -1
+          textarea.className = "pointer-events-none fixed top-0 left-0 size-px opacity-0"
+          document.body.appendChild(textarea)
+          try {
+            setCopyState(await copyTextareaText(textarea) ? "copied" : "failed")
+          } finally {
+            const restoreFocus = document.activeElement === textarea
+            textarea.remove()
+            if (restoreFocus) {
+              const target = previousFocus instanceof HTMLElement && previousFocus.isConnected
+                ? previousFocus
+                : button
+              target.focus({ preventScroll: true })
+            }
+          }
+        }}
+      >
+        <span className="min-w-0 truncate">{code}</span>
+        <Icon
+          aria-hidden="true"
+          className={`size-3.5 shrink-0 ${copyState === "copied" ? "text-emerald-600 dark:text-emerald-400" : copyState === "failed" ? "text-destructive" : "text-muted-foreground"}`}
+        />
+      </button>
+      <span role="status" className="sr-only">{feedback}</span>
+    </>
+  )
 }
 
 export function InventoryDetailPanel({
@@ -1754,7 +1809,11 @@ export function InventoryDetailPanel({
                         const value = purchaseColumnValue(item, key)
                         const cellClass = ["quantity", "unit_price", "amount"].includes(key) ? purchaseNumberCellClassName
                           : ["product_code", "image_code", "factory_code", "style_code", "inner_color_code"].includes(key) ? purchaseCodeCellClassName : purchaseTextCellClassName
-                        return <td key={key} className={`${cellClass} ${fixed}`} title={String(value)}>{value}</td>
+                        return <td key={key} className={`${cellClass} ${fixed}`} title={String(value)}>
+                          {key === "product_code" && item.product_code
+                            ? <CopyablePurchaseCode key={item.product_code} code={item.product_code} />
+                            : value}
+                        </td>
                       })}
                     </>
                   ) : (

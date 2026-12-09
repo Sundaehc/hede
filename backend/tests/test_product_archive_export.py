@@ -17,7 +17,6 @@ from sqlalchemy.pool import StaticPool
 from api.routes import import_export, suppliers
 from domain import excluded_skus
 from domain.color_barcode_schema import COLOR_BARCODE_TABLE
-from domain.gj_schema import GJ_MERGED_PRODUCT_INFO_TABLE
 from domain.inventory_schema import SUPPLIER_BRAND_TABLE
 from domain.product_archive_features import has_womens_product_style_fields
 from domain.schema import PRODUCT_ARCHIVE_TABLES, build_product_archive_table
@@ -50,7 +49,6 @@ def archive_export_client(monkeypatch, request):
         SIZE_GROUP_ITEMS_TABLE,
         COLOR_BARCODE_TABLE,
         JST_PRODUCT_PROFILE_TABLE,
-        GJ_MERGED_PRODUCT_INFO_TABLE,
     ):
         source.to_metadata(metadata)
     brand_table = metadata.tables[SUPPLIER_BRAND_TABLE.name]
@@ -236,14 +234,12 @@ def test_all_brand_price_export_includes_new_brand(archive_export_client):
     assert {row["货号"] for row in result.rows} == {"HJ-001", "HJ-002", "EB-001"}
 
 
-def test_custom_brand_size_export_does_not_use_other_brand_external_data(archive_export_client, monkeypatch):
+def test_custom_brand_size_export_does_not_use_other_brand_profile_data(archive_export_client, monkeypatch):
     foreign_profiles = Mock(return_value=[{
         "id": 999, "product_code": "FOREIGN-SIZE", "style_code": "STYLE-OLD", "size_barcode": "999",
         "raw_payload": {"品牌": "其他品牌", "成本价": "999"},
     }])
-    foreign_goods = Mock(return_value={"STYLE-OLD": {"brand": "其他品牌", "upper_material": "其他材质"}})
     monkeypatch.setattr(import_export, "_load_product_profile_rows", foreign_profiles)
-    monkeypatch.setattr(import_export, "_load_gj_rows", foreign_goods)
     result = _export(archive_export_client, mode="with_sizes", ids="4")
     assert len(result.rows) == 1
     assert result.rows[0]["商品编码"] == "HJ-OLD"
@@ -251,7 +247,6 @@ def test_custom_brand_size_export_does_not_use_other_brand_external_data(archive
     assert result.rows[0]["品牌"] == archive_export_client.label
     assert result.rows[0]["鞋面材质"] == "本品牌材质"
     foreign_profiles.assert_not_called()
-    foreign_goods.assert_not_called()
 
 
 def test_custom_brand_size_export_uses_maintained_size_group(archive_export_client):
@@ -339,7 +334,7 @@ def test_builtin_brand_still_backfills_missing_export_costs(archive_export_clien
     archive_export_client.costs.assert_called_once()
 
 
-def test_builtin_brand_size_export_retains_external_profile_lookup(archive_export_client, monkeypatch):
+def test_builtin_brand_size_export_uses_size_profile_and_archive_data(archive_export_client, monkeypatch):
     with archive_export_client.repository.engine.begin() as connection:
         connection.execute(
             archive_export_client.tables["eblan"].update()
@@ -349,15 +344,13 @@ def test_builtin_brand_size_export_retains_external_profile_lookup(archive_expor
         "id": 1, "product_code": "EB-00134", "style_code": "EB-001", "color_name": "黑色", "size_barcode": "34",
         "raw_payload": {"品牌": "伊伴"},
     }])
-    goods_lookup = Mock(return_value={})
     monkeypatch.setattr(import_export, "_load_product_profile_rows", profile_lookup)
-    monkeypatch.setattr(import_export, "_load_gj_rows", goods_lookup)
     result = _export(archive_export_client, brand="eblan", mode="with_sizes")
     assert len(result.rows) == 1
     assert result.rows[0]["商品编码"] == "EB-00134"
     assert result.rows[0]["品牌"] == "伊伴"
+    assert result.rows[0]["鞋面材质"] == "本品牌材质"
     profile_lookup.assert_called_once()
-    goods_lookup.assert_called_once()
 
 
 def test_brands_created_after_initial_exports_are_discovered_without_restart(archive_export_client):

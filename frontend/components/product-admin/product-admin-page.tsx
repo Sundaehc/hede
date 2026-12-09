@@ -85,6 +85,7 @@ export function ProductAdminPage() {
   const [dialogMode, setDialogMode] = useState<"create" | "edit">("create")
   const [selectedItem, setSelectedItem] = useState<ProductListItem | null>(null)
   const [detailItem, setDetailItem] = useState<ProductListItem | null>(null)
+  const [detailTab, setDetailTab] = useState<"details" | "quality">("details")
   const [copywritingItem, setCopywritingItem] = useState<ProductListItem | null>(null)
   const [previewImage, setPreviewImage] = useState<{ src: string; alt: string } | null>(null)
   const [operationLogOpen, setOperationLogOpen] = useState(false)
@@ -427,6 +428,7 @@ export function ProductAdminPage() {
   const canImportProducts = canUseFeature(user, "/products", "import", hasPermission("product.import"))
   const canViewProductCost = user?.role_code === "super_admin" || !["客服部", "美工部"].includes(user?.department_code ?? "")
   const canExportPrices = canUseFeature(user, "/products", "price_export", hasPermission("product.export") || hasPermission("product.price_export")) && canViewProductCost
+  const canViewQualityReports = canViewProducts && canUseFeature(user, "/products", "quality", true)
   const canSelectProducts = canDeleteProducts || canExportProducts || canExportPrices
   const canGenerateCopywriting = canViewProducts && (["美工部", "财务部"].includes(user?.department_code ?? "") || user?.role_code === "super_admin")
     && canUseFeature(user, "/products", "copywriting", true)
@@ -616,7 +618,14 @@ export function ProductAdminPage() {
               onToggleSelect={handleToggleSelect}
               onToggleSelectAll={handleToggleSelectAll}
               onBatchDelete={showBatchDelete && canDeleteProducts ? handleBatchDeleteRequest : undefined}
-              onView={canViewProducts ? setDetailItem : undefined}
+              onView={canViewProducts ? (item) => {
+                setDetailTab("details")
+                setDetailItem(item)
+              } : undefined}
+              onViewQuality={canViewQualityReports ? (item) => {
+                setDetailTab("quality")
+                setDetailItem(item)
+              } : undefined}
               onCopywriting={canGenerateCopywriting ? setCopywritingItem : undefined}
               onEdit={!canEditProducts ? undefined : (item) => {
                 setDialogMode("edit")
@@ -654,10 +663,15 @@ export function ProductAdminPage() {
 
         {detailItem && canViewProducts ? (
           <ProductDetailDialog
+            key={`${detailItem.brand}:${detailItem.id}`}
             item={detailItem}
             brands={productArchiveBrands}
             showCost={canViewProductCost}
-            onClose={() => setDetailItem(null)}
+            initialTab={detailTab}
+            onClose={() => {
+              setDetailItem(null)
+              setDetailTab("details")
+            }}
           />
         ) : null}
 

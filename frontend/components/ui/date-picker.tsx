@@ -344,7 +344,7 @@ export function DatePicker({
             event.preventDefault()
             focusDay(focusedDate)
           }}
-          className="z-[150] w-[min(20rem,calc(100vw-1.5rem))] overflow-hidden rounded-2xl border border-border/80 bg-popover text-popover-foreground shadow-xl shadow-black/10 outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 motion-reduce:animate-none"
+          className="z-[150] max-h-[var(--radix-popover-content-available-height)] w-[min(20rem,calc(100vw-1.5rem))] overflow-x-hidden overflow-y-auto overscroll-contain rounded-2xl border border-border/80 bg-popover text-popover-foreground shadow-xl shadow-black/10 outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 motion-reduce:animate-none"
         >
           <div className="flex items-center justify-between gap-3 border-b border-border/60 bg-muted/30 px-4 py-3">
             <div className="flex items-center gap-1">

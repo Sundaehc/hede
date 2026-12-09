@@ -31,7 +31,6 @@ from api.product_cost_access import request_can_view_product_cost
 from api.routes.images import get_image_matcher, image_url_for
 from domain.excluded_skus import is_excluded_sku, not_excluded_sku_condition
 from domain.fields import PRODUCT_FIELDS, PRODUCT_MARKET_PRICE_FIELD
-from domain.gj_schema import GJ_MERGED_PRODUCT_INFO_TABLE
 from domain.inventory_schema import SUPPLIER_BRAND_TABLE
 from domain.ni_gendered_costs import GENDER_COSTS_FIELD, NI_COST_FIELDS, ni_cost_values, price_for_sizes, store_ni_cost_values
 from domain.product_archive_features import has_product_market_price, has_womens_product_style_fields
@@ -150,23 +149,6 @@ SIZE_EXPORT_WIDTH_BY_HEADER = {
     "成本价": 12,
     "LOGO": 14,
 }
-GJ_SIZE_EXPORT_COLUMNS = (
-    "goods_code",
-    "original_goods_code",
-    "goods_full_name",
-    "factory_code",
-    "product_name",
-    "execution_standard",
-    "insole_material",
-    "outsole_material",
-    "lining_material",
-    "upper_material",
-    "brand",
-    "source_date_value",
-    "updated_at",
-    "id",
-)
-
 BRAND_LABELS = {
     "cbanner_mens": "千百度男鞋",
     "cbanner_womens": "千百度女鞋",
@@ -725,62 +707,6 @@ def _load_product_archive_rows(repository, connection, brand: str, codes: set[st
     return rows_by_code
 
 
-def _load_gj_rows_for_codes(
-    connection,
-    codes: set[str],
-    rows_by_code: dict[str, dict[str, object]],
-    *,
-    source_date_value: object | None = None,
-) -> None:
-    remaining_codes = set(codes)
-    if not remaining_codes:
-        return
-
-    columns = [GJ_MERGED_PRODUCT_INFO_TABLE.c[name] for name in GJ_SIZE_EXPORT_COLUMNS]
-    for chunk in _chunk_values(remaining_codes):
-        statement = (
-            select(*columns)
-            .where(or_(
-                GJ_MERGED_PRODUCT_INFO_TABLE.c.goods_code.in_(chunk),
-                GJ_MERGED_PRODUCT_INFO_TABLE.c.original_goods_code.in_(chunk),
-            ))
-        )
-        if source_date_value is not None:
-            statement = statement.where(GJ_MERGED_PRODUCT_INFO_TABLE.c.source_date_value == source_date_value)
-        statement = statement.order_by(
-            GJ_MERGED_PRODUCT_INFO_TABLE.c.source_date_value.desc().nulls_last(),
-            desc(GJ_MERGED_PRODUCT_INFO_TABLE.c.updated_at),
-            desc(GJ_MERGED_PRODUCT_INFO_TABLE.c.id),
-        )
-        for row in connection.execute(statement).mappings():
-            item = dict(row)
-            for key in ("goods_code", "original_goods_code"):
-                code = _cell_text(item.get(key))
-                if code and code in codes and code not in rows_by_code:
-                    rows_by_code[code] = item
-                    remaining_codes.discard(code)
-
-
-def _load_gj_rows(connection, codes: set[str]) -> dict[str, dict[str, object]]:
-    if not codes:
-        return {}
-
-    rows_by_code: dict[str, dict[str, object]] = {}
-    latest_source_date = connection.execute(
-        select(GJ_MERGED_PRODUCT_INFO_TABLE.c.source_date_value)
-        .where(GJ_MERGED_PRODUCT_INFO_TABLE.c.source_date_value.is_not(None))
-        .order_by(GJ_MERGED_PRODUCT_INFO_TABLE.c.source_date_value.desc())
-        .limit(1)
-    ).scalar()
-    if latest_source_date is not None:
-        _load_gj_rows_for_codes(connection, codes, rows_by_code, source_date_value=latest_source_date)
-
-    missing_codes = {code for code in codes if code not in rows_by_code}
-    if missing_codes:
-        _load_gj_rows_for_codes(connection, missing_codes, rows_by_code)
-    return rows_by_code
-
-
 def _load_product_profile_rows(connection, codes: set[str]) -> list[dict[str, object]]:
     if not codes:
         return []
@@ -1031,32 +957,37 @@ def _size_export_style_context(
     style_code: str,
     product_code: str,
     archive_rows: dict[str, dict[str, object]],
-    gj_rows: dict[str, dict[str, object]],
     *,
     archive_sku: str = "",
 ) -> dict[str, str]:
     # Generated size rows belong to a specific archive. Shared original SKUs
     # must not redirect their supplier, cost or other archive attributes.
     archive = archive_rows.get(archive_sku) or archive_rows.get(product_code) or archive_rows.get(style_code) or {}
-    gj = gj_rows.get(archive_sku) or gj_rows.get(style_code) or gj_rows.get(product_code) or {}
     archive_extra = _dict_or_empty(archive.get("extra_fields"))
+    archive_payload = _dict_or_empty(archive.get("raw_payload"))
     return {
         "sku": _cell_text(archive.get("sku")),
-        "product_name": _first_text(gj.get("goods_full_name"), archive.get("product_name")),
+        "product_name": _cell_text(archive.get("product_name")),
         "category": _first_text(archive.get("category"), archive.get("group_name")),
-        "logo": _first_text(gj.get("brand")),
-        "upper_material": _first_text(gj.get("upper_material"), archive.get("upper_material")),
-        "product_item_name": _first_text(archive.get("product_name"), archive_extra.get("品名"), gj.get("product_name")),
-        "execution_standard": _first_text(gj.get("execution_standard"), archive.get("execution_standard")),
+        "logo": _first_text(
+            archive_extra.get("LOGO"), archive_payload.get("LOGO"),
+            archive_extra.get("品牌"), archive_payload.get("品牌"),
+        ),
+        "upper_material": _cell_text(archive.get("upper_material")),
+        "product_item_name": _first_text(archive.get("product_name"), archive_extra.get("品名")),
+        "execution_standard": _cell_text(archive.get("execution_standard")),
         "product_model": _first_text(archive.get("product_model")),
-        "lining_material": _first_text(gj.get("lining_material"), archive.get("lining_material")),
-        "outsole_material": _first_text(gj.get("outsole_material"), archive.get("outsole_material")),
-        "insole_material": _first_text(gj.get("insole_material"), archive.get("insole_material")),
-        "original_sku": _first_text(gj.get("original_goods_code"), archive.get("original_sku")),
-        "factory_code": _first_text(archive.get("factory_sku"), gj.get("factory_code")),
+        "lining_material": _cell_text(archive.get("lining_material")),
+        "outsole_material": _cell_text(archive.get("outsole_material")),
+        "insole_material": _cell_text(archive.get("insole_material")),
+        "original_sku": _cell_text(archive.get("original_sku")),
+        "factory_code": _cell_text(archive.get("factory_sku")),
         "supplier_name": _first_text(archive.get("supplier_name")),
         "international_code": _first_text(archive.get("international_code")),
-        "brand": _first_text(gj.get("brand")),
+        "brand": _first_text(
+            archive_extra.get("品牌"), archive_payload.get("品牌"),
+            archive_extra.get("brand"), archive_payload.get("brand"),
+        ),
         "cost": _first_text(archive.get("cost")),
         "sole_style": _first_text(archive.get("sole_style"), archive_extra.get("跟底款式")),
         "fashion_elements": _first_text(archive.get("fashion_elements"), archive_extra.get("流行元素")),
@@ -1164,7 +1095,6 @@ def _export_products_with_sizes(
         if include_cost:
             _backfill_product_export_costs(repository, brand, list(loaded_archive_rows.values()))
         archive_rows = dict(loaded_archive_rows)
-        gj_rows = _load_gj_rows(connection, lookup_codes) if brand in PRODUCT_ARCHIVE_TABLES else {}
 
     row_count = 1
     style_contexts: dict[tuple[str, str], dict[str, str]] = {}
@@ -1179,7 +1109,7 @@ def _export_products_with_sizes(
         context = style_contexts.get(context_key)
         if context is None:
             context = _size_export_style_context(
-                style_code, product_code, archive_rows, gj_rows, archive_sku=profile_archive_sku,
+                style_code, product_code, archive_rows, archive_sku=profile_archive_sku,
             )
             style_contexts[context_key] = context
 
@@ -1202,7 +1132,7 @@ def _export_products_with_sizes(
         row = [
             _first_text(context["supplier_name"], raw_payload.get("供应商名"), raw_payload.get("供应商")),
             product_code,
-            archive_sku,
+            _first_text(style_code, context["original_sku"], archive_sku),
             product_name,
             color_name,
             size_barcode,

@@ -14,7 +14,9 @@ import {
   PackageCheck,
   PackageSearch,
   RefreshCw,
+  Store,
   Warehouse,
+  X,
 } from "lucide-react"
 import { useAuth } from "@/components/auth/auth-provider"
 import { canUseFeature } from "@/lib/feature-access"
@@ -22,6 +24,7 @@ import { Button } from "@/components/ui/button"
 import { CancelExportButton } from "@/components/ui/cancel-export-button"
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogTitle,
@@ -69,6 +72,74 @@ const identityCell =
   "bg-card px-3 py-3 lg:sticky lg:left-0 lg:z-10 lg:border-r lg:border-border/65"
 const firstColumns = ["商品等级", "补单类型", "销售阶段", "季节", "主款式"]
 const metricColumns = ["近7天净销", "可售", "在途"]
+const sizeDetailColumns = ["尺码", "近7天净销", "可售", "在途", "建议备货"]
+
+function StockingDailySales({ sales }: { sales: StockingItem["daily_sales"] }) {
+  const scale = Math.max(
+    1,
+    ...sales.map(({ quantity }) => Math.abs(quantity ?? 0))
+  )
+  const hasNegativeSales = sales.some(({ quantity }) => (quantity ?? 0) < 0)
+
+  return (
+    <table className="w-full table-fixed text-center text-sm tabular-nums">
+      <caption className="pb-2.5 text-left text-sm font-semibold">
+        每日净销量（双）
+      </caption>
+      <thead className="text-xs text-muted-foreground">
+        <tr>
+          {sales.map(({ day }) => (
+            <th key={day} scope="col" className="px-0.5 pb-1 font-medium">
+              <time dateTime={day} title={day}>
+                {day.slice(5)}
+              </time>
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          {sales.map(({ day, quantity }) => {
+            const value = quantity ?? 0
+            const height = `${(Math.abs(value) / scale) * 100}%`
+            return (
+              <td
+                key={day}
+                className={cn(
+                  "px-0.5 pt-0.5 font-semibold",
+                  value < 0 && tones.size_risk.text,
+                  quantity == null && "text-muted-foreground"
+                )}
+              >
+                {number(quantity)}
+                <div aria-hidden="true" className="mt-1 px-1 sm:px-2">
+                  <div className="flex h-7 items-end justify-center border-b border-border">
+                    {value > 0 && (
+                      <span
+                        className="w-full max-w-9 rounded-t-sm bg-primary/55"
+                        style={{ height }}
+                      />
+                    )}
+                  </div>
+                  {hasNegativeSales && (
+                    <div className="flex h-7 justify-center">
+                      {value < 0 && (
+                        <span
+                          className="w-full max-w-9 rounded-b-sm bg-rose-500/75"
+                          style={{ height }}
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+              </td>
+            )
+          })}
+        </tr>
+      </tbody>
+    </table>
+  )
+}
 
 function StockingDetail({
   item,
@@ -79,6 +150,13 @@ function StockingDetail({
 }) {
   const label = stockingGroups.find(([group]) => group === item.group)?.[1]
   const tone = tones[item.group]
+  const StatusIcon = groupIcons[item.group]
+  const metrics = [
+    { label: "销售阶段", value: item.lifecycle || "—", quantity: false },
+    { label: "备货需求", value: item.demand, quantity: true },
+    { label: "可售 + 在途", value: item.coverage, quantity: true },
+    { label: "需求缺口", value: item.shortage, quantity: true },
+  ] as const
   return (
     <Dialog
       open
@@ -86,126 +164,182 @@ function StockingDetail({
         if (!open) close()
       }}
     >
-      <DialogContent className="max-h-[88dvh] overflow-y-auto sm:max-w-2xl">
-        <header className="flex items-center gap-3 pr-7">
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)] max-w-3xl flex-col overflow-hidden rounded-2xl bg-card p-0 shadow-2xl sm:max-h-[calc(100dvh-3rem)]">
+        <header className="relative flex shrink-0 items-center gap-3 border-b px-4 py-4 pr-14 sm:gap-4 sm:px-6 sm:pr-16">
+          <DialogClose
+            aria-label="关闭备货明细"
+            className="absolute top-3 right-3 inline-flex size-9 cursor-pointer items-center justify-center rounded-lg border border-border bg-background text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:top-4 sm:right-4"
+          >
+            <X className="size-4" aria-hidden="true" />
+          </DialogClose>
           <StockProductPhoto item={item} detail />
           <div className="min-w-0">
-            <DialogTitle className="font-mono text-lg">{item.sku}</DialogTitle>
-            <DialogDescription className="mt-1 text-sm">
-              {[item.product_name, item.color, `上市 ${item.launch_date}`]
-                .filter(Boolean)
-                .join(" · ")}
+            <DialogTitle className="font-mono text-lg leading-tight tracking-tight wrap-anywhere sm:text-xl">
+              {item.sku}
+            </DialogTitle>
+            <DialogDescription className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-5 sm:text-sm">
+              {(item.product_name || item.color) && (
+                <span>
+                  {[item.product_name, item.color].filter(Boolean).join(" · ")}
+                </span>
+              )}
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap tabular-nums">
+                <CalendarDays className="size-3.5" aria-hidden="true" />
+                上市 <time dateTime={item.launch_date}>{item.launch_date}</time>
+              </span>
             </DialogDescription>
           </div>
         </header>
-        <section
-          className={cn(
-            "rounded-lg border border-border px-4 py-3",
-            tone.tint
-          )}
-          aria-label="判断依据"
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label="备货明细"
+          className="min-h-0 space-y-5 overflow-y-auto overscroll-contain px-4 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-6 sm:py-5"
         >
-          <h3 className={cn("text-xs font-semibold", tone.text)}>{label}</h3>
-          <p className="mt-2 text-sm leading-6">{item.reason}</p>
-        </section>
-        <dl className="grid grid-cols-2 gap-3 rounded-lg border px-4 py-3 text-xs sm:grid-cols-4">
-          {[
-            ["销售阶段", item.lifecycle || "—"],
-            [
-              "备货需求",
-              item.demand == null ? "—" : `${number(item.demand)} 双`,
-            ],
-            [
-              "可售 + 在途",
-              item.coverage == null ? "—" : `${number(item.coverage)} 双`,
-            ],
-            [
-              "需求缺口",
-              item.shortage == null ? "—" : `${number(item.shortage)} 双`,
-            ],
-          ].map(([label, value]) => (
-            <div key={label}>
-              <dt className="text-muted-foreground">{label}</dt>
-              <dd className="mt-1 text-sm font-semibold tabular-nums">
-                {value}
-              </dd>
-            </div>
-          ))}
-        </dl>
-        <section aria-label="每日净销量" className="overflow-x-auto">
-          <table className="w-full text-center text-sm tabular-nums">
-            <caption className="pb-2 text-left text-xs font-semibold">
-              每日净销量（双）
-            </caption>
-            <thead className="border-y bg-muted/35 text-xs text-muted-foreground">
-              <tr>
-                {item.daily_sales.map(({ day }) => (
-                  <th
-                    key={day}
-                    scope="col"
-                    className="px-2 py-2 font-medium whitespace-nowrap"
-                    title={day}
-                  >
-                    {day.slice(5)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                {item.daily_sales.map(({ day, quantity }) => (
-                  <td key={day} className="px-2 py-2">
-                    {number(quantity)}
-                  </td>
-                ))}
-              </tr>
-            </tbody>
-          </table>
-        </section>
-        {item.sizes.length > 0 && (
-          <section aria-label="分码备货明细" className="overflow-x-auto">
-            <table className="w-full text-sm tabular-nums">
-              <caption className="pb-2 text-left text-xs font-semibold">
-                分码备货明细（双）
-              </caption>
-              <thead className="border-y bg-muted/30">
-                <tr>
-                  {["尺码", "7天净销量", "可售", "在途", "建议备货"].map(
-                    (label) => (
-                      <th key={label} scope="col" className={headerCell}>
-                        {label}
-                      </th>
-                    )
-                  )}
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {item.sizes.map((size) => (
-                  <tr
-                    key={size.name}
-                    className={cn(
-                      item.broken_sizes.includes(size.name) && tones.size_risk.tint
-                    )}
-                  >
-                    <th scope="row" className="px-3 py-2 text-left font-medium">
-                      {size.name}
-                    </th>
-                    <td className="px-3 py-2">{number(size.sales)}</td>
-                    <td className="px-3 py-2">{number(size.available)}</td>
-                    <td className="px-3 py-2">{number(size.in_transit)}</td>
-                    <td className="px-3 py-2 font-semibold">
-                      {number(item.suggested_by_size[size.name] ?? null)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <section
+            className={cn("rounded-xl px-3.5 py-3 sm:px-4", tone.tint)}
+            aria-label="判断依据"
+          >
+            <h3
+              className={cn(
+                "flex items-center gap-2 text-sm font-semibold",
+                tone.text
+              )}
+            >
+              <StatusIcon className="size-4 shrink-0" aria-hidden="true" />
+              {label}
+            </h3>
+            <p className="mt-1.5 text-sm leading-6">{item.reason}</p>
           </section>
-        )}
+          <dl className="grid grid-cols-2 overflow-hidden rounded-xl border bg-background sm:grid-cols-4">
+            {metrics.map((metric, index) => (
+              <div
+                key={metric.label}
+                className={cn(
+                  "min-w-0 border-border px-3 py-2.5 odd:border-r sm:border-r sm:px-4 sm:last:border-r-0",
+                  index < 2 && "border-b sm:border-b-0"
+                )}
+              >
+                <dt className="text-xs leading-5 text-muted-foreground">
+                  {metric.label}
+                </dt>
+                <dd
+                  className={cn(
+                    "mt-0.5 text-base leading-6 font-semibold tabular-nums sm:text-lg",
+                    index === 3 &&
+                      (item.shortage ?? 0) > 0 &&
+                      tones.size_risk.text
+                  )}
+                >
+                  {metric.quantity && metric.value != null
+                    ? `${number(metric.value)} 双`
+                    : (metric.value ?? "—")}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <StockingDailySales sales={item.daily_sales} />
+          {item.sizes.length > 0 && (
+            <section aria-label="分码备货明细">
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <h3 className="text-sm font-semibold">分码备货明细（双）</h3>
+                {item.suggested_quantity == null ? (
+                  <span className="text-xs text-muted-foreground">
+                    暂无建议量
+                  </span>
+                ) : (
+                  <span className="text-xs font-semibold text-primary tabular-nums">
+                    建议合计 {number(item.suggested_quantity)} 双
+                  </span>
+                )}
+              </div>
+              <div className="overflow-x-auto rounded-xl border">
+                <table
+                  aria-label="分码备货明细（双）"
+                  className="w-full text-right text-sm tabular-nums"
+                >
+                  <thead className="border-b bg-muted/60 text-xs text-muted-foreground">
+                    <tr>
+                      {sizeDetailColumns.map((column, index) => (
+                        <th
+                          key={column}
+                          scope="col"
+                          className={cn(
+                            "px-2 py-2 font-medium sm:px-3",
+                            index === 0 && "text-left",
+                            index === 4 && "bg-muted/75"
+                          )}
+                        >
+                          {column}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/70">
+                    {item.sizes.map((size) => {
+                      const broken = item.broken_sizes.includes(size.name)
+                      const suggested =
+                        item.suggested_by_size[size.name] ?? null
+                      return (
+                        <tr
+                          key={size.name}
+                          className={
+                            broken ? tones.size_risk.tint : "even:bg-muted/20"
+                          }
+                        >
+                          <th
+                            scope="row"
+                            className="px-2 py-1.5 text-left font-medium sm:px-3"
+                          >
+                            {size.name}
+                          </th>
+                          <td className="px-2 py-1.5 sm:px-3">
+                            {number(size.sales)}
+                          </td>
+                          <td
+                            className={cn(
+                              "px-2 py-1.5 sm:px-3",
+                              broken && "font-semibold",
+                              broken && tones.size_risk.text
+                            )}
+                          >
+                            {number(size.available)}
+                          </td>
+                          <td className="px-2 py-1.5 sm:px-3">
+                            {number(size.in_transit)}
+                          </td>
+                          <td
+                            className={cn(
+                              "bg-muted/35 px-2 py-1.5 sm:px-3",
+                              suggested == null
+                                ? "text-muted-foreground"
+                                : "font-semibold text-primary"
+                            )}
+                          >
+                            {number(suggested)}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+        </div>
         {item.shops.length > 0 && (
-          <p className="text-xs leading-5 text-muted-foreground">
-            销售渠道 / 店铺　{item.shops.join("、")}
-          </p>
+          <footer className="flex shrink-0 items-start gap-2 border-t bg-muted/25 px-4 py-2.5 text-xs leading-5 sm:px-6">
+            <Store
+              className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <div className="flex min-w-0 flex-wrap gap-x-3 gap-y-0.5">
+              <span className="shrink-0 text-muted-foreground">
+                销售渠道 / 店铺
+              </span>
+              <span className="wrap-anywhere">{item.shops.join("、")}</span>
+            </div>
+          </footer>
         )}
       </DialogContent>
     </Dialog>

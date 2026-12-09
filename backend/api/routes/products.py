@@ -104,6 +104,30 @@ def _with_brand_and_image(
     return result if include_cost else redact_product_cost_item(result)
 
 
+def _attach_quality_report_statuses(request: Request, items: list[dict]) -> None:
+    user = getattr(getattr(request, "state", None), "current_user", None)
+    quality_access = feature_access(user, "/products", "quality")
+    if not user or quality_access == "deny" or not (
+        user_has_permission(user, "product.view")
+        or page_access(user, "/products") == "allow"
+        or quality_access == "allow"
+    ):
+        return
+    service = getattr(request.app.state, "stock_quality_reports", None)
+    if service is None:
+        return
+    products = [
+        (str(item.get("original_sku") or ""), str(item.get("brand") or ""))
+        for item in items
+    ]
+    try:
+        statuses = service.statuses_for_products(products)
+    except (QualitySourceUnavailable, OSError):
+        statuses = ["unknown"] * len(items)
+    for item, status in zip(items, statuses):
+        item["quality_report_status"] = status
+
+
 def _product_write_record(request: Request, body: ProductWriteRequest, existing: dict | None = None) -> dict:
     payload = body.payload
     submitted_prices = payload.model_fields_set & NI_COST_FIELDS.keys()
@@ -179,6 +203,7 @@ def list_products(
         payload = repository.list_all_products(query=query, sku_prefix=sku_prefix, year=year, season=season, product_name=product_name, supplier_name=supplier_name, page=page, page_size=page_size)
         for item in payload["items"]:
             item["brand"] = str(item.get("brand") or "")
+        _attach_quality_report_statuses(request, payload["items"])
         return {
             **payload,
             "items": [
@@ -194,6 +219,7 @@ def list_products(
     payload = repository.list_products(brand, query=query, sku_prefix=sku_prefix, year=year, season=season, product_name=product_name, supplier_name=supplier_name, page=page, page_size=page_size)
     for item in payload["items"]:
         item["brand"] = brand
+    _attach_quality_report_statuses(request, payload["items"])
     return {
         **payload,
         "items": [

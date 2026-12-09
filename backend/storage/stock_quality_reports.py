@@ -204,6 +204,25 @@ class StockQualityReports:
         original = _sku(original_sku)
         return match_product_reports(self.catalog(), original, brand) if original else []
 
+    def statuses_for_products(self, products: list[tuple[str, str]]) -> list[str]:
+        catalog = self.catalog()
+        statuses = []
+        for original_sku, brand in products:
+            original = _sku(original_sku)
+            if not original:
+                statuses.append("unlinked")
+                continue
+            reports = match_product_reports(catalog, original, brand)
+            if not reports:
+                statuses.append("none")
+            elif any(report.path is not None for report in reports):
+                statuses.append("available")
+            elif any(report.status == "ambiguous" for report in reports):
+                statuses.append("needs_review")
+            else:
+                statuses.append("unavailable")
+        return statuses
+
 
 def match_product_reports(catalog: QualityCatalog, original: str, brand: str) -> list[MatchedReport]:
     """Resolve reports for a normalized original SKU using the product detail rules."""

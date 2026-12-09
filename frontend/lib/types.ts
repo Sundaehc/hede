@@ -147,6 +147,7 @@ export type ProductListItem = {
   market_price?: string | number | null
   barcode?: string | null
   accessories?: string | null
+  quality_report_status?: "available" | "unavailable" | "needs_review" | "none" | "unlinked" | "unknown"
   source_workbook: string
   source_sheet: string
   source_row_number: string

@@ -5,8 +5,14 @@ from api.routes.fine_table import (
     FineTableFilter,
     _fine_table_filter_value,
     _fine_table_row_matches_filter,
+    _gj_fine_table_brand,
     _parse_fine_table_filters,
 )
+
+
+def test_cbanner_fine_table_uses_the_product_archive_catalog():
+    assert _gj_fine_table_brand("cbanner_mens") is None
+    assert _gj_fine_table_brand("cbanner_womens") is None
 
 
 def test_fine_table_snapshot_filter_cache_covers_expensive_derived_fields():

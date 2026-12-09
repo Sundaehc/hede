@@ -85,6 +85,31 @@ def test_reports_link_by_archive_original_and_split_multi_report_cells(tmp_path)
         assert client.get(f"{base}/13/quality-reports").json() == {"original_sku": "", "items": []}
 
 
+def test_statuses_for_products_distinguish_available_missing_and_absent_reports(tmp_path):
+    summaries = tmp_path / "质检报告汇总"
+    summaries.mkdir()
+    _workbook(summaries / "千百度质检表格汇总.xlsx", [
+        ("SKU-A", "ORIGINAL-A", "合格报告.pdf"),
+        ("SKU-B", "ORIGINAL-B", "缺失报告.pdf"),
+        ("SKU-C", "ORIGINAL-C", "重复报告.pdf"),
+    ])
+    reports = summaries / "千百度的质检报告"
+    reports.mkdir()
+    (reports / "合格报告.pdf").write_bytes(b"%PDF-report")
+    (reports / "重复报告.pdf").write_bytes(b"%PDF-report-one")
+    (tmp_path / "重复报告.pdf").write_bytes(b"%PDF-report-two-with-different-size")
+
+    service = StockQualityReports(tmp_path)
+
+    assert service.statuses_for_products([
+        ("ORIGINAL-A", "cbanner_mens"),
+        ("ORIGINAL-B", "cbanner_mens"),
+        ("ORIGINAL-C", "cbanner_mens"),
+        ("ORIGINAL-D", "cbanner_mens"),
+        ("", "cbanner_mens"),
+    ]) == ["available", "unavailable", "needs_review", "none", "unlinked"]
+
+
 def test_number_fallback_keeps_missing_and_ambiguous_results_visible(tmp_path):
     summaries = tmp_path / "质检报告汇总"
     summaries.mkdir()

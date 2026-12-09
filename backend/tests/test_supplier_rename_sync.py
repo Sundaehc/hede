@@ -10,7 +10,6 @@ from sqlalchemy import create_engine, insert, select, update
 
 from api.routes import suppliers as supplier_routes
 
-from domain.gj_schema import GJ_MERGED_PRODUCT_INFO_TABLE
 from domain.inventory_schema import INVENTORY_DETAIL_TABLE, INVENTORY_TABLE, SUPPLIER_BRAND_TABLE, SUPPLIER_TABLE
 from domain.schema import PRODUCT_ARCHIVE_TABLES
 from domain.supplier_change_schema import SUPPLIER_CHANGE_TABLE, SupplierNameExists
@@ -257,15 +256,22 @@ def test_supplier_full_names_are_unique_across_brands(test_database_url, recreat
             assert repository.get_supplier(supplier_id)["name"] == name
 
     with repository.engine.begin() as connection:
-        connection.execute(insert(GJ_MERGED_PRODUCT_INFO_TABLE), [
-            {"source_date": "2026-11-24", "goods_code": "SYNC-1", "fine_table_brand": "smiley",
-             "primary_supplier": "鞋密码(千百度女鞋)"},
-            {"source_date": "2026-11-24", "goods_code": "SYNC-2", "fine_table_brand": "smiley",
-             "primary_supplier": "同步供应商"},
-            {"source_date": "2026-11-24", "goods_code": "SYNC-3", "fine_table_brand": "eblan",
-             "primary_supplier": "同步供应商"},
-        ])
-        assert repository._sync_suppliers_from_gj(connection) == 1
+        for brand, sku, supplier_name in (
+            ("smiley", "SYNC-1", "鞋密码(千百度女鞋)"),
+            ("smiley", "SYNC-2", "同步供应商"),
+            ("eblan", "SYNC-3", "同步供应商"),
+        ):
+            product_table = PRODUCT_ARCHIVE_TABLES[brand]
+            connection.execute(insert(product_table).values(
+                source_workbook="supplier-sync-test.xlsx",
+                source_sheet="商品信息",
+                source_row_number=sku,
+                raw_payload={},
+                sku=sku,
+                original_sku=sku,
+                supplier_name=supplier_name,
+            ))
+        assert repository._sync_suppliers_from_product_archives(connection) == 1
         assert connection.execute(select(SUPPLIER_TABLE.c.name).where(
             SUPPLIER_TABLE.c.name.in_(("同步供应商", "鞋密码(千百度女鞋)")),
         )).scalars().all() == ["同步供应商"]

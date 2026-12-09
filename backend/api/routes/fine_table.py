@@ -37,7 +37,6 @@ from domain.fine_table_snapshot_schema import (
     fine_table_snapshot_ref_table_exists,
     fine_table_snapshot_year_table_exists,
 )
-from domain.gj_brand import CBANNER_MENS_BRAND, CBANNER_WOMENS_BRAND
 from domain.gj_schema import GJ_MERGED_PRODUCT_INFO_TABLE
 from domain.inventory_schema import SUPPLIER_TABLE
 from domain.product_goods_schema import PRODUCT_GOODS_OVERRIDES_TABLE
@@ -923,8 +922,7 @@ def _merge_gj_product_row(gj_row: dict[str, Any], archive_row: dict[str, Any] | 
     for field in PRODUCT_FIELDS:
         if field.name in {"sku", "original_sku"}:
             continue
-        if product.get(field.name) in (None, ""):
-            product[field.name] = archive_row.get(field.name)
+        product[field.name] = archive_row.get(field.name)
     return product
 
 
@@ -1146,8 +1144,9 @@ def _hydrate_fine_table_platforms(
             item["platform"] = platform
 
 
-def _gj_fine_table_brand(brand: BrandKey) -> str | None:
-    return brand if brand in {CBANNER_MENS_BRAND, CBANNER_WOMENS_BRAND} else None
+def _gj_fine_table_brand(_brand: BrandKey) -> str | None:
+    # Current fine-table rows and their product attributes come from the archive.
+    return None
 
 
 def _fine_table_view_label(value: str | None) -> str:
@@ -1979,15 +1978,15 @@ def list_fine_table(
     sort_generation = cache_bust if sort_by else None
     bypass_cache = include_all or (bool(cache_bust) and sort_by is None)
     cache_key = (
-        brand, normalized_query, normalized_sku_prefix, normalized_season, normalized_filters,
+        "archive-product-source-v2", brand, normalized_query, normalized_sku_prefix, normalized_season, normalized_filters,
         page, page_size, sort_by, sort_direction, sort_generation,
     )
-    total_cache_key = (brand, normalized_query, normalized_sku_prefix, normalized_season, normalized_filters, 0, 0)
+    total_cache_key = ("archive-product-source-v2", brand, normalized_query, normalized_sku_prefix, normalized_season, normalized_filters, 0, 0)
     cached = None if bypass_cache else get_fine_table_cache(cache_key)
     if cached is not None:
         return cached
     result_cache_key = (
-        brand, normalized_query, normalized_sku_prefix, normalized_season,
+        "archive-product-source-v2", brand, normalized_query, normalized_sku_prefix, normalized_season,
         tuple(sorted((item.field, item.operator, tuple(item.values)) for item in parsed_filters if item not in payload_filters)),
         sort_generation,
     )
@@ -2301,38 +2300,6 @@ def list_fine_table(
         ).mappings():
             defect_in_transit_by_sku[str(row["product_code"])] = _to_int(row["qty"])
 
-        latest_gj_product_info_date = conn.execute(
-            select(func.max(GJ_MERGED_PRODUCT_INFO_TABLE.c.source_date_value))
-            .where(GJ_MERGED_PRODUCT_INFO_TABLE.c.goods_code.in_(skus))
-        ).scalar()
-        gj_info_by_sku: dict[str, dict[str, Any]] = {}
-        if latest_gj_product_info_date is not None:
-            for row in conn.execute(
-                select(
-                    GJ_MERGED_PRODUCT_INFO_TABLE.c.goods_code,
-                    GJ_MERGED_PRODUCT_INFO_TABLE.c.product_name,
-                    GJ_MERGED_PRODUCT_INFO_TABLE.c.upper_material,
-                    GJ_MERGED_PRODUCT_INFO_TABLE.c.lining_material,
-                    GJ_MERGED_PRODUCT_INFO_TABLE.c.outsole_material,
-                    GJ_MERGED_PRODUCT_INFO_TABLE.c.insole_material,
-                )
-                .where(GJ_MERGED_PRODUCT_INFO_TABLE.c.goods_code.in_(skus))
-                .where(GJ_MERGED_PRODUCT_INFO_TABLE.c.source_date_value == latest_gj_product_info_date)
-                .order_by(desc(GJ_MERGED_PRODUCT_INFO_TABLE.c.updated_at), desc(GJ_MERGED_PRODUCT_INFO_TABLE.c.id))
-            ).mappings():
-                sku = str(row["goods_code"] or "").strip()
-                if sku:
-                    gj_info_by_sku.setdefault(
-                        sku,
-                        {
-                            "product_name": str(row["product_name"] or "").strip() or None,
-                            "upper_material": str(row["upper_material"] or "").strip() or None,
-                            "lining_material": str(row["lining_material"] or "").strip() or None,
-                            "outsole_material": str(row["outsole_material"] or "").strip() or None,
-                            "insole_material": str(row["insole_material"] or "").strip() or None,
-                        },
-                    )
-
         original_stock_summary_by_code: dict[str, dict[str, int]] = {}
         original_stock_qty_by_code: dict[str, int] = {}
         original_defect_in_transit_by_code: dict[str, int] = {}
@@ -2455,7 +2422,6 @@ def list_fine_table(
         sku = str(product.get("sku") or "").strip()
         ops = ops_by_sku.get(sku, {})
         daily = daily_by_sku.get(sku, {})
-        gj_info = gj_info_by_sku.get(sku, {})
         orders = orders_by_sku.get(sku, {})
         original_sku = str(product.get("original_sku") or "").strip()
         original_daily = daily_by_sku.get(original_sku, {})
@@ -2544,11 +2510,6 @@ def list_fine_table(
             "image_url": image_url_for(brand, product.get("image_path"), settings),
             "factory_code": supplier_factory_code_by_name.get(supplier_name),
             "factory_name": supplier_name or None,
-            "product_name": gj_info.get("product_name"),
-            "upper_material": gj_info.get("upper_material") or product.get("upper_material"),
-            "lining_material": gj_info.get("lining_material") or product.get("lining_material"),
-            "outsole_material": gj_info.get("outsole_material") or product.get("outsole_material"),
-            "insole_material": gj_info.get("insole_material") or product.get("insole_material"),
             "main_style": _compass_metric(daily, "main_style"),
             "goods_id": ops.get("goods_id"),
             "p_spu": ops.get("p_spu"),

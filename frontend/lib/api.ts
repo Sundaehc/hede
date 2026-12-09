@@ -443,6 +443,11 @@ export function listOperationLogs(params: {
   query?: string
   page: number
   pageSize: number
+  documentDateStart?: string
+  documentDateEnd?: string
+  warehouses?: readonly string[]
+  timeSort?: "asc" | "desc"
+  signal?: AbortSignal
 }) {
   const search = new URLSearchParams({
     module: params.module,
@@ -450,7 +455,11 @@ export function listOperationLogs(params: {
     page_size: String(params.pageSize),
   })
   if (params.query) search.set("query", params.query)
-  return request<OperationLogResponse>(`/operation-logs?${search.toString()}`)
+  if (params.documentDateStart) search.set("document_date_start", params.documentDateStart)
+  if (params.documentDateEnd) search.set("document_date_end", params.documentDateEnd)
+  for (const warehouse of params.warehouses ?? []) search.append("warehouse", warehouse)
+  if (params.timeSort) search.set("time_sort", params.timeSort)
+  return request<OperationLogResponse>(`/operation-logs?${search.toString()}`, { signal: params.signal })
 }
 
 export function getProductYears(brand: ProductArchiveBrandKey) {

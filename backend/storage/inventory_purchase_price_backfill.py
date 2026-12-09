@@ -66,6 +66,7 @@ def backfill_purchase_prices(repository, document_types):
         select(
             detail.c.id, detail.c.document_id, detail.c.product_identity_id, detail.c.product_code,
             detail.c.quantity, detail.c.unit_price, detail.c.size_quantities, record.c.document_type, record.c.document_number,
+            record.c.warehouse,
             document_date.label("business_date"), cast(detail.c.size_quantities, Text).label("sizes_snapshot"),
             detail.c.updated_at.label("detail_updated_at"), record.c.updated_at.label("document_updated_at"),
             identity.c.id.label("resolved_identity_id"), identity.c.source_table, identity.c.source_product_id,
@@ -142,6 +143,7 @@ def backfill_purchase_prices(repository, document_types):
                                 "document_id": document_id,
                                 "document_number": row["document_number"],
                                 "date": row["business_date"],
+                                "warehouse": row["warehouse"],
                                 "document_type": row["document_type"],
                                 "product_code": row["product_code"],
                                 "quantity": row["quantity"],

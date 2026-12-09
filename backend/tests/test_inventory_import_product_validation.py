@@ -287,11 +287,17 @@ def test_large_product_lookup_bounds_expanded_query_parameters(context):
     assert max(count for _statement, count in queries) <= 2 * routes.PURCHASE_PRODUCT_LOOKUP_BATCH_SIZE
     batch_size = routes.PURCHASE_PRODUCT_LOOKUP_BATCH_SIZE
     expected_batches = (len(expanded_codes) + batch_size - 1) // batch_size
-    for table in (
-        GJ_MERGED_PRODUCT_INFO_TABLE, JST_PRICE_TABLE,
-        PRODUCT_ARCHIVE_TABLES["ni"], PRODUCT_ARCHIVE_IDENTITY_TABLE,
-    ):
+    assert sum(
+        f"FROM {JST_PRICE_TABLE.name} " in statement
+        for statement, _count in queries
+    ) == expected_batches
+    for table in (PRODUCT_ARCHIVE_TABLES["ni"],):
         assert sum(f"FROM {table.name} " in statement for statement, _count in queries) == expected_batches
+    assert sum(
+        f"FROM {PRODUCT_ARCHIVE_IDENTITY_TABLE.name} " in statement
+        for statement, _count in queries
+    ) == 1
+    assert not any(f"FROM {GJ_MERGED_PRODUCT_INFO_TABLE.name} " in statement for statement, _count in queries)
     assert not lookup["BULK00000END39"].get("_archive_matched")
     assert_no_writes(repository)
 
@@ -311,6 +317,7 @@ def test_product_lookup_batches_preserve_alias_order_prices_and_identity(context
             connection.execute(table.insert().values(
                 id=product_id, sku=sku, original_sku=original_sku,
                 source_workbook="test.xlsx", source_sheet="商品", source_row_number=str(product_id), raw_payload={},
+                product_name=f"档案-{sku}",
                 color="黑色", color_code="01", barcode_build_rule="货号+尺码",
                 lining_material="档案内里", size_range="测试尺码", updated_at=today,
             ))
@@ -364,8 +371,8 @@ def test_product_lookup_batches_preserve_alias_order_prices_and_identity(context
         lookup = routes._load_purchase_product_lookup(connection, brand, product_codes)
     assert lookup == baseline
     assert max(count for _statement, count in queries) <= 4
-    assert lookup["AA-STYLE"]["product_name"] == "货号最新资料"
-    assert lookup["ZZ-ALIAS"]["product_name"] == "别名最新资料"
+    assert lookup["AA-STYLE"]["product_name"] == "档案-AA-STYLE"
+    assert lookup["ZZ-ALIAS"]["product_name"] == "档案-AA-STYLE"
     assert lookup["AA-STYLE"]["unit_price"] == Decimal("20")
     assert lookup["ZZ-ALIAS"]["unit_price"] == Decimal("21")
     for code, identity_id in (("AA-STYLE", 1010), ("ZZ-ALIAS", 1010), ("MM-SECOND", 1011)):

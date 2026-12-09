@@ -39,38 +39,6 @@ GJ_PRODUCT_BRANDS = {*CBANNER_BRANDS, "yandou", "eblan", "smiley", "ni"}
 # NI is maintained from its dedicated workbook and must not be overwritten by
 # the general 管家婆 daily source. Smiley follows the normal archive sync.
 PROTECTED_SYNC_BRANDS = frozenset({"ni"})
-GJ_ARCHIVE_SUPPLEMENT_FIELDS = {
-    "image_path",
-    "group_name",
-    "product_level",
-    "cost",
-    "color",
-    "season_category",
-    "year",
-    "heel_height",
-    "rear_heel_height",
-    "sole_style",
-    "fashion_elements",
-    "shoe_width",
-    "shoe_length",
-    "shaft_circumference",
-    "shaft_height",
-    "internal_height_increase",
-    "internal_height_note",
-    "upper_height",
-    "opening_depth",
-    "boot_shaft",
-    "toe_shape",
-    "closure_type",
-    "mesh_upper_type",
-    "shoe_box_type",
-    "selling_points",
-    "first_order_time",
-    "size_range",
-    "color_code",
-}
-
-
 def _clean_code(value: object) -> str:
     return "" if value is None else str(value).strip()
 
@@ -179,9 +147,10 @@ def _gj_row_to_product_row(
     })
 
     if archive_row is not None:
-        for field in GJ_ARCHIVE_SUPPLEMENT_FIELDS:
-            if canonical.get(field) in (None, ""):
-                canonical[field] = archive_row.get(field)
+        for field in CANONICAL_COLUMNS:
+            if field in {"sku", "original_sku"}:
+                continue
+            canonical[field] = archive_row.get(field)
         if brand_group == "eblan" and canonical.get("shoe_box_type") in (None, ""):
             canonical["shoe_box_type"] = archive_row.get("shoe_box_type") or archive_row.get("shoe_box_spec")
 
@@ -190,10 +159,13 @@ def _gj_row_to_product_row(
         "source_workbook": row.get("source_workbook") or "gj_merged_product_info",
         "source_sheet": row.get("source_sheet") or brand_group,
         "source_row_number": str(row.get("source_row_number") or ""),
-        "raw_payload": row.get("raw_payload") if isinstance(row.get("raw_payload"), dict) else {},
+        "raw_payload": (
+            archive_row.get("raw_payload")
+            if archive_row and isinstance(archive_row.get("raw_payload"), dict)
+            else row.get("raw_payload") if isinstance(row.get("raw_payload"), dict) else {}
+        ),
         "extra_fields": _merge_extra_fields(
-            archive_row.get("extra_fields") if archive_row else None,
-            row.get("extra_fields"),
+            archive_row.get("extra_fields") if archive_row else row.get("extra_fields"),
         ),
     }
 
@@ -305,9 +277,6 @@ class ImportPipeline:
         else:
             for brand_group, rows in rows_by_brand.items():
                 summaries[brand_group].loaded_rows = len(rows)
-
-        if mode == "sync" and "yandou" not in excluded_brands:
-            self.database.sync_yandou_product_models()
 
         if mode == "sync" and not dry_run:
             # 管家婆同步写入使用 Database；补齐空颜色代码时复用商品档案

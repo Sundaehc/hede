@@ -1,11 +1,17 @@
 "use client"
 
-import { Fragment, useEffect, useState } from "react"
+import { Fragment, useEffect, useId, useState } from "react"
 import { ChevronDown, History, RefreshCw, Search, X } from "lucide-react"
 import { useFeatureAccess } from "@/components/auth/feature-access-context"
 import { LOG_PAGES } from "@/lib/feature-catalog"
+import { SortableColumnLabel } from "@/components/inventory-admin/sortable-column-label"
+import {
+  SearchableMultiFilterInput,
+  type SearchableFilterOption,
+} from "@/components/inventory-admin/searchable-filter-input"
 
 import { Button } from "@/components/ui/button"
+import { DateRangeControl } from "@/components/ui/date-range-control"
 import {
   Dialog,
   DialogContent,
@@ -51,9 +57,17 @@ type OperationLogDialogProps = {
   open: boolean
   title: string
   onOpenChange: (open: boolean) => void
+  warehouseOptions?: SearchableFilterOption[]
 }
 
 const PAGE_SIZE = 20
+const noWarehouseOptions: SearchableFilterOption[] = []
+const emptyLogFilters = {
+  query: "",
+  documentDateStart: "",
+  documentDateEnd: "",
+  warehouses: [] as string[],
+}
 const batchPriceQuantityFormat = new Intl.NumberFormat("zh-CN", {
   useGrouping: false,
   maximumFractionDigits: 20,
@@ -504,67 +518,91 @@ function actorName(item: OperationLogItem) {
   return item.display_name || item.username || "未知用户"
 }
 
-export function OperationLogDialog({
+export function OperationLogDialog(props: OperationLogDialogProps) {
+  const canUse = useFeatureAccess(LOG_PAGES[props.module])
+  if (!props.open || !canUse("logs")) return null
+  return <OpenOperationLogDialog key={props.module} {...props} />
+}
+
+function OpenOperationLogDialog({
   module,
-  open: requestedOpen,
   title,
   onOpenChange,
+  warehouseOptions = noWarehouseOptions,
 }: OperationLogDialogProps) {
-  const canUse = useFeatureAccess(LOG_PAGES[module])
-  const open = requestedOpen && canUse("logs")
+  const documentFilters = module === "inventory"
+  const warehouseInputId = useId()
   const [items, setItems] = useState<OperationLogItem[]>([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
-  const [queryInput, setQueryInput] = useState("")
-  const [submittedQuery, setSubmittedQuery] = useState("")
-  const [loading, setLoading] = useState(false)
+  const [draft, setDraft] = useState(emptyLogFilters)
+  const [filters, setFilters] = useState(emptyLogFilters)
+  const [timeSort, setTimeSort] = useState<"asc" | "desc">("desc")
+  const [refreshVersion, setRefreshVersion] = useState(0)
+  const [resetVersion, setResetVersion] = useState(0)
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
-  const [expandedPriceLogId, setExpandedPriceLogId] = useState<number | null>(null)
+  const [expandedPriceLogId, setExpandedPriceLogId] = useState<number | null>(
+    null
+  )
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+  const invalidDateRange = Boolean(
+    draft.documentDateStart &&
+    draft.documentDateEnd &&
+    draft.documentDateStart > draft.documentDateEnd
+  )
 
-  const load = async () => {
+  useEffect(() => {
+    const controller = new AbortController()
+    void listOperationLogs({
+      module,
+      page,
+      pageSize: PAGE_SIZE,
+      query: filters.query || undefined,
+      signal: controller.signal,
+      ...(documentFilters
+        ? {
+            documentDateStart: filters.documentDateStart || undefined,
+            documentDateEnd: filters.documentDateEnd || undefined,
+            warehouses: filters.warehouses,
+            timeSort,
+          }
+        : {}),
+    })
+      .then((response) => {
+        if (controller.signal.aborted) return
+        setItems(response.items)
+        setTotal(response.total)
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return
+        setItems([])
+        setTotal(0)
+        setError(err instanceof Error ? err.message : "操作日志加载失败")
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
+    return () => controller.abort()
+  }, [module, documentFilters, page, filters, timeSort, refreshVersion])
+
+  function prepareRequest() {
     setLoading(true)
     setError("")
-    try {
-      const response = await listOperationLogs({
-        module,
-        page,
-        pageSize: PAGE_SIZE,
-        query: submittedQuery || undefined,
-      })
-      setItems(response.items)
-      setTotal(response.total)
-    } catch (err) {
-      setItems([])
-      setTotal(0)
-      setError(err instanceof Error ? err.message : "操作日志加载失败")
-    } finally {
-      setLoading(false)
-    }
   }
 
-  useEffect(() => {
-    if (open) {
-      setPage(1)
-      setQueryInput("")
-      setSubmittedQuery("")
-      setExpandedPriceLogId(null)
-    }
-  }, [open, module])
-
-  useEffect(() => {
-    if (open) {
-      void load()
-    }
-  }, [open, module, page, submittedQuery])
-
-  const submitSearch = () => {
+  function applyFilters(next: typeof emptyLogFilters) {
+    prepareRequest()
     setPage(1)
-    setSubmittedQuery(queryInput.trim())
+    setExpandedPriceLogId(null)
+    setFilters({
+      ...next,
+      query: next.query.trim(),
+    })
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[88svh] max-w-[min(96vw,1180px)] flex-col overflow-hidden p-0">
         <DialogHeader className="flex flex-row items-center justify-between gap-4 border-b border-border px-5 py-4">
           <div className="flex min-w-0 items-center gap-2">
@@ -583,44 +621,131 @@ export function OperationLogDialog({
           </Button>
         </DialogHeader>
 
-        <div className="flex items-center gap-2 border-b border-border px-5 py-3">
-          <div className="relative min-w-0 flex-1">
-            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={queryInput}
-              onChange={(event) => setQueryInput(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") submitSearch()
-              }}
-              placeholder="搜索操作内容、对象或操作人"
-              className="pl-9"
-            />
+        <form
+          className="@container/log-filters shrink-0 border-b border-border px-4 py-3 sm:px-5"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (!invalidDateRange) applyFilters(draft)
+          }}
+        >
+          <div
+            className={
+              documentFilters
+                ? "grid grid-cols-1 items-start gap-x-3 gap-y-3 @min-[30rem]/log-filters:grid-cols-2 @min-[45rem]/log-filters:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] @min-[62rem]/log-filters:grid-cols-[max-content_minmax(0,1fr)_minmax(0,1fr)_auto]"
+                : "flex items-center gap-2"
+            }
+          >
+            {documentFilters && (
+              <DateRangeControl
+                key={resetVersion}
+                label="单据日期"
+                start={draft.documentDateStart}
+                end={draft.documentDateEnd}
+                onStartChange={(documentDateStart) =>
+                  setDraft((current) => ({ ...current, documentDateStart }))
+                }
+                onEndChange={(documentDateEnd) =>
+                  setDraft((current) => ({ ...current, documentDateEnd }))
+                }
+                className="col-span-full @min-[62rem]/log-filters:col-span-1"
+              />
+            )}
+            <label className="block min-w-0 flex-1">
+              {documentFilters && (
+                <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
+                  关键词
+                </span>
+              )}
+              <span className="relative block">
+                <Search
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+                />
+                <Input
+                  aria-label="关键词"
+                  value={draft.query}
+                  onChange={(event) =>
+                    setDraft({ ...draft, query: event.target.value })
+                  }
+                  placeholder="搜索操作内容、对象或操作人"
+                  className="pl-9"
+                />
+              </span>
+            </label>
+            {documentFilters && (
+              <div className="min-w-0 space-y-1.5">
+                <label
+                  htmlFor={warehouseInputId}
+                  className="block text-xs font-medium text-muted-foreground"
+                >
+                  仓库
+                </label>
+                <SearchableMultiFilterInput
+                  key={resetVersion}
+                  id={warehouseInputId}
+                  values={draft.warehouses}
+                  options={warehouseOptions}
+                  onChange={(warehouses) =>
+                    setDraft((current) => ({ ...current, warehouses }))
+                  }
+                  onSubmit={() => {
+                    if (!invalidDateRange) applyFilters(draft)
+                  }}
+                  placeholder="选择仓库"
+                />
+              </div>
+            )}
+            <div
+              className={`flex items-center gap-2 ${documentFilters ? "col-span-full justify-end @min-[45rem]/log-filters:col-span-1 @min-[45rem]/log-filters:mt-5.5" : ""}`}
+            >
+              <Button
+                type="submit"
+                variant={documentFilters ? "default" : "outline"}
+                className="h-9"
+                disabled={invalidDateRange}
+              >
+                搜索
+              </Button>
+              {documentFilters && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="h-9"
+                  onClick={() => {
+                    setDraft(emptyLogFilters)
+                    applyFilters(emptyLogFilters)
+                    setResetVersion((version) => version + 1)
+                  }}
+                >
+                  重置
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-lg"
+                onClick={() => {
+                  prepareRequest()
+                  setRefreshVersion((version) => version + 1)
+                }}
+                disabled={loading}
+                aria-label="刷新操作日志"
+              >
+                <RefreshCw
+                  aria-hidden="true"
+                  className={loading ? "size-4 animate-spin" : "size-4"}
+                />
+              </Button>
+            </div>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={submitSearch}
-            disabled={loading}
-            className="cursor-pointer disabled:cursor-not-allowed"
-          >
-            搜索
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            onClick={() => void load()}
-            disabled={loading}
-            aria-label="刷新操作日志"
-            className="cursor-pointer disabled:cursor-not-allowed"
-          >
-            <RefreshCw
-              className={loading ? "h-4 w-4 animate-spin" : "h-4 w-4"}
-            />
-          </Button>
-        </div>
+          {invalidDateRange && (
+            <p role="alert" className="mt-2 text-xs text-destructive">
+              单据开始日期不能晚于结束日期
+            </p>
+          )}
+        </form>
 
-        <div className="min-h-0 flex-1 overflow-auto">
+        <div className="min-h-0 flex-1 overflow-auto" aria-busy={loading}>
           <table className="w-full min-w-[900px] table-fixed text-sm">
             <colgroup>
               <col className="w-[120px]" />
@@ -632,7 +757,25 @@ export function OperationLogDialog({
             </colgroup>
             <thead className="sticky top-0 z-10 border-b border-border bg-muted text-xs text-muted-foreground">
               <tr>
-                <th className="px-4 py-3 text-left font-medium">时间</th>
+                <th
+                  className="px-4 py-3 text-left font-medium"
+                  aria-sort={documentFilters ? (timeSort === "asc" ? "ascending" : "descending") : undefined}
+                >
+                  {documentFilters ? (
+                    <SortableColumnLabel
+                      label="时间"
+                      accessibleLabel="操作时间"
+                      mode="toggle"
+                      sortRule={{ direction: timeSort, index: 1, total: 1 }}
+                      onClick={() => {
+                        prepareRequest()
+                        setPage(1)
+                        setExpandedPriceLogId(null)
+                        setTimeSort((direction) => direction === "asc" ? "desc" : "asc")
+                      }}
+                    />
+                  ) : "时间"}
+                </th>
                 <th className="px-4 py-3 text-left font-medium">操作人</th>
                 <th className="px-4 py-3 text-left font-medium whitespace-nowrap">
                   动作
@@ -763,7 +906,10 @@ export function OperationLogDialog({
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => setPage((current) => Math.max(1, current - 1))}
+              onClick={() => {
+                prepareRequest()
+                setPage((current) => Math.max(1, current - 1))
+              }}
               disabled={page <= 1 || loading}
               className="cursor-pointer disabled:cursor-not-allowed"
             >
@@ -776,9 +922,10 @@ export function OperationLogDialog({
               type="button"
               variant="outline"
               size="sm"
-              onClick={() =>
+              onClick={() => {
+                prepareRequest()
                 setPage((current) => Math.min(totalPages, current + 1))
-              }
+              }}
               disabled={page >= totalPages || loading}
               className="cursor-pointer disabled:cursor-not-allowed"
             >

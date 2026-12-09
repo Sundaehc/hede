@@ -659,7 +659,7 @@ class AuthRepository:
              .where(AUTH_USER_TABLE.c.status == "active")
              .order_by(AUTH_USER_TABLE.c.display_name, AUTH_USER_TABLE.c.id)).mappings()
             return [{"id": row["id"], "name": row["display_name"] or row["username"],
-                     "department": row["department_code"]} for row in rows
+                     "username": row["username"], "department": row["department_code"]} for row in rows
                     if {"*", "product.view"} & set(_split_permissions(row["permissions"]))]
 
     def list_users_page(self, *, page: int, page_size: int, name_query: str | None = None) -> dict[str, object]:

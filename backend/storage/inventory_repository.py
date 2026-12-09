@@ -19,14 +19,13 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
 
-from domain.gj_schema import GJ_MERGED_PRODUCT_INFO_TABLE
 from domain.inventory_schema import GENERAL_CUSTOMER_BRAND_TABLE, GENERAL_CUSTOMER_SHOP_TABLE, GENERAL_CUSTOMER_SORT_PREFERENCE_TABLE, GENERAL_CUSTOMER_UNIT_TABLE, INVENTORY_ACCOUNT_SUBJECT_TABLE, INVENTORY_DETAIL_TABLE, INVENTORY_TABLE, JST_STOCK_TABLE, PURCHASE_ORDER_REQUIREMENT_TABLE, PURCHASE_PRINT_TEMPLATE_TABLE, SUPPLIER_BRAND_TABLE, SUPPLIER_TABLE, WAREHOUSE_BRAND_TABLE, WAREHOUSE_TABLE
 from domain.inventory_schema import POSTGRES_NORMALIZED_SUMMARY, SUMMARY_SEARCH_WHITESPACE
 from domain.inventory_sources import ACCOUNTING_DOCUMENT_TYPES, ACCOUNT_SUBJECT_CATEGORIES
 from domain.inventory_template_import import validate_template_document_numbers
 from domain.supplier_change_schema import SUPPLIER_CHANGE_TABLE, SUPPLIER_REVIEW_NOTICE_TABLE, SupplierChangeConflict, SupplierNameExists
 from domain.inventory_brands import inventory_brand_filter_aliases, inventory_brand_options
-from domain.gj_brand import CBANNER_MENS_BRAND, EBLAN_BRAND, EBLAN_WOMENS_SUPPLIER_BRAND, GJ_FINE_TABLE_BRANDS, SUPPLIER_BRANDS, infer_supplier_brand_from_name
+from domain.gj_brand import CBANNER_MENS_BRAND, EBLAN_BRAND, EBLAN_WOMENS_SUPPLIER_BRAND, SUPPLIER_BRANDS, infer_supplier_brand_from_name
 from domain import jst_stock_snapshot_schema  # noqa: F401 - register JST stock snapshot tables on METADATA
 from domain import product_goods_schema  # noqa: F401 - register goods table overrides on METADATA
 from domain import product_size_group_mapping_schema  # noqa: F401 - register product size group mappings on METADATA
@@ -4724,6 +4723,7 @@ class InventoryRepository:
                 record.c.document_number,
                 record.c.date,
                 record.c.document_type,
+                record.c.warehouse,
             )
             .select_from(joined)
             .where(and_(*conditions))
@@ -4754,6 +4754,7 @@ class InventoryRepository:
                     "document_number": row.get("document_number"),
                     "date": row.get("date"),
                     "document_type": row.get("document_type"),
+                    "warehouse": row.get("warehouse"),
                     "product_code": product_code,
                     "quantity": self._format_decimal(quantity),
                     "old_unit_price": None if old_price is None else str(old_price),
@@ -5231,7 +5232,7 @@ class InventoryRepository:
             WAREHOUSE_BRAND_TABLE.create(connection, checkfirst=True)
             self._ensure_warehouse_schema(connection)
             self._ensure_supplier_schema(connection)
-            self._sync_suppliers_from_gj(connection)
+            self._sync_suppliers_from_product_archives(connection)
             if not self._product_identity_schema_ready:
                 ensure_product_archive_identity_schema(connection)
                 self._product_identity_schema_ready = True
@@ -5434,30 +5435,26 @@ class InventoryRepository:
         )
 
     @classmethod
-    def _sync_suppliers_from_gj(cls, connection) -> int:
-        if not inspect(connection).has_table(GJ_MERGED_PRODUCT_INFO_TABLE.name):
-            return 0
+    def _sync_suppliers_from_product_archives(cls, connection) -> int:
         cls.lock_supplier_changes(connection)
         synced = 0
-        rows = connection.execute(
-            select(
-                GJ_MERGED_PRODUCT_INFO_TABLE.c.fine_table_brand,
-                GJ_MERGED_PRODUCT_INFO_TABLE.c.primary_supplier,
-            )
-            .where(GJ_MERGED_PRODUCT_INFO_TABLE.c.fine_table_brand.in_(GJ_FINE_TABLE_BRANDS))
-            .where(GJ_MERGED_PRODUCT_INFO_TABLE.c.primary_supplier.isnot(None))
-            .where(GJ_MERGED_PRODUCT_INFO_TABLE.c.primary_supplier != "")
-            .distinct()
-            .order_by(GJ_MERGED_PRODUCT_INFO_TABLE.c.fine_table_brand, GJ_MERGED_PRODUCT_INFO_TABLE.c.primary_supplier)
-        ).mappings()
-        for row in rows:
-            name = str(row["primary_supplier"] or "").strip()
-            brand = infer_supplier_brand_from_name(name) or str(row["fine_table_brand"] or "").strip()
-            if not brand or not name:
+        inspector = inspect(connection)
+        for archive_brand, product_table in PRODUCT_ARCHIVE_TABLES.items():
+            if not inspector.has_table(product_table.name):
                 continue
-            if not cls.supplier_name_exists(connection, name):
-                connection.execute(insert(SUPPLIER_TABLE).values(brand=brand, name=name))
-                synced += 1
+            rows = connection.execute(
+                select(product_table.c.supplier_name)
+                .where(product_table.c.supplier_name.is_not(None))
+                .where(product_table.c.supplier_name != "")
+                .distinct()
+                .order_by(product_table.c.supplier_name)
+            ).scalars()
+            for raw_name in rows:
+                name = str(raw_name or "").strip()
+                brand = infer_supplier_brand_from_name(name) or archive_brand
+                if name and not cls.supplier_name_exists(connection, name):
+                    connection.execute(insert(SUPPLIER_TABLE).values(brand=brand, name=name))
+                    synced += 1
         return synced
 
     def _seed_general_customer_shops(self, connection) -> None:

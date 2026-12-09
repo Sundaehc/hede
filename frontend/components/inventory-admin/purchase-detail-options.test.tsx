@@ -127,6 +127,26 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+test("copies the exact purchase detail product code without selecting the row", async () => {
+  const user = userEvent.setup()
+  const writeText = vi.spyOn(navigator.clipboard, "writeText")
+  const code = "QG653223M85"
+  detailsMock.mockResolvedValue({
+    items: [{ ...details[0], product_code: code }],
+    total: 1,
+    page: 1,
+    page_size: 100,
+  })
+
+  render(panel())
+  const copy = await screen.findByRole("button", { name: `复制货号 ${code}` })
+  await user.click(copy)
+  expect(writeText).toHaveBeenCalledWith(code)
+  await waitFor(() => expect(copy).toHaveAttribute("title", "已复制货号"))
+  expect(screen.getByRole("checkbox", { name: `选择明细 ${code}` })).not.toBeChecked()
+  writeText.mockRestore()
+})
+
 test("linked purchase details show archive remarks and materials as read-only", async () => {
   const remark = "外箱注明商品货号，鞋垫增加防磨条，左右脚分别包装并附上说明。"
   detailsMock.mockResolvedValue({

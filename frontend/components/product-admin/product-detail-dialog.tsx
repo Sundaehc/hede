@@ -2,7 +2,7 @@
 
 import { useFeatureAccess } from "@/components/auth/feature-access-context"
 
-import { useRef } from "react"
+import { useRef, useState } from "react"
 import dynamic from "next/dynamic"
 import {
   Banknote,
@@ -24,7 +24,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Tabs, TabsContent } from "@/components/ui/tabs"
 import { PRODUCT_ARCHIVE_BRANDS, type ProductArchiveBrand } from "@/lib/brands"
 import { getProductFieldGroups, getProductFieldLabel, getProductFieldValue, isProductCostField } from "@/lib/fields"
 import type { ProductListItem } from "@/lib/types"
@@ -46,9 +46,6 @@ const ProductQualityReportsPanel = dynamic(
     ),
   }
 )
-const detailTabClass =
-  "min-h-10 rounded-none border-b-2 border-transparent px-3.5 text-sm hover:text-foreground data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-primary data-[state=active]:shadow-none"
-
 const SECTION_ICONS = {
   基础信息: Package,
   物价信息: Banknote,
@@ -79,6 +76,7 @@ type ProductDetailDialogProps = {
   item: ProductListItem
   brands?: readonly ProductArchiveBrand[]
   showCost?: boolean
+  initialTab?: "details" | "quality"
   onClose: () => void
 }
 
@@ -96,10 +94,12 @@ export function ProductDetailDialog({
   item,
   brands = PRODUCT_ARCHIVE_BRANDS,
   showCost = false,
+  initialTab = "details",
   onClose,
 }: ProductDetailDialogProps) {
   const canViewQuality = useFeatureAccess("/products")("quality")
   const scroll = useRef<HTMLDivElement>(null)
+  const [activeTab, setActiveTab] = useState<"details" | "quality">(initialTab)
   const brandLabel =
     brands.find((brand) => brand.key === item.brand)?.label ?? item.brand
   const fieldGroups: {
@@ -160,39 +160,47 @@ export function ProductDetailDialog({
                 {item.sku || item.original_sku || "—"}
               </span>
             </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              onClick={onClose}
-              aria-label="关闭商品详情"
-              className="size-8 shrink-0 cursor-pointer rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
-            >
-              <X className="h-4 w-4" />
-            </Button>
+            <div className="flex shrink-0 items-center gap-2">
+              {canViewQuality && (
+                <Button
+                  type="button"
+                  variant={activeTab === "quality" ? "secondary" : "outline"}
+                  size="sm"
+                  onClick={() =>
+                    setActiveTab(activeTab === "quality" ? "details" : "quality")
+                  }
+                  className="cursor-pointer"
+                >
+                  {activeTab === "quality" ? (
+                    <Package aria-hidden="true" />
+                  ) : (
+                    <FileCheck2 aria-hidden="true" />
+                  )}
+                  {activeTab === "quality" ? "商品资料" : "质检报告"}
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={onClose}
+                aria-label="关闭商品详情"
+                className="size-8 shrink-0 cursor-pointer rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
           </DialogHeader>
 
           <Tabs
-            key={String(canViewQuality)}
             defaultValue="details"
+            value={canViewQuality ? activeTab : "details"}
             className="min-h-0 flex-1 gap-0"
-            onValueChange={() => {
+            onValueChange={(value) => {
+              setActiveTab(value as "details" | "quality")
               if (scroll.current) scroll.current.scrollTop = 0
             }}
           >
-            <div className="shrink-0 border-b border-border/70 px-3 sm:px-5">
-              <TabsList
-                aria-label="商品详情内容"
-                className="h-auto rounded-none bg-transparent p-0"
-              >
-                <TabsTrigger value="details" className={detailTabClass}>
-                  <Package className="size-4" aria-hidden="true" /> 商品资料
-                </TabsTrigger>
-                {canViewQuality && <TabsTrigger value="quality" className={detailTabClass}>
-                  <FileCheck2 className="size-4" aria-hidden="true" /> 质检报告
-                </TabsTrigger>}
-              </TabsList>
-            </div>
             <div
               ref={scroll}
               className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-muted/25 p-3 [scrollbar-color:var(--border)_transparent] [scrollbar-gutter:stable] [scrollbar-width:thin] sm:p-5"

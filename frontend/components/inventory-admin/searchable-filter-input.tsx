@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import { Search, X } from "lucide-react"
 
@@ -37,14 +37,19 @@ type DropdownPosition = {
   top: number
   left: number
   width: number
+  maxHeight?: number
+  above?: boolean
+  container: HTMLElement
 }
 
 function DropdownPortal({
+  id,
   open,
   rootRef,
   dropdownRef,
   children,
 }: {
+  id: string
   open: boolean
   rootRef: { current: HTMLDivElement | null }
   dropdownRef: { current: HTMLDivElement | null }
@@ -52,16 +57,23 @@ function DropdownPortal({
 }) {
   const [position, setPosition] = useState<DropdownPosition | null>(null)
 
-  useEffect(() => {
-    if (!open) {
-      setPosition(null)
-      return
-    }
-
+  useLayoutEffect(() => {
+    if (!open) return
     const updatePosition = () => {
-      const rect = rootRef.current?.getBoundingClientRect()
-      if (!rect) return
-      setPosition({ top: rect.bottom + 4, left: rect.left, width: rect.width })
+      const root = rootRef.current
+      if (!root) return
+      const rect = root.getBoundingClientRect()
+      const dialog = root.closest<HTMLElement>('[data-slot="dialog-content"]')
+      const below = window.innerHeight - rect.bottom - 12
+      const above = Boolean(dialog && below < 160 && rect.top - 12 > below)
+      setPosition({
+        top: above ? rect.top - 4 : rect.bottom + 4,
+        left: rect.left,
+        width: rect.width,
+        maxHeight: dialog ? Math.min(288, Math.max(0, above ? rect.top - 12 : below)) : undefined,
+        above,
+        container: dialog ?? document.body,
+      })
     }
 
     updatePosition()
@@ -77,13 +89,20 @@ function DropdownPortal({
 
   return createPortal(
     <div
+      id={id}
       ref={dropdownRef}
       className="fixed z-[10000] max-h-72 overflow-auto rounded-lg border border-border bg-popover p-1 text-sm text-popover-foreground shadow-lg"
-      style={{ top: position.top, left: position.left, width: position.width }}
+      style={{
+        top: position.top,
+        left: position.left,
+        width: position.width,
+        maxHeight: position.maxHeight,
+        transform: position.above ? "translateY(-100%)" : undefined,
+      }}
     >
       {children}
     </div>,
-    document.body,
+    position.container,
   )
 }
 
@@ -97,6 +116,7 @@ export function SearchableFilterInput({
   emptyText = "没有匹配项",
   className = "",
 }: SearchableFilterInputProps) {
+  const dropdownId = useId()
   const rootRef = useRef<HTMLDivElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
@@ -130,6 +150,7 @@ export function SearchableFilterInput({
         id={id}
         value={value}
         role="combobox"
+        aria-controls={open ? dropdownId : undefined}
         aria-expanded={open}
         aria-autocomplete="list"
         onFocus={() => setOpen(true)}
@@ -166,7 +187,7 @@ export function SearchableFilterInput({
           <X className="h-3.5 w-3.5" />
         </button>
       ) : null}
-      <DropdownPortal open={open} rootRef={rootRef} dropdownRef={dropdownRef}>
+      <DropdownPortal id={dropdownId} open={open} rootRef={rootRef} dropdownRef={dropdownRef}>
           {visibleOptions.length === 0 ? (
             <div className="px-3 py-2 text-muted-foreground">{emptyText}</div>
           ) : visibleOptions.map((option) => (
@@ -198,6 +219,7 @@ export function SearchableMultiFilterInput({
   emptyText = "没有匹配项",
   className = "",
 }: SearchableMultiFilterInputProps) {
+  const dropdownId = useId()
   const rootRef = useRef<HTMLDivElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
@@ -249,6 +271,7 @@ export function SearchableMultiFilterInput({
             id={id}
             value={searchTerm}
             role="combobox"
+            aria-controls={open ? dropdownId : undefined}
             aria-expanded={open}
             aria-autocomplete="list"
             onFocus={() => setOpen(true)}
@@ -257,6 +280,7 @@ export function SearchableMultiFilterInput({
               setOpen(true)
             }}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return
               if (event.key === "Enter") {
                 event.preventDefault()
                 if (visibleOptions.length === 1) addValue(visibleOptions[0].value)
@@ -266,7 +290,11 @@ export function SearchableMultiFilterInput({
                 }
               }
               if (event.key === "Backspace" && !searchTerm && values.length > 0) removeValue(values[values.length - 1])
-              if (event.key === "Escape") setOpen(false)
+              if (event.key === "Escape" && open) {
+                event.preventDefault()
+                event.stopPropagation()
+                setOpen(false)
+              }
             }}
             placeholder={values.length ? "继续添加" : placeholder}
             className="h-7 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
@@ -278,7 +306,7 @@ export function SearchableMultiFilterInput({
           </button>
         ) : null}
       </div>
-      <DropdownPortal open={open} rootRef={rootRef} dropdownRef={dropdownRef}>
+      <DropdownPortal id={dropdownId} open={open} rootRef={rootRef} dropdownRef={dropdownRef}>
           {visibleOptions.length === 0 ? (
             <div className="px-3 py-2 text-muted-foreground">{emptyText}</div>
           ) : visibleOptions.map((option) => (

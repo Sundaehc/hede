@@ -1,3 +1,4 @@
+from api.routes.fine_table import _merge_gj_product_row
 from pipeline.import_pipeline import PROTECTED_SYNC_BRANDS, _gj_row_to_product_row
 
 
@@ -18,6 +19,66 @@ def test_gj_product_row_keeps_product_name_and_model_in_their_own_fields():
     assert product is not None
     assert product["product_name"] == "女休闲鞋"
     assert product["product_model"] == "一型半"
+
+
+def test_current_archive_values_override_gj_product_attributes():
+    product = _gj_row_to_product_row(
+        {
+            "goods_code": "SKU-002",
+            "original_goods_code": "STYLE-002",
+            "product_name": "旧管家婆名称",
+            "upper_material": "旧管家婆鞋面",
+            "lining_material": "旧管家婆内里",
+            "execution_standard": "旧管家婆标准",
+            "extra_fields": {"custom": "旧管家婆"},
+            "raw_payload": {"产品型号": "旧管家婆型号"},
+        },
+        brand_group="cbanner_mens",
+        archive_row={
+            "sku": "SKU-002",
+            "original_sku": "STYLE-002",
+            "product_name": "档案名称",
+            "upper_material": "档案鞋面",
+            "lining_material": "档案内里",
+            "execution_standard": "档案标准",
+            "product_model": "档案型号",
+            "extra_fields": {"custom": "档案"},
+            "raw_payload": {"source": "archive"},
+        },
+        image_path=None,
+    )
+
+    assert product is not None
+    assert product["product_name"] == "档案名称"
+    assert product["upper_material"] == "档案鞋面"
+    assert product["lining_material"] == "档案内里"
+    assert product["execution_standard"] == "档案标准"
+    assert product["product_model"] == "档案型号"
+    assert product["extra_fields"] == {"custom": "档案"}
+    assert product["raw_payload"] == {"source": "archive"}
+
+
+def test_fine_table_uses_archive_fields_when_gj_data_is_stale():
+    product = _merge_gj_product_row(
+        {
+            "id": 2,
+            "goods_code": "SKU-001",
+            "product_name": "旧管家婆名称",
+            "upper_material": "旧管家婆鞋面",
+            "lining_material": "旧管家婆内里",
+        },
+        {
+            "sku": "SKU-001",
+            "product_name": "档案名称",
+            "upper_material": "档案鞋面",
+            "lining_material": "档案内里",
+        },
+        "cbanner_mens",
+    )
+
+    assert product["product_name"] == "档案名称"
+    assert product["upper_material"] == "档案鞋面"
+    assert product["lining_material"] == "档案内里"
 
 
 def test_smiley_is_included_in_the_daily_product_archive_sync():

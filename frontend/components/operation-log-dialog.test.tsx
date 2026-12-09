@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 
@@ -218,9 +218,81 @@ test.each([
       page: 1,
       pageSize: 20,
       query: undefined,
+      signal: expect.any(AbortSignal),
     })
   }
 )
+
+test("filters inventory logs by document dates and warehouse and sorts operation time across pages", async () => {
+  const user = userEvent.setup()
+  mockListOperationLogs.mockResolvedValue({
+    items: [{ ...logItem, module: "inventory" }],
+    total: 24,
+    page: 1,
+    page_size: 20,
+  })
+  render(
+    <OperationLogDialog
+      module="inventory"
+      open
+      title="经营历程操作日志"
+      warehouseOptions={[
+        { value: "仙岩仓", label: "仙岩仓" },
+        { value: "配送仓", label: "配送仓" },
+      ]}
+      onOpenChange={vi.fn()}
+    />
+  )
+
+  await screen.findByText("更新费用科目")
+  await user.click(screen.getByRole("button", { name: "自定义" }))
+  const start = screen.getByLabelText("单据日期开始日期")
+  const end = screen.getByLabelText("单据日期结束日期")
+  await user.click(screen.getByRole("button", { name: "打开单据日期开始日期日历" }))
+  const calendar = await screen.findByRole("dialog", { name: "单据日期开始日期日历" })
+  expect(calendar).toBeVisible()
+  await user.keyboard("{Escape}")
+  expect(calendar).not.toBeInTheDocument()
+  fireEvent.change(start, { target: { value: "2025-12-01" } })
+  fireEvent.change(end, { target: { value: "2025-12-07" } })
+  await user.click(screen.getByRole("button", { name: "完成" }))
+  const warehouseInput = screen.getByRole("combobox", { name: "仓库" })
+  const logs = screen.getByRole("dialog", { name: "经营历程操作日志" })
+  await user.type(warehouseInput, "仙岩")
+  await user.click(await within(logs).findByRole("button", { name: "仙岩仓" }))
+  await user.type(warehouseInput, "配送")
+  await user.keyboard("{Enter}")
+  expect(within(logs).getByRole("button", { name: "移除 配送仓" })).toBeVisible()
+  await user.click(screen.getByRole("button", { name: "搜索" }))
+  const selected = {
+    module: "inventory",
+    documentDateStart: "2025-12-01",
+    documentDateEnd: "2025-12-07",
+    warehouses: ["仙岩仓", "配送仓"],
+  }
+  expect(mockListOperationLogs).toHaveBeenLastCalledWith(expect.objectContaining({
+    ...selected, page: 1, timeSort: "desc",
+  }))
+
+  await user.click(screen.getByRole("button", { name: "下一页" }))
+  expect(mockListOperationLogs).toHaveBeenLastCalledWith(expect.objectContaining({
+    ...selected, page: 2, timeSort: "desc",
+  }))
+  const timeSort = screen.getByRole("button", { name: /操作时间/ })
+  await user.click(timeSort)
+  expect(timeSort.closest("th")).toHaveAttribute("aria-sort", "ascending")
+  expect(mockListOperationLogs).toHaveBeenLastCalledWith(expect.objectContaining({
+    ...selected, page: 1, timeSort: "asc",
+  }))
+  await user.click(timeSort)
+  expect(timeSort.closest("th")).toHaveAttribute("aria-sort", "descending")
+
+  await user.click(screen.getByRole("button", { name: "重置" }))
+  expect(screen.getByLabelText("仓库")).toHaveValue("")
+  expect(mockListOperationLogs).toHaveBeenLastCalledWith(expect.objectContaining({
+    module: "inventory", page: 1, documentDateStart: undefined, documentDateEnd: undefined, warehouses: [],
+  }))
+})
 
 test("shows historical manual price flags in Chinese in both the summary and details", async () => {
   mockListOperationLogs.mockResolvedValue({

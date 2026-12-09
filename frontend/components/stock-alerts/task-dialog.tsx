@@ -1,8 +1,9 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useId, useMemo, useState } from "react"
 import { CheckCheck, ClipboardList, LoaderCircle } from "lucide-react"
 import { useAuth } from "@/components/auth/auth-provider"
+import { ProductOptionSelect } from "@/components/product-admin/product-option-select"
 import { canUseFeature } from "@/lib/feature-access"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -107,6 +108,21 @@ export function CreateStockAlertTaskDialog({
 }) {
   const { user } = useAuth()
   const assignees = useAssignees(true)
+  const assigneeInputId = useId()
+  const assigneeOptions = useMemo(
+    () =>
+      assignees?.items.map((person) => ({
+        value: String(person.id),
+        label: person.name,
+        description: [
+          person.department,
+          person.username !== person.name ? person.username : undefined,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      })) ?? [],
+    [assignees]
+  )
   const [assigneeId, setAssigneeId] = useState(String(user?.id ?? ""))
   const [dueDate, setDueDate] = useState(
     recommendation?.due_date ?? beijingDate(3)
@@ -188,25 +204,26 @@ export function CreateStockAlertTaskDialog({
             </p>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
-            <label className="space-y-2 text-sm">
-              <span>负责人</span>
-              <Select
-                aria-label="负责人"
-                required
-                disabled={saving || !assignees}
+            <div className="min-w-0 space-y-2 text-sm">
+              <label htmlFor={assigneeInputId} className="block">
+                负责人
+              </label>
+              <ProductOptionSelect
+                id={assigneeInputId}
+                label="负责人"
                 value={validAssignee ? assigneeId : ""}
-                onChange={(event) => setAssigneeId(event.target.value)}
-              >
-                <option value="">
-                  {assignees ? "请选择负责人" : "加载负责人…"}
-                </option>
-                {assignees?.items.map((person) => (
-                  <option key={person.id} value={person.id}>
-                    {person.name} · {person.department}
-                  </option>
-                ))}
-              </Select>
-            </label>
+                options={assigneeOptions}
+                onValueChange={setAssigneeId}
+                disabled={saving || Boolean(assignees?.error)}
+                isLoading={!assignees}
+                placeholder="搜索姓名、账号或部门"
+                emptyText={
+                  assigneeOptions.length
+                    ? "没有匹配的负责人"
+                    : "暂无可分配的负责人"
+                }
+              />
+            </div>
             <label className="space-y-2 text-sm">
               <span>处理期限（北京时间）</span>
               <Input

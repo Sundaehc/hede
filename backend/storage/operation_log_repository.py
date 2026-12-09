@@ -1,14 +1,21 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from decimal import Decimal
 
 import orjson
-from sqlalchemy import Text, and_, cast, create_engine, desc, func, insert, or_, select, text
+from sqlalchemy import Text, and_, cast, create_engine, func, insert, or_, select, text, true
 
 from domain.auth_schema import AUTH_USER_TABLE
 from domain.operation_log_schema import OPERATION_LOG_TABLE
+from storage.inventory_log_documents import inventory_log_document_filter
+
+
+def _time_order(columns, direction: str):
+    if direction == "asc":
+        return columns.created_at.asc().nulls_last(), columns.id.asc()
+    return columns.created_at.desc(), columns.id.desc()
 
 
 def _json_serializer(value: object) -> str:
@@ -96,11 +103,18 @@ class OperationLogRepository:
         page: int,
         page_size: int,
         exclude_super_admin_logs: bool = False,
+        document_date_start: date | None = None,
+        document_date_end: date | None = None,
+        warehouses: Sequence[str] = (),
+        time_sort: str = "desc",
     ) -> dict[str, object]:
         table = OPERATION_LOG_TABLE
         conditions = []
         if module:
             conditions.append(table.c.module == module)
+        filter_documents = module == "inventory" and bool(document_date_start or document_date_end or warehouses)
+        if filter_documents:
+            conditions.append(inventory_log_document_filter(document_date_start, document_date_end, warehouses))
         if query:
             pattern = f"%{query.strip()}%"
             conditions.append(
@@ -129,14 +143,35 @@ class OperationLogRepository:
 
         criterion = and_(*conditions) if conditions else None
         count_statement = select(func.count()).select_from(table)
-        items_statement = select(table).order_by(desc(table.c.created_at), desc(table.c.id)).offset((page - 1) * page_size).limit(page_size)
+        offset = (page - 1) * page_size
+        order = _time_order(table.c, time_sort)
+        items_statement = select(table).order_by(*order).offset(offset).limit(page_size)
         if criterion is not None:
             count_statement = count_statement.where(criterion)
             items_statement = items_statement.where(criterion)
 
         with self.engine.connect() as connection:
-            total = connection.execute(count_statement).scalar_one()
-            items = [dict(row) for row in connection.execute(items_statement).mappings()]
+            if filter_documents:
+                # Apply the document lookup once for both the total and the page.
+                matched = select(table.c.id, table.c.created_at).where(criterion).cte("matching_logs")
+                matched = matched.prefix_with("MATERIALIZED", dialect="postgresql")
+                totals = select(func.count().label("match_count")).select_from(matched).subquery()
+                selected_page = (
+                    select(matched.c.id).order_by(*_time_order(matched.c, time_sort))
+                    .offset(offset).limit(page_size).subquery()
+                )
+                rows = connection.execute(
+                    select(table, totals.c.match_count)
+                    .select_from(totals.outerjoin(selected_page, true()).outerjoin(table, table.c.id == selected_page.c.id))
+                    .order_by(*order)
+                ).mappings().all()
+                total = rows[0]["match_count"]
+                items = [dict(row) for row in rows if row["id"] is not None]
+                for item in items:
+                    item.pop("match_count")
+            else:
+                total = connection.execute(count_statement).scalar_one()
+                items = [dict(row) for row in connection.execute(items_statement).mappings()]
         return {
             "items": [clean_payload(item) for item in items],
             "total": total,

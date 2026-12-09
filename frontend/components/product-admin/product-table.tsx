@@ -1,4 +1,4 @@
-import { Check, Copy, Edit, Eye, RefreshCw, Sparkles, Trash2 } from "lucide-react"
+import { Check, CircleAlert, CircleHelp, CircleMinus, Copy, Edit, Eye, FileCheck2, RefreshCw, Sparkles, Trash2 } from "lucide-react"
 import { useState } from "react"
 import type { ProductListItem } from "@/lib/types"
 import { getProductFieldGroups, getProductFieldLabel, getProductFieldValue, isProductCostField } from "@/lib/fields"
@@ -35,6 +35,7 @@ type ProductTableProps = {
   onToggleSelectAll: () => void
   onBatchDelete?: () => void
   onView?: (item: ProductListItem) => void
+  onViewQuality?: (item: ProductListItem) => void
   onCopywriting?: (item: ProductListItem) => void
   onEdit?: (item: ProductListItem) => void
   onDelete?: (item: ProductListItem) => void
@@ -47,6 +48,39 @@ type ProductTableProps = {
 function getTotalPages(total: number, pageSize: number) {
   return Math.max(1, Math.ceil(total / pageSize))
 }
+
+const QUALITY_REPORT_STATUS = {
+  available: {
+    label: "有质检报告",
+    Icon: FileCheck2,
+    className: "border-emerald-700/20 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300",
+  },
+  unavailable: {
+    label: "原件缺失",
+    Icon: CircleAlert,
+    className: "border-amber-700/25 bg-amber-50 text-amber-800 dark:bg-amber-950/35 dark:text-amber-300",
+  },
+  needs_review: {
+    label: "待核对",
+    Icon: CircleAlert,
+    className: "border-amber-700/25 bg-amber-50 text-amber-800 dark:bg-amber-950/35 dark:text-amber-300",
+  },
+  none: {
+    label: "无质检报告",
+    Icon: CircleMinus,
+    className: "border-border bg-muted/45 text-muted-foreground",
+  },
+  unlinked: {
+    label: "未关联货号",
+    Icon: CircleHelp,
+    className: "border-border bg-muted/45 text-muted-foreground",
+  },
+  unknown: {
+    label: "状态未知",
+    Icon: CircleHelp,
+    className: "border-border bg-muted/45 text-muted-foreground",
+  },
+} as const
 
 function buildPageRange(current: number, total: number): (number | "ellipsis")[] {
   if (total <= 7) {
@@ -134,7 +168,7 @@ async function copyProductCode(value: string) {
   textarea.remove()
 }
 
-function ProductCard({ item, selectable, showCost = true, selectedKeys, selectionDisabled, onToggleSelect, onView, onCopywriting, onEdit, onDelete, onPreviewImage }: {
+function ProductCard({ item, selectable, showCost = true, selectedKeys, selectionDisabled, onToggleSelect, onView, onViewQuality, onCopywriting, onEdit, onDelete, onPreviewImage }: {
   item: ProductListItem
   selectable?: boolean
   showCost?: boolean
@@ -142,6 +176,7 @@ function ProductCard({ item, selectable, showCost = true, selectedKeys, selectio
   selectionDisabled?: boolean
   onToggleSelect: (item: ProductListItem) => void
   onView?: (item: ProductListItem) => void
+  onViewQuality?: (item: ProductListItem) => void
   onCopywriting?: (item: ProductListItem) => void
   onEdit?: (item: ProductListItem) => void
   onDelete?: (item: ProductListItem) => void
@@ -149,6 +184,9 @@ function ProductCard({ item, selectable, showCost = true, selectedKeys, selectio
 }) {
   const checked = selectedKeys.has(`${item.brand}:${item.id}`)
   const [copiedCode, setCopiedCode] = useState<string | null>(null)
+  const qualityStatus = item.quality_report_status
+    ? QUALITY_REPORT_STATUS[item.quality_report_status]
+    : null
   const handleCopyCode = async (event: React.MouseEvent<HTMLButtonElement>, value: string) => {
     event.stopPropagation()
     if (!value) return
@@ -224,8 +262,17 @@ function ProductCard({ item, selectable, showCost = true, selectedKeys, selectio
               </button>
             ) : null}
           </div>
-          {(onView || onCopywriting || onEdit || onDelete) ? (
+          {(onView || onViewQuality || onCopywriting || onEdit || onDelete) ? (
             <div className="flex flex-wrap justify-end gap-2">
+              {onViewQuality ? (
+                <Button type="button" variant="outline" size="sm" onClick={(event) => {
+                  event.stopPropagation()
+                  onViewQuality(item)
+                }} className="cursor-pointer">
+                  <FileCheck2 className="h-3.5 w-3.5" />
+                  质检报告
+                </Button>
+              ) : null}
               {onView ? (
                 <Button type="button" variant="outline" size="sm" onClick={(event) => {
                   event.stopPropagation()
@@ -272,6 +319,12 @@ function ProductCard({ item, selectable, showCost = true, selectedKeys, selectio
           {item.year ? <span><span className="text-muted-foreground">年份:</span> {item.year}</span> : null}
           {item.color ? <span><span className="text-muted-foreground">颜色:</span> {item.color}</span> : null}
           {item.size_range ? <span><span className="text-muted-foreground">尺码段:</span> {item.size_range}</span> : null}
+          {qualityStatus ? (
+            <span className={cn("inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] leading-4 font-medium", qualityStatus.className)}>
+              <qualityStatus.Icon className="size-3.5 shrink-0" aria-hidden="true" />
+              {qualityStatus.label}
+            </span>
+          ) : null}
         </div>
 
         {smileyExtraFields.length > 0 ? (
@@ -337,6 +390,7 @@ export function ProductTable({
   onToggleSelectAll,
   onBatchDelete,
   onView,
+  onViewQuality,
   onCopywriting,
   onEdit,
   onDelete,
@@ -452,6 +506,7 @@ export function ProductTable({
               selectionDisabled={selectionDisabled}
               onToggleSelect={onToggleSelect}
               onView={onView}
+              onViewQuality={onViewQuality}
               onCopywriting={onCopywriting}
               onEdit={onEdit}
               onDelete={onDelete}

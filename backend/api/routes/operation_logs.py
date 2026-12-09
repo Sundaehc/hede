@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from datetime import date
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from api.operation_log_utils import localize_mcp_token_log_item
@@ -41,6 +44,10 @@ def list_operation_logs(
     query: str | None = None,
     page: int = 1,
     page_size: int = 20,
+    document_date_start: date | None = None,
+    document_date_end: date | None = None,
+    warehouse: list[str] | None = Query(default=None),
+    time_sort: Literal["asc", "desc"] = "desc",
 ):
     permission = MODULE_PERMISSIONS.get(module)
     if permission is None:
@@ -70,6 +77,19 @@ def list_operation_logs(
             raise HTTPException(status_code=403, detail=f"{module_label}操作日志仅限商品部、开发部、财务部和超级管理员查看")
     page = max(1, page)
     page_size = min(max(1, page_size), 100)
+    filters = {}
+    if module == "inventory":
+        if document_date_start and document_date_end and document_date_start > document_date_end:
+            raise HTTPException(status_code=400, detail="单据开始日期不能晚于结束日期")
+        warehouses = list(dict.fromkeys(name.strip() for name in warehouse or [] if name.strip()))
+        if any(len(name) > 200 for name in warehouses):
+            raise HTTPException(status_code=400, detail="仓库名称长度不能超过 200 个字符")
+        filters = {
+            "document_date_start": document_date_start,
+            "document_date_end": document_date_end,
+            "warehouses": warehouses,
+            "time_sort": time_sort,
+        }
     repository = request.app.state.operation_log_repository
     result = repository.list_logs(
         module=module,
@@ -77,6 +97,7 @@ def list_operation_logs(
         page=page,
         page_size=page_size,
         exclude_super_admin_logs=str(user.get("role_code") or "") != "super_admin",
+        **filters,
     )
     if module == "product" and not user_can_view_product_cost(user):
         result["items"] = [redact_product_cost_log_item(item) for item in result["items"]]

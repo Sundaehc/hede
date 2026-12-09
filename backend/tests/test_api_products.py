@@ -66,6 +66,36 @@ def test_list_products_works_without_us3_storage_on_app_state():
     assert response["items"][0]["image_storage_path"] is None
 
 
+def test_list_products_includes_quality_status_for_users_with_report_access():
+    class _Repository:
+        def is_product_archive_brand(self, brand):
+            return brand == "cbanner_mens"
+
+        def list_products(self, brand, **kwargs):
+            return {
+                "items": [{"id": 1, "sku": "A1001", "original_sku": "ORIGINAL-A", "image_path": None}],
+                "total": 1,
+            }
+
+    quality_reports = Mock()
+    quality_reports.statuses_for_products.return_value = ["available"]
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_user={"id": 1, "permissions": ["product.view"]}),
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                settings=SimpleNamespace(image_roots={}),
+                repository=_Repository(),
+                stock_quality_reports=quality_reports,
+            )
+        ),
+    )
+
+    response = list_products(request, brand="cbanner_mens")
+
+    assert response["items"][0]["quality_report_status"] == "available"
+    quality_reports.statuses_for_products.assert_called_once_with([("ORIGINAL-A", "cbanner_mens")])
+
+
 @pytest.mark.parametrize(
     ("brand", "color", "include_color_code", "error_reason"),
     [

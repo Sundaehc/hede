@@ -38,7 +38,6 @@ from domain.product_goods_detail_snapshot_schema import (
     ensure_product_goods_detail_snapshot_tables,
     product_goods_detail_snapshots_table_for_year,
 )
-from domain.gj_schema import GJ_MERGED_PRODUCT_INFO_TABLE
 from domain.schema import PRODUCT_TABLES
 from domain.vip_schema import JST_AFTERSALE_RETURN_TABLE, JST_SIZE_STOCK_TABLE, JST_STOCK_SUMMARY_TABLE
 from domain.daily_sales_schema import jst_daily_sales_table_for_year, vip_daily_sales_table_for_year
@@ -92,22 +91,6 @@ CALCULATED_SNAPSHOT_FORMAT = "product_goods_calculated_snapshot_v1"
 CALCULATED_SNAPSHOT_SOURCE_PATH = "database://product-goods/current"
 CALCULATED_SNAPSHOT_SOURCE_WORKBOOK = "database_calculated_product_goods"
 CALCULATED_SNAPSHOT_SOURCE_SHEET = "goods"
-GJ_PRODUCT_GOODS_BRANDS = frozenset({"cbanner_mens", "cbanner_womens"})
-GJ_PRODUCT_GOODS_FIELDS = (
-    "goods_code",
-    "original_goods_code",
-    "factory_code",
-    "product_name",
-    "execution_standard",
-    "launch_date",
-    "insole_material",
-    "outsole_material",
-    "lining_material",
-    "upper_material",
-    "shoe_box_spec",
-    "primary_supplier",
-    "extra_fields",
-)
 
 
 class ProductGoodsUpdateRequest(BaseModel):
@@ -251,10 +234,6 @@ def _product_goods_filter_condition(
     return normalized.ilike(f"%{escaped_value}%", escape="\\")
 
 
-def _uses_gj_product_goods_source(brand: str, snapshot_date: date | None) -> bool:
-    return snapshot_date is None and brand in GJ_PRODUCT_GOODS_BRANDS
-
-
 def _first_non_empty_expression(*columns):
     normalized_columns = [
         func.nullif(func.trim(cast(column, Text)), "")
@@ -264,28 +243,12 @@ def _first_non_empty_expression(*columns):
     return func.coalesce(*normalized_columns, "")
 
 
-def _product_goods_source_columns(product_table, gj_table=None) -> dict[str, Any]:
-    if gj_table is None:
-        return {
-            "sku": product_table.c.sku,
-            "original_sku": product_table.c.original_sku,
-            "factory_sku": product_table.c.factory_sku,
-            "supplier_name": product_table.c.supplier_name,
-            "year": product_table.c.year,
-            "season_category": product_table.c.season_category,
-            "first_order_time": product_table.c.first_order_time,
-            "color": product_table.c.color,
-        }
+def _product_goods_source_columns(product_table) -> dict[str, Any]:
     return {
-        "sku": _first_non_empty_expression(gj_table.c.goods_code, product_table.c.sku),
-        "original_sku": _first_non_empty_expression(
-            gj_table.c.original_goods_code,
-            gj_table.c.goods_code,
-            product_table.c.original_sku,
-            product_table.c.sku,
-        ),
-        "factory_sku": _first_non_empty_expression(gj_table.c.factory_code, product_table.c.factory_sku),
-        "supplier_name": _first_non_empty_expression(gj_table.c.primary_supplier, product_table.c.supplier_name),
+        "sku": product_table.c.sku,
+        "original_sku": product_table.c.original_sku,
+        "factory_sku": product_table.c.factory_sku,
+        "supplier_name": product_table.c.supplier_name,
         "year": product_table.c.year,
         "season_category": product_table.c.season_category,
         "first_order_time": product_table.c.first_order_time,
@@ -351,7 +314,7 @@ def _product_goods_conditions(
     source_columns: dict[str, Any] | None = None,
 ) -> list:
     source = source_columns or _product_goods_source_columns(product_table)
-    conditions = []
+    conditions = [product_table.c.deleted_at.is_(None)]
     if query:
         query_terms = [
             term.strip()
@@ -529,43 +492,6 @@ def _style_summary_expression(product_table, *, source_columns: dict[str, Any] |
     source = source_columns or _product_goods_source_columns(product_table)
     style_code = _first_non_empty_expression(source["original_sku"], source["sku"])
     return func.regexp_replace(style_code, r".{2}$", "")
-
-
-def _gj_product_goods_select_columns():
-    return [
-        GJ_MERGED_PRODUCT_INFO_TABLE.c[field].label(f"_gj_{field}")
-        for field in GJ_PRODUCT_GOODS_FIELDS
-    ]
-
-
-def _merge_gj_product_goods_row(row: dict[str, Any]) -> dict[str, Any]:
-    merged = dict(row)
-
-    def gj_value(field: str) -> Any:
-        value = merged.get(f"_gj_{field}")
-        return value if value not in (None, "") else None
-
-    goods_code = gj_value("goods_code")
-    original_goods_code = gj_value("original_goods_code") or goods_code
-    field_mapping = {
-        "sku": goods_code,
-        "original_sku": original_goods_code,
-        "factory_sku": gj_value("factory_code"),
-        "product_model": gj_value("product_name"),
-        "execution_standard": gj_value("execution_standard"),
-        "launch_date": gj_value("launch_date"),
-        "insole_material": gj_value("insole_material"),
-        "outsole_material": gj_value("outsole_material"),
-        "lining_material": gj_value("lining_material"),
-        "upper_material": gj_value("upper_material"),
-        "shoe_box_spec": gj_value("shoe_box_spec"),
-        "supplier_name": gj_value("primary_supplier"),
-        "extra_fields": gj_value("extra_fields"),
-    }
-    for field, value in field_mapping.items():
-        if value is not None:
-            merged[field] = value
-    return merged
 
 
 def _base_style_code(value: object) -> str:
@@ -1881,7 +1807,7 @@ def _resolve_jst_product_code(
 
 
 def _goods_sales_matcher(connection, products: dict[str, str], *, brand: str):
-    cache_key = ("sales-catalog-v1", connection.engine)
+    cache_key = ("sales-catalog-v2", connection.engine)
     cached = get_product_goods_cache(cache_key) if connection.dialect.name == "postgresql" else None
     if cached is not None:
         catalog = cached["catalog"]
@@ -1893,14 +1819,6 @@ def _goods_sales_matcher(connection, products: dict[str, str], *, brand: str):
                 rows.extend({**dict(row), "brand": archive_brand} for row in connection.execute(
                     select(table.c.sku, table.c.original_sku)
                 ).mappings())
-        if inspector.has_table(GJ_MERGED_PRODUCT_INFO_TABLE.name):
-            gj = GJ_MERGED_PRODUCT_INFO_TABLE
-            latest = connection.execute(select(func.max(gj.c.source_date_value))).scalar()
-            known_goods = {(str(row["brand"]), str(row["sku"] or "").strip()) for row in rows}
-            for row in connection.execute(select(gj.c.fine_table_brand, gj.c.goods_code, gj.c.original_goods_code)
-                .where(gj.c.source_date_value == latest)).mappings():
-                if (row["fine_table_brand"], str(row["goods_code"] or "").strip()) in known_goods:
-                    rows.append({"brand": row["fine_table_brand"], "sku": row["goods_code"], "original_sku": row["original_goods_code"]})
         # Small standalone databases may have no archive tables. A real
         # archive always supplies the complete identity scope, never the page.
         if not inspector.has_table(PRODUCT_TABLES[brand].name):
@@ -2526,7 +2444,7 @@ def list_product_goods_filter_options(
         )
     )
     cache_key = (
-        "filter-options-v3",
+        "filter-options-v4",
         brand,
         field,
         normalized_query,
@@ -2545,16 +2463,7 @@ def list_product_goods_filter_options(
     with repository.engine.connect() as connection:
         if snapshot_date is not None and snapshot_date not in _product_goods_snapshot_dates(connection, brand=brand):
             raise HTTPException(status_code=404, detail=f"未找到 {snapshot_date.isoformat()} 的货品表快照")
-        gj_table = None
-        latest_gj_product_info_date = None
-        if _uses_gj_product_goods_source(brand, snapshot_date):
-            latest_gj_product_info_date = connection.execute(
-                select(func.max(GJ_MERGED_PRODUCT_INFO_TABLE.c.source_date_value))
-            ).scalar()
-            if latest_gj_product_info_date is not None:
-                gj_table = GJ_MERGED_PRODUCT_INFO_TABLE
-
-        source_columns = _product_goods_source_columns(product_table, gj_table)
+        source_columns = _product_goods_source_columns(product_table)
         conditions = _product_goods_conditions(
             product_table,
             override,
@@ -2564,20 +2473,10 @@ def list_product_goods_filter_options(
             filters=other_field_filters,
             source_columns=source_columns,
         )
-        if gj_table is not None:
-            conditions.extend([
-                gj_table.c.source_date_value == latest_gj_product_info_date,
-                gj_table.c.fine_table_brand == brand,
-            ])
-            join = gj_table.join(product_table, (product_table.c.sku == gj_table.c.goods_code) & product_table.c.deleted_at.is_(None)).outerjoin(
-                override,
-                (override.c.brand == brand) & (override.c.product_id == product_table.c.id),
-            )
-        else:
-            join = product_table.outerjoin(
-                override,
-                (override.c.brand == brand) & (override.c.product_id == product_table.c.id),
-            )
+        join = product_table.outerjoin(
+            override,
+            (override.c.brand == brand) & (override.c.product_id == product_table.c.id),
+        )
 
         column = _product_goods_filter_columns(
             product_table,
@@ -3221,7 +3120,7 @@ def list_product_goods(
     normalized_snapshot_date = snapshot_date.isoformat() if snapshot_date else ""
     parsed_filters = _parse_product_goods_filters(filters)
     normalized_filters = tuple(sorted((item.field, item.operator, item.value or "", tuple(sorted(item.values or []))) for item in parsed_filters))
-    cache_key = (brand, view, "sales-identity-v6", normalized_query, normalized_platform, normalized_year, normalized_filters, normalized_snapshot_date, page, page_size)
+    cache_key = (brand, view, "sales-identity-v7", normalized_query, normalized_platform, normalized_year, normalized_filters, normalized_snapshot_date, page, page_size)
     total_cache_key = (*cache_key[:-2], 0, 0)
     cached_total = None if cache_bust else get_product_goods_cache(total_cache_key)
     if not cache_bust:
@@ -3238,16 +3137,7 @@ def list_product_goods(
         if snapshot_date is not None and snapshot_date not in snapshot_dates:
             raise HTTPException(status_code=404, detail=f"未找到 {snapshot_date.isoformat()} 的货品表快照")
 
-        gj_table = None
-        latest_gj_product_info_date = None
-        if _uses_gj_product_goods_source(brand, snapshot_date):
-            latest_gj_product_info_date = connection.execute(
-                select(func.max(GJ_MERGED_PRODUCT_INFO_TABLE.c.source_date_value))
-            ).scalar()
-            if latest_gj_product_info_date is not None:
-                gj_table = GJ_MERGED_PRODUCT_INFO_TABLE
-
-        source_columns = _product_goods_source_columns(product_table, gj_table)
+        source_columns = _product_goods_source_columns(product_table)
         conditions = _product_goods_conditions(
             product_table,
             override,
@@ -3270,23 +3160,12 @@ def list_product_goods(
                 else false()
             )
 
-        if gj_table is not None:
-            conditions.extend([
-                gj_table.c.source_date_value == latest_gj_product_info_date,
-                gj_table.c.fine_table_brand == brand,
-            ])
-            source = gj_table.join(product_table, (product_table.c.sku == gj_table.c.goods_code) & product_table.c.deleted_at.is_(None))
-            selected_columns = [product_table, override, *_gj_product_goods_select_columns()]
-        else:
-            source = product_table
-            selected_columns = [product_table, override]
-
         # (brand, product_id) is unique in overrides. Only filters on manual
         # fields need this join before pagination; returned rows still load it.
         override_fields = {"platform", "category_l4", "product_role", "product_type", "douyin_hot", "clearance", "remark"}
-        filtered_source = source
+        filtered_source = product_table
         if normalized_platform or any(item.field in override_fields for item in parsed_filters):
-            filtered_source = source.outerjoin(
+            filtered_source = product_table.outerjoin(
                 override, (override.c.brand == brand) & (override.c.product_id == product_table.c.id),
             )
         if view == "style_summary":
@@ -3309,12 +3188,12 @@ def list_product_goods(
                 func.row_number().over(order_by=selected_styles.c.style_code).label("position"),
             ).subquery("goods_page_styles")
             page_join = filtered_source.join(page_styles, style_expression == page_styles.c.style_code)
-            if filtered_source is source:
+            if filtered_source is product_table:
                 page_join = page_join.outerjoin(
                     override, (override.c.brand == brand) & (override.c.product_id == product_table.c.id),
                 )
             statement = (
-                select(*selected_columns, page_styles.c.style_code.label("_page_style_code"),
+                select(product_table, override, page_styles.c.style_code.label("_page_style_code"),
                        page_styles.c.position.label("_page_style_position"))
                 .select_from(page_join)
                 .where(*conditions)
@@ -3327,8 +3206,6 @@ def list_product_goods(
                 cast(source_columns["year"], Text).label("sort_year"),
                 cast(source_columns["sku"], Text).label("sort_sku"),
             ]
-            if gj_table is not None:
-                page_columns.append(gj_table.c.id.label("gj_id"))
             page_statement = select(*page_columns).select_from(filtered_source)
             for condition in conditions:
                 page_statement = page_statement.where(condition)
@@ -3338,12 +3215,10 @@ def list_product_goods(
                 cast(source_columns["sku"], Text),
             ).offset((page - 1) * page_size).limit(page_size).subquery("goods_page")
             page_join = page_rows.join(product_table, product_table.c.id == page_rows.c.product_id)
-            if gj_table is not None:
-                page_join = page_join.join(gj_table, gj_table.c.id == page_rows.c.gj_id)
             page_join = page_join.outerjoin(
                 override, (override.c.brand == brand) & (override.c.product_id == product_table.c.id),
             )
-            statement = select(*selected_columns).select_from(page_join).order_by(
+            statement = select(product_table, override).select_from(page_join).order_by(
                 page_rows.c.sort_year.desc().nulls_last(), page_rows.c.sort_sku,
             )
 
@@ -3356,8 +3231,6 @@ def list_product_goods(
         if view == "style_summary":
             page_styles_by_position = {row.pop("_page_style_position"): row.pop("_page_style_code") for row in rows}
             style_codes = [page_styles_by_position[position].strip() for position in sorted(page_styles_by_position)]
-        if gj_table is not None:
-            rows = [_merge_gj_product_goods_row(row) for row in rows]
         product_codes = sorted({str(row.get("sku") or "").strip() for row in rows if str(row.get("sku") or "").strip()})
         if snapshot_date is None:
             full_stocks = _current_full_stock_payload(connection, product_codes)

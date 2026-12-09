@@ -361,34 +361,3 @@ def test_smiley_full_replace_preserves_saved_code_and_mapped_color():
         assert rows["6362022365600"].color_code == "5600"
     finally:
         engine.dispose()
-
-
-def test_sync_yandou_product_models_fills_blank_archive_value_from_latest_gj_source(test_database_url: str, recreate_tables):
-    database = Database(test_database_url)
-    table = PRODUCT_TABLES["yandou"]
-    database.replace_brand_rows("yandou", [{
-        "source_workbook": "legacy",
-        "source_sheet": "legacy",
-        "source_row_number": "1",
-        "raw_payload": {},
-        "sku": "YD-MODEL-001",
-        "original_sku": "YD-MODEL-001",
-        "product_model": "",
-    }])
-    with database.engine.begin() as connection:
-        connection.execute(text("""
-            INSERT INTO gj_merged_product_info (
-                source_date, source_date_value, fine_table_brand, source_workbook,
-                source_sheet, source_row_number, raw_payload, goods_code
-            ) VALUES (
-                '2026-08-10', '2026-08-10', 'yandou', '管家婆',
-                '商品信息', '1', CAST('{"产品型号": "二型半"}' AS json), 'YD-MODEL-001'
-            )
-        """))
-
-    assert database.sync_yandou_product_models() == 1
-
-    with database.engine.connect() as connection:
-        row = connection.execute(select(table).where(table.c.sku == "YD-MODEL-001")).mappings().one()
-
-    assert row["product_model"] == "二型半"

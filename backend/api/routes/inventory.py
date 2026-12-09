@@ -43,6 +43,7 @@ from api.page_access import (
 from api.routes.auth import user_has_permission
 from storage.inventory_import_tasks import complete_inventory_import
 from storage.inventory_purchase_price_backfill import backfill_purchase_prices
+from storage.inventory_log_documents import inventory_log_document, inventory_log_documents
 from api.operation_log_utils import (
     ACCOUNT_SUBJECT_FIELD_LABELS,
     DETAIL_FIELD_LABELS,
@@ -60,7 +61,6 @@ from api.operation_log_utils import (
 )
 from domain.color_barcode_schema import COLOR_BARCODE_TABLE
 from domain.gj_brand import CBANNER_MENS_BRAND, CBANNER_WOMENS_BRAND, EBLAN_BRAND, EBLAN_WOMENS_SUPPLIER_BRAND, NI_BRAND, SMILEY_BRAND, SUPPLIER_BRANDS, YANDOU_BRAND, infer_supplier_brand_from_name
-from domain.gj_schema import GJ_MERGED_PRODUCT_INFO_TABLE
 from domain.inventory_brands import inventory_brand_groups, inventory_brand_key
 from domain.inventory_schema import SUPPLIER_BRAND_TABLE, SUPPLIER_TABLE
 from domain.inventory_template_import import TEMPLATE_HEADERS, read_template_documents
@@ -1575,9 +1575,16 @@ def _log_detail_operation(
     changes = build_changed_fields(before, after, DETAIL_FIELD_LABELS) if before and after else []
     record_label = inventory_entity_label(record)
     summary_prefix = f"{prefix} {record_label} 的明细" if record_label else f"{prefix}明细"
+    module = inventory_module_for_record(record)
+    if module == "inventory" and record:
+        context = inventory_log_document(record)
+        if after is not None:
+            after = {**after, **context}
+        if before is not None:
+            before = {**before, **context}
     write_operation_log(
         request,
-        module=inventory_module_for_record(record),
+        module=module,
         action=action,
         entity_type="inventory_detail",
         entity_id=detail.get("id"),
@@ -3212,63 +3219,7 @@ def _inventory_import_lookup_codes(codes: set[str]) -> set[str]:
     return codes | {code.upper() for code in codes}
 
 
-def _load_legacy_document_product_info(connection, brand, codes, lookup):
-    gj_statement = (
-        sa_select(
-            GJ_MERGED_PRODUCT_INFO_TABLE.c.goods_code,
-            GJ_MERGED_PRODUCT_INFO_TABLE.c.original_goods_code,
-            GJ_MERGED_PRODUCT_INFO_TABLE.c.goods_full_name,
-            GJ_MERGED_PRODUCT_INFO_TABLE.c.product_name,
-            GJ_MERGED_PRODUCT_INFO_TABLE.c.barcode,
-            GJ_MERGED_PRODUCT_INFO_TABLE.c.factory_code,
-            GJ_MERGED_PRODUCT_INFO_TABLE.c.upper_material,
-            GJ_MERGED_PRODUCT_INFO_TABLE.c.lining_material,
-            GJ_MERGED_PRODUCT_INFO_TABLE.c.outsole_material,
-            GJ_MERGED_PRODUCT_INFO_TABLE.c.insole_material,
-            GJ_MERGED_PRODUCT_INFO_TABLE.c.shoe_box_spec,
-            GJ_MERGED_PRODUCT_INFO_TABLE.c.extra_fields,
-        )
-        .where(or_(
-            GJ_MERGED_PRODUCT_INFO_TABLE.c.goods_code.in_(codes),
-            GJ_MERGED_PRODUCT_INFO_TABLE.c.original_goods_code.in_(codes),
-        ))
-        .order_by(GJ_MERGED_PRODUCT_INFO_TABLE.c.source_date_value.desc().nulls_last(), desc(GJ_MERGED_PRODUCT_INFO_TABLE.c.updated_at), desc(GJ_MERGED_PRODUCT_INFO_TABLE.c.id))
-    )
-    for row in connection.execute(gj_statement).mappings():
-        product_name = (
-            str(row.get("goods_full_name") or "").strip()
-            or str(row.get("product_name") or "").strip()
-            or None
-        )
-        extra_fields = _dict_or_empty(row.get("extra_fields"))
-        color_name = _first_text(
-            extra_fields.get("颜色名称"),
-            extra_fields.get("颜色"),
-            extra_fields.get("新色"),
-            extra_fields.get("颜色及规格"),
-            extra_fields.get("色号"),
-            _extract_color_name_from_text(row.get("product_name"), row.get("goods_full_name")) if brand in EU_SIZE_BRANDS else "",
-        )
-        product_info = {
-            "goods_code": _cell_text(row.get("goods_code")),
-            "original_goods_code": _cell_text(row.get("original_goods_code")),
-            "product_name": product_name,
-            "color_name": color_name,
-            "color_barcode": _first_text(extra_fields.get("颜色条码"), extra_fields.get("色号")),
-            "barcode": _cell_text(row.get("barcode")),
-            "factory_code": _cell_text(row.get("factory_code")),
-            "upper_material": _cell_text(row.get("upper_material")),
-            "lining_material": _cell_text(row.get("lining_material")),
-            "outsole_material": _cell_text(row.get("outsole_material")),
-            "insole_material": _cell_text(row.get("insole_material")),
-            "shoe_box_spec": _cell_text(row.get("shoe_box_spec")),
-        }
-        for code_key in ("goods_code", "original_goods_code"):
-            code = str(row.get(code_key) or "").strip()
-            if not code or code not in lookup:
-                continue
-            _merge_product_info(lookup[code], product_info)
-
+def _load_document_product_prices(connection, codes, lookup):
     price_statement = (
         sa_select(
             JST_PRICE_TABLE.c.goods_code,
@@ -3297,7 +3248,7 @@ def _load_purchase_product_lookup_batch(
     # different batch's source ordering.
     lookup: dict[str, dict[str, object]] = {code: {} for code in codes}
     if not archive_only:
-        _load_legacy_document_product_info(connection, brand, codes, lookup)
+        _load_document_product_prices(connection, codes, lookup)
 
     product_table = _product_archive_table_for_brand(connection, brand)
     if product_table is not None:
@@ -3360,11 +3311,12 @@ def _load_purchase_product_lookup_batch(
                 product_info["_archive_factory_price"] = row.get("cost")
                 product_info["barcode_build_rule"] = _cell_text(row.get("barcode_build_rule"))
                 # The current archive owns this field; do not borrow it from
-                # legacy GJ/fine-table rows or a different product alias.
+                # older records or a different product alias.
                 product_info["execution_standard"] = _cell_text(row.get("execution_standard"))
                 product_info["remark"] = _cell_text(row.get("remark"))
-                if archive_only:
-                    product_info["product_name"] = _cell_text(row.get("product_name"))
+                archive_name = _cell_text(row.get("product_name"))
+                if archive_name or archive_only:
+                    product_info["product_name"] = archive_name
                 gender_costs = _dict_or_empty(row.get("extra_fields")).get(GENDER_COSTS_FIELD)
                 if gender_costs and not product_info.get(GENDER_COSTS_FIELD):
                     product_info[GENDER_COSTS_FIELD] = gender_costs
@@ -3462,7 +3414,7 @@ def _load_inventory_detail_size_ranges(
     """Resolve only the size group needed by an inventory detail list.
 
     Detail lists may contain hundreds of rows.  Loading the full product lookup
-    for every brand repeats the GJ and price-table queries although this endpoint
+    for every brand repeats the price-table queries although this endpoint
     only needs ``size_range``.  Query each archive table only until a product's
     size group has been found.
     """
@@ -5704,7 +5656,11 @@ def _import_inventory_template(request: Request, filename: str | None, form: Map
             entity_label=filename or "模板导入", summary=(
                 f"按通用模板导入：新增 {result['created']} 条，覆盖 {result['replaced']} 条，取消 {result['skipped']} 条，"
                 f"明细 {result['details']} 条"
-            ), after_data={"filename": filename, **result},
+            ), after_data={
+                "filename": filename,
+                **result,
+                "document_contexts": inventory_log_documents(plan for plan in plans if plan["decision"] != "skip"),
+            },
         )
     except Exception:
         logging.getLogger(__name__).exception("Inventory template import committed but operation log failed: %s", filename)
@@ -7139,6 +7095,7 @@ def batch_restore_inventory(request: Request, payload: dict):
                 "ids": [record.get("id") for record in records],
                 "document_numbers": document_numbers,
                 "records": records[:200],
+                "document_contexts": inventory_log_documents(records),
             },
         )
     return {"restored": restored, "message": f"已恢复 {restored} 条记录"}
@@ -7175,6 +7132,7 @@ def batch_permanently_delete_inventory(request: Request, payload: dict):
                 "ids": [record.get("id") for record in records],
                 "document_numbers": document_numbers,
                 "records": records[:200],
+                "document_contexts": inventory_log_documents(records),
             },
         )
     return {"deleted": deleted, "message": f"已彻底删除 {deleted} 条单据"}
@@ -7215,6 +7173,7 @@ def batch_delete_inventory(request: Request, payload: dict):
                 "ids": [record.get("id") for record in records],
                 "document_numbers": document_numbers,
                 "records": records[:200],
+                "document_contexts": inventory_log_documents(records),
             },
         )
     return {"deleted": deleted, "message": f"已移入回收站 {deleted} 条记录，10 天内可恢复"}
@@ -7691,7 +7650,7 @@ def _reimport_inventory_details_from_excel(request: Request, record_id: int, fil
             f"保留 {len(before_details)} 条原有明细"
         ),
         before_data={"details": before_details[:200], "count": len(before_details)},
-        after_data={"details": detail_payloads[:200], "count": len(details), "filename": filename},
+        after_data={"details": detail_payloads[:200], "count": len(details), "filename": filename, **inventory_log_document(record)},
     )
     return {
         "updated": import_result["updated"],
@@ -7784,7 +7743,7 @@ def batch_delete_inventory_details(request: Request, record_id: int, payload: di
         entity_id=record_id,
         entity_label=inventory_entity_label(record),
         summary=f"批量删除 {inventory_entity_label(record)} 的明细 {deleted} 条",
-        before_data={"details": before_details[:200], "count": len(before_details)},
+        before_data={"details": before_details[:200], "count": len(before_details), **inventory_log_document(record)},
     )
     return {"deleted": deleted, "message": f"已删除 {deleted} 条明细"}
 
@@ -8214,6 +8173,7 @@ def _import_inventory(request: Request, filename: str | None, content: bytes):
             "filename": filename,
             "documents": created_records[:200],
             "appended_documents": appended_records[:200],
+            "document_contexts": inventory_log_documents(affected_records),
             "document_numbers": document_numbers,
             "document_count": created_docs,
             "appended_count": appended_docs,

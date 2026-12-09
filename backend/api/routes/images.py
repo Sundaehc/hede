@@ -13,11 +13,11 @@ from api.fine_table_cache import clear_fine_table_cache
 from api.product_goods_cache import clear_product_goods_cache
 from api.operation_log_utils import actor_from_request
 from api.schemas import ImageLookupRequest, MatchSkuRequest, ProductArchiveBrandKey
-from domain.sources import IMAGE_BRAND_KEYS, TABLE_NAMES
+from domain.sources import CBANNER_HEJIN_BRAND, IMAGE_BRAND_KEYS, TABLE_NAMES
 from fileio.image_matcher import ImageMatcher
 from fileio.image_paths import normalized_relative_image_path, relative_image_path
 from storage.product_image_refresh import get_image_refresh_status, run_product_image_refresh
-from storage.us3_image_storage import synced_us3_object_key
+from storage.us3_image_storage import CBANNER_HEJIN_US3_DIRECTORY, synced_us3_object_key
 
 
 router = APIRouter()
@@ -41,7 +41,8 @@ def image_url_for(brand: str, image_path: str | None, settings) -> str | None:
     if not root:
         return None
     relative_path = relative_image_path(image_path, root)
-    return f"/images/serve/{brand}/{relative_path.as_posix()}" if relative_path else None
+    url_brand = CBANNER_HEJIN_US3_DIRECTORY if brand == CBANNER_HEJIN_BRAND else brand
+    return f"/images/serve/{url_brand}/{relative_path.as_posix()}" if relative_path else None
 
 
 def image_storage_path_for(brand: str, image_path: str | None, settings, us3_storage) -> str | None:
@@ -104,6 +105,8 @@ def find_image_safely(matcher: ImageMatcher, sku: object, *, refresh_on_missing:
 def serve_image(brand: str, image_path: str, request: Request):
     settings = request.app.state.settings
 
+    if brand == CBANNER_HEJIN_US3_DIRECTORY:
+        brand = CBANNER_HEJIN_BRAND
     brand_key = brand
     if brand_key not in settings.image_roots:
         brand_key = IMAGE_BRAND_KEYS.get(brand_key, brand_key)
