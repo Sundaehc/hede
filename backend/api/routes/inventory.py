@@ -1508,10 +1508,30 @@ def _purchase_detail_completion_text(extra_fields: dict[str, object]) -> str:
     )
 
 
-def _apply_purchase_archive_fields(repository, record: dict[str, object], payload: dict[str, object]) -> None:
+def _apply_purchase_archive_fields(
+    repository, record: dict[str, object], payload: dict[str, object], *, before: dict[str, object] | None = None,
+) -> None:
     if _cell_text(record.get("document_type")) != "进货订单":
         return
+    supplied = dict(_dict_or_empty(payload.get("extra_fields")))
+    supplied.pop("execution_standard_override", None)
+    value = supplied.pop("execution_standard", None)
+    payload["extra_fields"] = supplied
     enrich_purchase_archive_fields(repository, [payload])
+    extra = _dict_or_empty(payload.get("extra_fields"))
+    previous = _dict_or_empty(before.get("extra_fields") if before else None)
+    same_product = before is not None and _cell_text(before.get("product_code")) == _cell_text(payload.get("product_code"))
+    if same_product and str(previous.get("execution_standard_override")).lower() == "true":
+        extra["execution_standard_override"] = True
+        extra["execution_standard"] = previous.get("execution_standard", "")
+    if value is None and same_product and "execution_standard" in previous:
+        value = previous["execution_standard"]
+    if value is not None and _cell_text(value) != _cell_text(extra.get("execution_standard")):
+        extra["execution_standard_override"] = True
+        extra["execution_standard"] = value
+    if not extra.get("execution_standard_override") and not _cell_text(extra.get("execution_standard")):
+        extra.pop("execution_standard", None)
+    payload["extra_fields"] = extra
     archive_name = payload.pop("archive_product_name", None)
     if archive_name is not None:
         payload["product_name"] = archive_name
@@ -3567,6 +3587,10 @@ def _purchase_detail_extra_fields(
             text = _cell_text(value)
             if text or key == "inner_color_code":
                 extra_fields[key] = text
+                if key == "execution_standard" and archive_only:
+                    extra_fields["execution_standard_override"] = "true"
+    if archive_only and not extra_fields["execution_standard"]:
+        extra_fields.pop("execution_standard")
     extra_fields["style_code"] = _first_text(extra_fields.get("image_code"), original_code)
     return extra_fields
 
@@ -7695,7 +7719,7 @@ def update_inventory_detail(request: Request, record_id: int, detail_id: int, pa
         raise HTTPException(status_code=404, detail="Detail not found")
     _require_inventory_history_write(request, record)
     _normalize_inventory_product_identity(payload)
-    _apply_purchase_archive_fields(repository, record, payload)
+    _apply_purchase_archive_fields(repository, record, payload, before=before)
     payload["document_id"] = record_id
     detail_payloads = [
         _apply_product_archive_cost(repository, record, detail_payload)

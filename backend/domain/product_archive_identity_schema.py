@@ -139,6 +139,7 @@ def _install_functions(connection: Connection) -> None:
             history_extra jsonb := '{}'::jsonb;
             purchase_extra jsonb := '{}'::jsonb;
             history_changed boolean;
+            standard_changed boolean;
             size_labels text;
             source_field text;
             target_field text;
@@ -186,6 +187,45 @@ def _install_functions(connection: Connection) -> None:
                 FROM jsonb_each(new_product)
                 WHERE key IN (__SYNC_FIELDS__)
                   AND value IS DISTINCT FROM old_product -> key;
+                standard_changed := (new_product ->> 'execution_standard')
+                    IS DISTINCT FROM (old_product ->> 'execution_standard');
+                IF standard_changed THEN
+                    WITH candidates AS MATERIALIZED (
+                        SELECT record.id
+                        FROM inventory_records AS record
+                        WHERE record.document_type = '进货订单'
+                          AND record.deleted_at IS NULL
+                          AND EXISTS (
+                              SELECT 1 FROM inventory_details AS detail
+                              WHERE detail.document_id = record.id
+                                AND detail.product_identity_id = identity_id
+                                AND (detail.extra_fields ->> 'execution_standard_override') IS DISTINCT FROM 'true'
+                                AND NULLIF(btrim(detail.extra_fields ->> 'execution_standard'), '')
+                                    = NULLIF(btrim(old_product ->> 'execution_standard'), '')
+                          )
+                        ORDER BY record.id
+                        FOR UPDATE
+                    ), synced AS (
+                        UPDATE inventory_details AS detail
+                        SET extra_fields = (CASE
+                                WHEN NULLIF(btrim(new_product ->> 'execution_standard'), '') IS NULL
+                                THEN detail.extra_fields::jsonb - 'execution_standard'
+                                ELSE jsonb_set(detail.extra_fields::jsonb, '{execution_standard}',
+                                    to_jsonb(new_product ->> 'execution_standard'))
+                            END)::json,
+                            updated_at = date_trunc('minute', now())
+                        FROM candidates
+                        WHERE detail.document_id = candidates.id
+                          AND detail.product_identity_id = identity_id
+                          AND (detail.extra_fields ->> 'execution_standard_override') IS DISTINCT FROM 'true'
+                          AND NULLIF(btrim(detail.extra_fields ->> 'execution_standard'), '')
+                              = NULLIF(btrim(old_product ->> 'execution_standard'), '')
+                        RETURNING detail.document_id
+                    )
+                    UPDATE inventory_records
+                    SET updated_at = date_trunc('minute', now())
+                    WHERE id IN (SELECT document_id FROM synced);
+                END IF;
                 IF changed_fields = '{}'::jsonb THEN
                     RETURN NEW;
                 END IF;

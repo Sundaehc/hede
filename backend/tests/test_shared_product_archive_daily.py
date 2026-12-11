@@ -2,18 +2,19 @@ from datetime import date
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
 from openpyxl import Workbook
 from sqlalchemy import Column, DateTime, Integer, MetaData, String, Table, create_engine, select
 
-from domain.sources import SheetSpec, WorkbookSpec
+from domain.sources import CBANNER_HEJIN_BRAND, SheetSpec, WorkbookSpec
 from scripts import refresh_product_size_fields as refresh
 from scripts import sync_products_and_copywriting_daily as workflow
 from transform.rows import CBANNER_WOMENS_STYLE_FIELD_LABELS
 
 
-def test_shared_archive_refresh_updates_only_matching_active_products(tmp_path, monkeypatch):
-    brand = "cbanner_womens"
-    spec = WorkbookSpec(brand, "womens", brand, (SheetSpec("千百度"),))
+@pytest.mark.parametrize("brand", ["cbanner_womens", CBANNER_HEJIN_BRAND])
+def test_shared_archive_refresh_updates_only_matching_active_products(tmp_path, monkeypatch, brand):
+    spec = WorkbookSpec("cbanner_womens", "womens", "cbanner_womens", (SheetSpec("千百度"),))
     monkeypatch.setattr(refresh, "WORKBOOK_SPECS", (spec,))
     workbook = Workbook()
     sheet = workbook.active
@@ -24,7 +25,7 @@ def test_shared_archive_refresh_updates_only_matching_active_products(tmp_path, 
     sheet.append(["B2", "SHARED", 5])
     workbook.save(tmp_path / "womens.xlsx")
     sources, _ = refresh.load_source_size_records(
-        settings=SimpleNamespace(excel_root=tmp_path), include_womens_style=True,
+        brand_filter=brand, settings=SimpleNamespace(excel_root=tmp_path), include_womens_style=True,
     )
     fields = refresh.FIELD_LABELS.keys() | CBANNER_WOMENS_STYLE_FIELD_LABELS.keys()
     table = Table(
@@ -32,7 +33,6 @@ def test_shared_archive_refresh_updates_only_matching_active_products(tmp_path, 
         *(Column(name, String) for name in ("sku", "original_sku", "product_name", *sorted(fields))),
         Column("deleted_at", DateTime), Column("updated_at", DateTime),
     )
-    monkeypatch.setitem(refresh.PRODUCT_TABLES, brand, table)
     with create_engine("sqlite://").begin() as connection:
         connection.connection.driver_connection.create_function("date_trunc", 2, lambda _, value: value)
         table.create(connection)
@@ -42,7 +42,7 @@ def test_shared_archive_refresh_updates_only_matching_active_products(tmp_path, 
             {"id": 3, "sku": "B2", "original_sku": "SHARED", "heel_height": "1", "upper_height": None, "product_name": None},
         ])
         connection.execute(table.insert().values(id=4, sku="A", heel_height="1", deleted_at=date(2026, 11, 25)))
-        stats = refresh._update_archive_fields(connection, [brand], sources, False, True)[brand]
+        stats = refresh._update_archive_fields(connection, {brand: table}, sources, False, True)[brand]
         rows = connection.execute(select(table).order_by(table.c.id)).mappings().all()
         assert stats.updated_rows == 2
         assert [row["heel_height"] for row in rows] == ["4.5", "1", "5", "1"]
@@ -50,7 +50,7 @@ def test_shared_archive_refresh_updates_only_matching_active_products(tmp_path, 
         assert rows[0]["sole_style"] == "粗跟"
         assert rows[0]["upper_height"] == "低帮"
         assert rows[0]["product_name"] == "网页品名"
-        assert refresh._update_archive_fields(connection, [brand], sources, False, True)[brand].updated_rows == 0
+        assert refresh._update_archive_fields(connection, {brand: table}, sources, False, True)[brand].updated_rows == 0
 
 
 def test_daily_workflow_retries_shared_archive_then_runs_other_steps(monkeypatch):

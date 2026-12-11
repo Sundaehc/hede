@@ -9,13 +9,14 @@ import argparse
 import sys
 from dataclasses import dataclass, field
 
-from sqlalchemy import func, select, update
+from sqlalchemy import Table, func, select, update
 from sqlalchemy.engine import Connection
 
 from config import Settings, load_settings
-from domain.schema import PRODUCT_TABLES
-from domain.sources import TABLE_NAMES, WORKBOOK_SPECS
+from domain.product_archive_features import has_womens_product_style_fields
+from domain.sources import CBANNER_HEJIN_BRAND, TABLE_NAMES, WORKBOOK_SPECS
 from fileio.excel_reader import read_workbook_rows
+from storage.product_repository import ProductRepository
 from transform.rows import CBANNER_WOMENS_STYLE_FIELD_LABELS, build_canonical_row
 
 
@@ -30,10 +31,11 @@ FIELD_LABELS = {
     "internal_height_note": "内增高备注",
     "upper_height": "鞋帮",
 }
+ARCHIVE_SOURCE_BRANDS = {CBANNER_HEJIN_BRAND: "cbanner_womens"}
 
 
 def _refresh_fields(brand: str, include_womens_style: bool) -> dict[str, str]:
-    if brand == "cbanner_womens" and include_womens_style:
+    if include_womens_style and has_womens_product_style_fields(brand):
         return FIELD_LABELS | {field: labels[0] for field, labels in CBANNER_WOMENS_STYLE_FIELD_LABELS.items()}
     return FIELD_LABELS
 
@@ -112,8 +114,9 @@ def load_source_size_records(
         brand: SourceStats() for brand in TABLE_NAMES
     }
 
+    source_brand = ARCHIVE_SOURCE_BRANDS.get(brand_filter, brand_filter)
     for spec in WORKBOOK_SPECS:
-        if brand_filter is not None and spec.brand_group != brand_filter:
+        if source_brand is not None and spec.brand_group != source_brand:
             continue
 
         workbook_path = spec.resolve_path(settings.excel_root)
@@ -176,31 +179,30 @@ def refresh_product_size_fields(
     sources_by_brand, source_stats = load_source_size_records(
         brand_filter=brand_filter, settings=settings, include_womens_style=include_womens_style,
     )
-    from storage.db import Database
-
-    database = Database(settings.database_url)
-    engine = database._require_engine()
-    brands = [brand_filter] if brand_filter else list(TABLE_NAMES)
+    repository = ProductRepository(settings.database_url)
     try:
-        with engine.begin() as connection:
-            update_stats = _update_archive_fields(connection, brands, sources_by_brand, dry_run, include_womens_style)
+        brands = [brand_filter] if brand_filter else list(TABLE_NAMES)
+        if brand_filter is None and repository.is_product_archive_brand(CBANNER_HEJIN_BRAND):
+            brands.append(CBANNER_HEJIN_BRAND)
+        tables = {brand: repository._table_for_brand(brand) for brand in brands}
+        with repository.engine.begin() as connection:
+            update_stats = _update_archive_fields(connection, tables, sources_by_brand, dry_run, include_womens_style)
     finally:
-        engine.dispose()
+        repository.engine.dispose()
     return source_stats, update_stats
 
 
 def _update_archive_fields(
     connection: Connection,
-    brands: list[str],
+    tables: dict[str, Table],
     sources_by_brand: dict[str, dict[str, SourceSizeRecord]],
     dry_run: bool,
     include_womens_style: bool,
 ) -> dict[str, UpdateStats]:
     update_stats: dict[str, UpdateStats] = {}
-    for brand in brands:
-        table = PRODUCT_TABLES[brand]
+    for brand, table in tables.items():
         refresh_fields = _refresh_fields(brand, include_womens_style)
-        sources_by_code = sources_by_brand.get(brand, {})
+        sources_by_code = sources_by_brand.get(ARCHIVE_SOURCE_BRANDS.get(brand, brand), {})
         stats = UpdateStats()
         update_stats[brand] = stats
 
@@ -254,8 +256,8 @@ def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="从商品资料档案数据源刷新商品档案尺寸信息")
     parser.add_argument("--dry-run", action="store_true", help="只预览，不写入数据库")
-    parser.add_argument("--brand", choices=sorted(TABLE_NAMES), default=None)
-    parser.add_argument("--include-womens-style", action="store_true", help="同时同步千百度女鞋专用款式字段")
+    parser.add_argument("--brand", choices=sorted({*TABLE_NAMES, *ARCHIVE_SOURCE_BRANDS}), default=None)
+    parser.add_argument("--include-womens-style", action="store_true", help="同时同步千百度女鞋和赫锦的款式字段")
     args = parser.parse_args()
 
     source_stats, update_stats = refresh_product_size_fields(
@@ -265,9 +267,8 @@ def main() -> int:
     )
 
     print(f"模式: {'预览，不写入数据库' if args.dry_run else '执行更新'}")
-    for brand in ([args.brand] if args.brand else list(TABLE_NAMES)):
-        source = source_stats.get(brand, SourceStats())
-        update_result = update_stats.get(brand, UpdateStats())
+    for brand, update_result in update_stats.items():
+        source = source_stats.get(ARCHIVE_SOURCE_BRANDS.get(brand, brand), SourceStats())
         print(
             f"\n{brand}: 数据源扫描 {source.scanned_rows} 行，"
             f"可用尺寸行 {source.usable_rows} 行，可匹配货号 {source.usable_codes} 个"
