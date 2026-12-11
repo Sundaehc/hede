@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from config import BACKEND_ROOT, Settings
-from domain.sources import CBANNER_HEJIN_BRAND, IMAGE_BRAND_KEYS, TABLE_NAMES
+from domain.sources import CBANNER_HEJIN_BRAND, IMAGE_BRAND_KEYS, LEE_COOPER_BRAND, TABLE_NAMES
 from fileio.image_matcher import DailyImageMatcher, ImageMatcher
 from storage.product_repository import ProductRepository
 
@@ -53,6 +53,8 @@ def run_product_image_refresh(
     brands = [brand] if brand else list(TABLE_NAMES)
     if brand is None and repository.is_product_archive_brand(CBANNER_HEJIN_BRAND):
         brands.append(CBANNER_HEJIN_BRAND)
+    if brand is None and repository.is_product_archive_brand(LEE_COOPER_BRAND):
+        brands.append(LEE_COOPER_BRAND)
 
     if not _LOCK.acquire(blocking=False):
         status = _read_status()

@@ -544,6 +544,7 @@ export type ManagedProductAuxiliaryAttributeItem = {
   brand_scope_label: string
   attribute_type: string
   attribute_name: string
+  attribute_display_name: string | null
   product_field: string
   source_workbook: string
   source_sheet: string
@@ -563,6 +564,7 @@ export type ProductAuxiliaryAttributeWritePayload = {
   brand_scope: string
   attribute_type: string
   attribute_name: string
+  attribute_display_name?: string | null
 }
 
 export type ColorBarcodeBrandSummary = {

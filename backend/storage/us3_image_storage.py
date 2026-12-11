@@ -6,7 +6,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from config import BACKEND_ROOT
 from domain.sources import CBANNER_HEJIN_BRAND
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 DEFAULT_MANIFEST_PATH = BACKEND_ROOT / ".us3_image_sync_manifest.json"
 SUCCESS_STATUS_CODES = {200, 204, 206}
 CBANNER_HEJIN_US3_DIRECTORY = "cbanner_hejin"
+MANUAL_BRAND_PREFIX = "supplier_brand_"
 
 
 class US3ImageStorageError(RuntimeError):
@@ -56,14 +57,30 @@ def parse_us3_endpoint(endpoint: str, bucket: str) -> US3Endpoint:
     return US3Endpoint(suffix=suffix, use_https=parsed.scheme.lower() != "http")
 
 
-def us3_object_key(*, brand: str, relative_path: str | Path, prefix: str = "") -> str:
+def us3_brand_directory(brand_name: str) -> str:
+    directory = brand_name.strip().lower().translate(str.maketrans("/\\?#%", "／＼？＃％"))
+    if (
+        directory in {"", ".", ".."}
+        or directory.startswith(MANUAL_BRAND_PREFIX)
+        or not directory.isprintable()
+    ):
+        raise ValueError("Invalid US3 brand directory name")
+    return directory
+
+
+def us3_object_key(
+    *, brand: str, relative_path: str | Path, prefix: str = "", directory: str | None = None,
+) -> str:
     normalized_brand = brand.strip().strip("/")
     allowed_brand_characters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
     if not normalized_brand or any(char not in allowed_brand_characters for char in normalized_brand):
         raise ValueError("Invalid image brand")
 
     normalized_path = normalized_relative_image_path(relative_path)
-    directory = CBANNER_HEJIN_US3_DIRECTORY if normalized_brand == CBANNER_HEJIN_BRAND else normalized_brand
+    if directory is None:
+        directory = CBANNER_HEJIN_US3_DIRECTORY if normalized_brand == CBANNER_HEJIN_BRAND else normalized_brand
+    elif directory != us3_brand_directory(directory):
+        raise ValueError("Invalid US3 brand directory name")
     parts = [part for part in (prefix.strip().strip("/"), directory, normalized_path) if part]
     return "/".join(parts)
 
@@ -71,12 +88,11 @@ def us3_object_key(*, brand: str, relative_path: str | Path, prefix: str = "") -
 def synced_us3_object_key(storage: UCloudUS3ImageStorage, brand: str, object_key: str) -> str | None:
     if storage.has_synced_object(object_key):
         return object_key
-    if brand == CBANNER_HEJIN_BRAND:
+    if brand.startswith(MANUAL_BRAND_PREFIX):
         prefix = f"{storage.image_prefix}/" if storage.image_prefix else ""
-        directory = f"{prefix}{CBANNER_HEJIN_US3_DIRECTORY}/"
-        if object_key.startswith(directory):
-            relative_path = object_key.removeprefix(directory)
-            legacy_key = f"{prefix}{CBANNER_HEJIN_BRAND}/{relative_path}"
+        directory, separator, relative_path = object_key.removeprefix(prefix).partition("/")
+        if separator and directory != brand:
+            legacy_key = f"{prefix}{brand}/{relative_path}"
             if storage.has_synced_object(legacy_key):
                 return legacy_key
     return None
@@ -121,6 +137,7 @@ class UCloudUS3ImageStorage:
         self._manifest_lock = threading.Lock()
         self._manifest_mtime_ns: int | None = None
         self._synced_keys: set[str] = set()
+        self._brand_directories: dict[str, str] = {}
 
     @classmethod
     def from_settings(
@@ -147,19 +164,23 @@ class UCloudUS3ImageStorage:
         )
 
     def object_key(self, brand: str, relative_path: str | Path) -> str:
+        self._reload_manifest_if_changed()
         return us3_object_key(
             brand=brand,
             relative_path=relative_path,
             prefix=self.image_prefix,
+            directory=self._brand_directories.get(brand),
         )
 
     def private_download_url(self, object_key: str, *, expires: int | None = None) -> str:
-        return self._manager.private_download_url(
+        url = self._manager.private_download_url(
             self.bucket,
             object_key,
             expires=self.signed_url_expires if expires is None else min(expires, self.signed_url_expires),
             internal=True,
         )
+        address, separator, query = url.rpartition("?")
+        return f"{address.removesuffix(object_key)}{quote(object_key, safe='/')}{separator}{query}"
 
     def upload_file(self, source_path: Path, object_key: str) -> None:
         result, response = self._manager.putfile(self.bucket, object_key, str(source_path))
@@ -186,7 +207,10 @@ class UCloudUS3ImageStorage:
             try:
                 payload: Any = json.loads(self.manifest_path.read_text(encoding="utf-8"))
                 objects = payload.get("objects", {}) if isinstance(payload, dict) else {}
+                directories = payload.get("brand_directories", {}) if isinstance(payload, dict) else {}
                 self._synced_keys = set(objects) if isinstance(objects, dict) else set()
+                self._brand_directories = directories if isinstance(directories, dict) else {}
             except (OSError, json.JSONDecodeError):
                 self._synced_keys = set()
+                self._brand_directories = {}
             self._manifest_mtime_ns = mtime_ns

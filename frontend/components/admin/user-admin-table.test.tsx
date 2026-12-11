@@ -71,6 +71,42 @@ test("uses compact editable rows, a single status field and fixed actions", asyn
   expect(screen.getByRole("heading", { name: "用户管理" }).closest(".app-content")).not.toHaveClass("min-w-[760px]")
 })
 
+test("filters accounts using the status cards and keeps the summary counts", async () => {
+  mocks.listUsers.mockImplementation(async ({ status, page, pageSize }) => {
+    const items = status ? users.filter((user) => user.status === status) : users
+    return {
+      items, total: items.length, page, page_size: pageSize,
+      stats: { total: 2, active: 1, disabled: 1, department_count: 2 },
+    }
+  })
+  const actor = userEvent.setup()
+  const table = await openTable()
+  await actor.type(screen.getByRole("textbox", { name: "姓名筛选" }), "测试{Enter}")
+  const disabled = screen.getByRole("button", { name: /禁用账号/ })
+  await waitFor(() => expect(disabled).toBeEnabled())
+  await actor.click(disabled)
+
+  await waitFor(() => expect(table.queryByText("chen")).not.toBeInTheDocument())
+  expect(table.getByText("zheng")).toBeInTheDocument()
+  expect(disabled).toHaveAttribute("aria-pressed", "true")
+  expect(mocks.listUsers).toHaveBeenLastCalledWith({ page: 1, pageSize: 20, nameQuery: "测试", status: "disabled" })
+  const all = screen.getByRole("button", { name: "账号总数 2" })
+  await actor.click(all)
+
+  expect(await table.findByText("chen")).toBeInTheDocument()
+  expect(all).toHaveAttribute("aria-pressed", "true")
+  expect(disabled).toHaveAttribute("aria-pressed", "false")
+  expect(mocks.listUsers).toHaveBeenLastCalledWith({ page: 1, pageSize: 20, nameQuery: "测试" })
+
+  const active = screen.getByRole("button", { name: "启用账号 1" })
+  await actor.click(active)
+  await waitFor(() => expect(table.queryByText("zheng")).not.toBeInTheDocument())
+  expect(active).toHaveAttribute("aria-pressed", "true")
+  await actor.click(active)
+  expect(await table.findByText("zheng")).toBeInTheDocument()
+  expect(all).toHaveAttribute("aria-pressed", "true")
+})
+
 test("shows full role descriptions on demand without making rows taller", async () => {
   const actor = userEvent.setup()
   const table = await openTable()

@@ -7,11 +7,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from config import BACKEND_ROOT, Settings
-from domain.sources import IMAGE_BRAND_KEYS
+from config import Settings
+from domain.sources import CBANNER_HEJIN_BRAND, IMAGE_BRAND_KEYS, TABLE_NAMES
 from fileio.image_paths import relative_image_path
 from storage.product_repository import ProductRepository
-from storage.us3_image_storage import DEFAULT_MANIFEST_PATH, UCloudUS3ImageStorage
+from storage.us3_image_storage import (
+    CBANNER_HEJIN_US3_DIRECTORY,
+    DEFAULT_MANIFEST_PATH,
+    MANUAL_BRAND_PREFIX,
+    UCloudUS3ImageStorage,
+    us3_brand_directory,
+    us3_object_key,
+)
 
 
 def _load_manifest(path: Path) -> dict[str, Any]:
@@ -20,9 +27,11 @@ def _load_manifest(path: Path) -> dict[str, Any]:
     except (OSError, json.JSONDecodeError):
         payload = {}
     objects = payload.get("objects") if isinstance(payload, dict) else None
+    directories = payload.get("brand_directories") if isinstance(payload, dict) else None
     return {
         "version": 1,
         "objects": objects if isinstance(objects, dict) else {},
+        "brand_directories": directories if isinstance(directories, dict) else {},
     }
 
 
@@ -95,8 +104,14 @@ def run_product_image_us3_sync(
     source_rows = repository.list_product_image_sources(selected_brands)
     manifest = _load_manifest(manifest_path)
     manifest_objects: dict[str, Any] = manifest["objects"]
+    directories: dict[str, str] = manifest["brand_directories"]
+    prefix = f"{resolved_storage.image_prefix}/" if resolved_storage.image_prefix else ""
+    reserved = {*TABLE_NAMES, *IMAGE_BRAND_KEYS, CBANNER_HEJIN_US3_DIRECTORY}
+    reserved.update(key.removeprefix(prefix).split("/", 1)[0] for key in manifest_objects)
+    reserved.update(directories.values())
 
     candidates: list[tuple[str, Path, str, dict[str, Any]]] = []
+    directory_errors: dict[str, dict[str, str]] = {}
     skipped_unchanged = 0
     missing = 0
     invalid = 0
@@ -105,8 +120,7 @@ def run_product_image_us3_sync(
     for row in source_rows:
         brand = str(row.get("brand") or "").strip()
         source_value = str(row.get("image_path") or "").strip()
-        image_brand = IMAGE_BRAND_KEYS.get(brand)
-        root = settings.image_roots.get(image_brand) if image_brand else None
+        root = settings.image_roots.get(IMAGE_BRAND_KEYS.get(brand, brand))
         if not brand or not source_value or root is None:
             invalid += 1
             continue
@@ -123,9 +137,32 @@ def run_product_image_us3_sync(
             missing += 1
             continue
 
+        if brand in directory_errors:
+            continue
+        directory = directories.get(brand)
+        if directory is None and brand.startswith(MANUAL_BRAND_PREFIX) and brand != CBANNER_HEJIN_BRAND:
+            brand_name = repository.get_product_archive_brand_name(brand)
+            try:
+                base_directory = us3_brand_directory(brand_name or "")
+            except ValueError as error:
+                directory_errors[brand] = {"brand": brand, "object_key": brand, "error": str(error)}
+                continue
+            directory = base_directory
+            suffix = 2
+            while directory in reserved:
+                directory = f"{base_directory} ({suffix})"
+                suffix += 1
+            directories[brand] = directory
+            reserved.add(directory)
         try:
-            object_key = resolved_storage.object_key(brand, relative_path)
             signature = _source_signature(source_path)
+            if directory is not None:
+                object_key = us3_object_key(
+                    brand=brand, relative_path=relative_path,
+                    prefix=resolved_storage.image_prefix, directory=directory,
+                )
+            else:
+                object_key = resolved_storage.object_key(brand, relative_path)
         except (OSError, ValueError):
             invalid += 1
             continue
@@ -149,8 +186,8 @@ def run_product_image_us3_sync(
         "skipped_unchanged": skipped_unchanged,
         "missing": missing,
         "invalid": invalid,
-        "failed": 0,
-        "errors": [],
+        "failed": len(directory_errors),
+        "errors": list(directory_errors.values())[:20],
         "dry_run": dry_run,
     }
     if dry_run or not candidates:

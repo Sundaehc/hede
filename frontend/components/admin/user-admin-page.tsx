@@ -75,6 +75,8 @@ const STATUS_META = {
   },
 } as const
 
+type UserStatusFilter = "all" | keyof typeof STATUS_META
+
 
 function draftFromUser(user: AuthUser): UserDraft {
   return {
@@ -193,17 +195,35 @@ function UserPasswordInput({ username, value, onChange, compact = false, disable
   )
 }
 
-function StatTile({ icon: Icon, label, value, tone = "neutral" }: {
+function StatTile({ icon: Icon, label, value, tone = "neutral", selected, onClick, disabled }: {
   icon: LucideIcon
   label: string
   value: string | number
   tone?: "neutral" | "good" | "warn"
+  selected?: boolean
+  onClick?: () => void
+  disabled?: boolean
 }) {
+  const Tile = onClick ? "button" : "div"
   return (
-    <div className="rounded-lg border border-border bg-card px-4 py-3 shadow-xs">
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-xs font-medium text-muted-foreground">{label}</p>
-        <span className={cn(
+    <Tile
+      {...(onClick ? {
+        type: "button" as const,
+        onClick,
+        disabled,
+        "aria-label": `${label} ${value}`,
+        "aria-pressed": selected,
+        "aria-controls": "admin-user-list",
+      } : {})}
+      className={cn(
+        "rounded-lg border border-border bg-card px-4 py-3 text-left shadow-xs",
+        onClick && "cursor-pointer transition-colors hover:border-primary/50 hover:bg-muted/45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-wait",
+        selected && "border-primary/60 bg-primary/5 ring-1 ring-primary/20",
+      )}
+    >
+      <span className="flex items-center justify-between gap-3">
+        <span className={cn("text-xs font-medium text-muted-foreground", selected && "text-foreground")}>{label}</span>
+        <span aria-hidden="true" className={cn(
           "flex h-7 w-7 items-center justify-center rounded-lg",
           tone === "good" && "bg-emerald-50 text-emerald-700",
           tone === "warn" && "bg-rose-50 text-rose-700",
@@ -211,9 +231,9 @@ function StatTile({ icon: Icon, label, value, tone = "neutral" }: {
         )}>
           <Icon className="h-3.5 w-3.5" />
         </span>
-      </div>
-      <p className="mt-2 text-2xl font-semibold tracking-normal text-foreground">{value}</p>
-    </div>
+      </span>
+      <span className="mt-2 block text-2xl font-semibold tracking-normal text-foreground tabular-nums">{value}</span>
+    </Tile>
   )
 }
 
@@ -236,8 +256,9 @@ export function UserAdminPage() {
   const [pageSize, setPageSize] = useSessionQueryState("users:pageSize", PAGE_SIZES[0])
   const [nameInput, setNameInput] = useSessionQueryState("users:nameInput", "")
   const [nameQuery, setNameQuery] = useSessionQueryState("users:nameQuery", "")
+  const [statusFilter, setStatusFilter] = useSessionQueryState<UserStatusFilter>("users:statusFilter", "all")
   const [total, setTotal] = useState(0)
-  const [userStats, setUserStats] = useState({ active: 0, disabled: 0, departmentCount: 0 })
+  const [userStats, setUserStats] = useState({ total: 0, active: 0, disabled: 0, departmentCount: 0 })
   const [loading, setLoading] = useState(true)
   const [savingId, setSavingId] = useState<number | null>(null)
   const [unbindTarget, setUnbindTarget] = useState<AuthUser | null>(null)
@@ -285,7 +306,15 @@ export function UserAdminPage() {
     setLoading(true)
     if (!preserveMessage) setMessage("")
     try {
-      const [options, userResponse] = await Promise.all([getAuthOptions(), listAdminUsers({ page, pageSize, nameQuery: nameQuery || undefined })])
+      const [options, userResponse] = await Promise.all([
+        getAuthOptions(),
+        listAdminUsers({
+          page,
+          pageSize,
+          nameQuery: nameQuery || undefined,
+          ...(statusFilter === "all" ? {} : { status: statusFilter }),
+        }),
+      ])
       const totalPages = Math.max(1, Math.ceil(userResponse.total / pageSize))
       if (page > totalPages) {
         setPage(totalPages)
@@ -297,6 +326,7 @@ export function UserAdminPage() {
       setDrafts(Object.fromEntries(userResponse.items.map((user) => [user.id, draftFromUser(user)])))
       setTotal(userResponse.total)
       setUserStats({
+        total: userResponse.stats.total ?? userResponse.total,
         active: userResponse.stats.active,
         disabled: userResponse.stats.disabled,
         departmentCount: userResponse.stats.department_count,
@@ -314,7 +344,12 @@ export function UserAdminPage() {
     } else {
       setLoading(false)
     }
-  }, [hasPermission, page, pageSize, nameQuery])
+  }, [hasPermission, page, pageSize, nameQuery, statusFilter])
+
+  const filterByStatus = (status: UserStatusFilter) => {
+    setStatusFilter(status === statusFilter ? "all" : status)
+    setPage(1)
+  }
 
   const updateDraft = (userId: number, patch: Partial<UserDraft>) => {
     setDrafts((current) => ({
@@ -435,9 +470,10 @@ export function UserAdminPage() {
       })
       setCreateOpen(false)
       setNameInput("")
-      if (page !== 1 || nameQuery) {
+      if (page !== 1 || nameQuery || statusFilter !== "all") {
         setPage(1)
         setNameQuery("")
+        setStatusFilter("all")
       } else {
         await load(true)
       }
@@ -710,6 +746,10 @@ export function UserAdminPage() {
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
   const pageRange = buildPageRange(page, totalPages)
   const changedUserCount = users.filter((user) => hasDraftChanges(user, drafts[user.id] ?? draftFromUser(user))).length
+  const filterBusy = loading || creating || savingId !== null
+  const emptyMessage = statusFilter !== "all"
+    ? `未找到符合条件的${STATUS_META[statusFilter].label}账号`
+    : nameQuery ? "未找到匹配姓名的用户" : "暂无用户"
 
   return (
     <div className="app-page">
@@ -744,9 +784,9 @@ export function UserAdminPage() {
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <StatTile icon={Users} label="账号总数" value={total} />
-          <StatTile icon={CheckCircle2} label="启用账号" value={userStats.active} tone="good" />
-          <StatTile icon={Ban} label="禁用账号" value={userStats.disabled} tone="warn" />
+          <StatTile icon={Users} label="账号总数" value={userStats.total} selected={statusFilter === "all"} onClick={() => filterByStatus("all")} disabled={filterBusy} />
+          <StatTile icon={CheckCircle2} label="启用账号" value={userStats.active} tone="good" selected={statusFilter === "active"} onClick={() => filterByStatus("active")} disabled={filterBusy} />
+          <StatTile icon={Ban} label="禁用账号" value={userStats.disabled} tone="warn" selected={statusFilter === "disabled"} onClick={() => filterByStatus("disabled")} disabled={filterBusy} />
           <StatTile icon={Building2} label="涉及部门" value={userStats.departmentCount} />
         </div>
 
@@ -757,7 +797,7 @@ export function UserAdminPage() {
           </div>
         ) : null}
 
-        <section aria-label="系统账号" className="surface-panel overflow-hidden">
+        <section id="admin-user-list" aria-label="系统账号" aria-busy={loading} className="surface-panel overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-3 border-b border-border px-4 py-3">
             <div className="flex items-center gap-3">
               <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
@@ -766,6 +806,11 @@ export function UserAdminPage() {
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-sm font-semibold">系统账号</h2>
+                  {statusFilter !== "all" && (
+                    <span className={cn("rounded-md border px-1.5 py-0.5 text-[11px] font-medium", STATUS_META[statusFilter].className)}>
+                      仅{STATUS_META[statusFilter].label}
+                    </span>
+                  )}
                   <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] tabular-nums text-muted-foreground">
                     {loading ? "正在加载" : `${nameQuery ? "匹配 " : ""}${total} 个账号`}
                   </span>
@@ -860,7 +905,7 @@ export function UserAdminPage() {
                 })}
                 {!loading && users.length === 0 ? (
                   <tr>
-                    <td className="px-4 py-12 text-center text-muted-foreground" colSpan={7}>{nameQuery ? "未找到匹配姓名的用户" : "暂无用户"}</td>
+                    <td className="px-4 py-12 text-center text-muted-foreground" colSpan={7}>{emptyMessage}</td>
                   </tr>
                 ) : null}
               </tbody>
@@ -887,7 +932,7 @@ export function UserAdminPage() {
               )
             })}
             {!loading && users.length === 0 ? (
-              <div className="px-4 py-12 text-center text-muted-foreground">{nameQuery ? "未找到匹配姓名的用户" : "暂无用户"}</div>
+              <div className="px-4 py-12 text-center text-muted-foreground">{emptyMessage}</div>
             ) : null}
           </div>
 

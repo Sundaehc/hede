@@ -29,8 +29,6 @@ LABEL_WIDTH_DOTS = 640
 LABEL_HEIGHT_DOTS = 480
 LABEL_ROW_BYTES = LABEL_WIDTH_DOTS // 8
 LABEL_BITMAP_BYTES = LABEL_ROW_BYTES * LABEL_HEIGHT_DOTS
-MAX_LABELS_PER_REQUEST = 1_000
-MAX_REQUEST_BYTES = 64 * 1024 * 1024
 DEFAULT_ALLOWED_ORIGINS = (
     "https://platform.hedespace.com",
     "http://127.0.0.1:3001",
@@ -349,8 +347,6 @@ def decode_label_bitmaps(payload: Any) -> list[bytes]:
     labels = payload.get("labels")
     if not isinstance(labels, list) or not labels:
         raise ValueError("没有可打印的标签")
-    if len(labels) > MAX_LABELS_PER_REQUEST:
-        raise ValueError(f"单次最多打印 {MAX_LABELS_PER_REQUEST} 张标签")
 
     decoded_labels: list[bytes] = []
     for index, label in enumerate(labels, start=1):
@@ -767,7 +763,7 @@ class PrintAgentServer(ThreadingHTTPServer):
 class PrintAgentHandler(BaseHTTPRequestHandler):
     server: PrintAgentServer
     protocol_version = "HTTP/1.1"
-    server_version = "HedePrintAgent/1.10"
+    server_version = "HedePrintAgent/1.11"
 
     def _origin(self) -> str | None:
         return self.headers.get("Origin")
@@ -883,7 +879,7 @@ class PrintAgentHandler(BaseHTTPRequestHandler):
         if content_length <= 0:
             self._send_json(400, {"ok": False, "error": "请求内容为空"})
             return
-        if content_length > (1024 if self.path == "/tray-cancel" else MAX_REQUEST_BYTES):
+        if self.path in {"/cancel", "/tray-cancel"} and content_length > 1024:
             self._send_json(413, {"ok": False, "error": "打印数据过大"})
             return
 

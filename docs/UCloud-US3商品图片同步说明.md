@@ -6,7 +6,7 @@
 - 后端只同步商品档案当前实际引用的图片，避免千百度男女鞋共用目录被重复整目录上传。
 - 新增或内容发生变化的图片才会上传，远端已有且本地未变化的图片会跳过。
 - US3 上传失败不会删除或修改共享目录中的原图。
-- 图片页面地址使用 `/images/serve/{brand}/{path}`。千百度赫锦的新图片链接使用 `cbanner_hejin`，旧品牌编号的图片链接仍可访问。
+- 图片页面地址使用 `/images/serve/{brand}/{path}`。千百度赫锦使用 `cbanner_hejin`，Lee cooper 使用 `lee_cooper`。这两个品牌原先使用品牌编号的图片链接仍可访问。
 - 已同步图片由后端生成短期私有签名地址，并让浏览器直接从 US3 读取。
 - 尚未同步、同步失败或 US3 未配置时，继续从原共享目录读取。
 
@@ -21,10 +21,13 @@
 | `eblan/` | 伊伴 |
 | `smiley/` | 笑脸 |
 | `ni/` | NI |
+| `lee cooper/` | Lee cooper |
 
 系统使用 `cbanner_womens`，不要使用少一个 `s` 的 `cbanner_women`。
 
 千百度赫锦的品牌编号仍为 `supplier_brand_33aa8a0c3b6a`。同步任务将已关联的图片上传到 `cbanner_hejin/`，取图优先使用新目录。新对象尚未同步时，仍可使用同步清单记录的旧对象。按品牌手工补同步时，传入品牌编号：`uv run python -m scripts.sync_product_images_us3 --brand supplier_brand_33aa8a0c3b6a`。
+
+新建品牌首次同步时使用品牌管理中的名称生成目录。英文字母统一小写，保留中文和空格，目录分隔符等特殊字符转换为全角。同名目录加顺序后缀，例如 `lee cooper (2)/`。首次分配的目录保存在同步清单中，供后续上传和读取使用。
 
 ## 配置
 

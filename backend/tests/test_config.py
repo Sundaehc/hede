@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import config as config_module
-from config import DEFAULT_FRONTEND_ORIGIN, load_settings
+from config import DEFAULT_FRONTEND_ORIGIN, DEFAULT_LEE_COOPER_IMAGE_ROOT, load_settings
 
 
 def _set_required_path_env(monkeypatch, tmp_path: Path) -> None:
@@ -125,6 +125,28 @@ def test_load_settings_reads_excel_root_from_env(monkeypatch, tmp_path: Path):
     settings = load_settings(require_database=False)
 
     assert settings.excel_root == override_root
+
+
+def test_load_settings_reads_lee_cooper_image_root_from_env(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(config_module, "BACKEND_ROOT", tmp_path)
+    _set_required_path_env(monkeypatch, tmp_path)
+    override_root = tmp_path / "lee-cooper-images"
+    monkeypatch.setenv("LEE_COOPER_IMAGE_ROOT", str(override_root))
+
+    settings = load_settings(require_database=False)
+
+    assert settings.lee_cooper_image_root == override_root
+    assert settings.image_roots["lee_cooper"] == override_root
+
+
+def test_load_settings_uses_default_lee_cooper_image_root(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(config_module, "BACKEND_ROOT", tmp_path)
+    _set_required_path_env(monkeypatch, tmp_path)
+    monkeypatch.delenv("LEE_COOPER_IMAGE_ROOT", raising=False)
+
+    settings = load_settings(require_database=False)
+
+    assert settings.lee_cooper_image_root == DEFAULT_LEE_COOPER_IMAGE_ROOT
 
 
 def test_load_settings_reads_us3_image_configuration(monkeypatch, tmp_path: Path):

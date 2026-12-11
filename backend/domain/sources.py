@@ -15,12 +15,14 @@ TABLE_NAMES = {
 
 
 CBANNER_HEJIN_BRAND = "supplier_brand_33aa8a0c3b6a"
+LEE_COOPER_BRAND = "supplier_brand_5e9a195c253d"
 
 
 IMAGE_BRAND_KEYS = {
     "cbanner_mens": "cbanner",
     "cbanner_womens": "cbanner",
     CBANNER_HEJIN_BRAND: "cbanner",
+    LEE_COOPER_BRAND: "lee_cooper",
     "yandou": "yandou",
     "eblan": "eblan",
     "smiley": "smiley",

@@ -11,6 +11,8 @@ AUXILIARY_ATTRIBUTE_SCOPE_LABELS = {
     "other": "其他品牌",
 }
 
+EXECUTION_STANDARD_ATTRIBUTE_TYPE = "执行标准"
+
 
 def product_auxiliary_attribute_scope(brand: str) -> str:
     return "cbanner_womens" if has_womens_product_style_fields(brand) else "other"
@@ -23,7 +25,7 @@ PRODUCT_AUXILIARY_ATTRIBUTE_FIELDS = {
     "内里材质": "lining_material",
     "大底材质": "outsole_material",
     "鞋垫材质": "insole_material",
-    "执行标准": "execution_standard",
+    EXECUTION_STANDARD_ATTRIBUTE_TYPE: "execution_standard",
 }
 
 
@@ -34,6 +36,7 @@ PRODUCT_AUXILIARY_ATTRIBUTE_TABLE = Table(
     Column("brand_scope", Text, nullable=False),
     Column("attribute_type", Text, nullable=False),
     Column("attribute_name", Text, nullable=False),
+    Column("attribute_display_name", Text, nullable=True),
     Column("source_workbook", Text, nullable=False, default=""),
     Column("source_sheet", Text, nullable=False, default=""),
     Column("source_row_number", Text, nullable=False, default=""),

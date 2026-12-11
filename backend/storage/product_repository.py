@@ -295,6 +295,10 @@ class ProductRepository:
     def is_product_archive_brand(self, brand: str) -> bool:
         return brand in PRODUCT_ARCHIVE_TABLES or self._manual_brand(brand) is not None
 
+    def get_product_archive_brand_name(self, brand: str) -> str | None:
+        configured = self._manual_brand(brand)
+        return str(configured["name"]) if configured else None
+
     @staticmethod
     def _apply_costs_for_brand(brand: str, items: list[dict[str, object]], engine) -> list[dict[str, object]]:
         if brand in PRODUCT_ARCHIVE_TABLES:

@@ -185,24 +185,24 @@ def test_custom_brand_price_exports_use_managed_name_and_active_scope(archive_ex
     archive_export_client.costs.assert_not_called()
 
 
-@pytest.mark.parametrize("params, expected_styles, count", [
-    ({}, {"STYLE-001", "STYLE-002", "STYLE-OLD"}, 5),
-    ({"ids": "1,3"}, {"STYLE-001"}, 2),
-    ({"query": "HJ-002"}, {"STYLE-002"}, 2),
-    ({"sku_prefix": "HJ-00", "year": "2026"}, {"STYLE-001", "STYLE-002"}, 4),
-    ({"activity_date": EXPORT_DATE}, {"STYLE-001", "STYLE-002"}, 4),
-    ({"activity_date_start": EXPORT_DATE, "activity_date_end": EXPORT_DATE}, {"STYLE-001", "STYLE-002"}, 4),
+@pytest.mark.parametrize("params, expected_skus, count", [
+    ({}, {"HJ-001", "HJ-002", "HJ-OLD"}, 5),
+    ({"ids": "1,3"}, {"HJ-001"}, 2),
+    ({"query": "HJ-002"}, {"HJ-002"}, 2),
+    ({"sku_prefix": "HJ-00", "year": "2026"}, {"HJ-001", "HJ-002"}, 4),
+    ({"activity_date": EXPORT_DATE}, {"HJ-001", "HJ-002"}, 4),
+    ({"activity_date_start": EXPORT_DATE, "activity_date_end": EXPORT_DATE}, {"HJ-001", "HJ-002"}, 4),
 ])
-def test_custom_brand_size_exports_preserve_brand_sizes_and_archive_values(archive_export_client, params, expected_styles, count):
+def test_custom_brand_size_exports_preserve_brand_sizes_and_archive_values(archive_export_client, params, expected_skus, count):
     result = _export(archive_export_client, mode="with_sizes", **params)
     assert len(result.rows) == count
-    assert {row["款式编码"] for row in result.rows} == expected_styles
+    assert {row["款式编码"] for row in result.rows} == expected_skus
     assert {row["品牌"] for row in result.rows} == {archive_export_client.label}
     assert {row["鞋面材质"] for row in result.rows} == {"本品牌材质"}
     assert result.sheets == [f"{archive_export_client.label}带尺码"]
     assert archive_export_client.label in result.filename
     for row in result.rows:
-        if row["款式编码"] == "STYLE-001":
+        if row["款式编码"] == "HJ-001":
             assert row["成本价"] == "94.50"
             assert row["商品编码"] in {"HJ-00101220", "HJ-00101225"}
         else:
@@ -250,6 +250,7 @@ def test_custom_brand_size_export_does_not_use_other_brand_profile_data(archive_
 
 
 def test_custom_brand_size_export_uses_maintained_size_group(archive_export_client):
+    table = archive_export_client.tables[archive_export_client.brand]
     with archive_export_client.repository.engine.begin() as connection:
         connection.execute(SIZE_GROUPS_TABLE.insert().values(id=1, name="女鞋尺码组"))
         connection.execute(SIZE_GROUP_ITEMS_TABLE.insert(), [
@@ -257,12 +258,17 @@ def test_custom_brand_size_export_uses_maintained_size_group(archive_export_clie
             {"id": 2, "size_group_id": 1, "size_name": "35", "barcode": "225", "sort_order": 2},
         ])
         connection.execute(
-            archive_export_client.tables[archive_export_client.brand].update()
-            .where(archive_export_client.tables[archive_export_client.brand].c.id == 1)
-            .values(size_range="女鞋尺码组", updated_at=datetime(2026, 9, 20))
+            table.update()
+            .where(table.c.id.in_([1, 2]))
+            .values(original_sku="STYLE-001", size_range="女鞋尺码组", updated_at=datetime(2026, 9, 20))
         )
-    result = _export(archive_export_client, mode="with_sizes", ids="1")
-    assert {row["商品编码"] for row in result.rows} == {"HJ-00101220", "HJ-00101225"}
+    result = _export(archive_export_client, mode="with_sizes", ids="1,2")
+    assert {row["商品编码"]: (row["款式编码"], row["原始货号"]) for row in result.rows} == {
+        "HJ-00101220": ("HJ-001", "STYLE-001"),
+        "HJ-00101225": ("HJ-001", "STYLE-001"),
+        "HJ-00201220": ("HJ-002", "STYLE-001"),
+        "HJ-00201225": ("HJ-002", "STYLE-001"),
+    }
     assert {row["品牌"] for row in result.rows} == {archive_export_client.label}
 
 
@@ -338,16 +344,18 @@ def test_builtin_brand_size_export_uses_size_profile_and_archive_data(archive_ex
     with archive_export_client.repository.engine.begin() as connection:
         connection.execute(
             archive_export_client.tables["eblan"].update()
-            .values(size_range=None, updated_at=datetime(2026, 9, 20))
+            .values(original_sku="EB-ORIGINAL", size_range=None, updated_at=datetime(2026, 9, 20))
         )
     profile_lookup = Mock(return_value=[{
-        "id": 1, "product_code": "EB-00134", "style_code": "EB-001", "color_name": "黑色", "size_barcode": "34",
+        "id": 1, "product_code": "EB-00134", "style_code": "EB-ORIGINAL", "color_name": "黑色", "size_barcode": "34",
         "raw_payload": {"品牌": "伊伴"},
     }])
     monkeypatch.setattr(import_export, "_load_product_profile_rows", profile_lookup)
     result = _export(archive_export_client, brand="eblan", mode="with_sizes")
     assert len(result.rows) == 1
     assert result.rows[0]["商品编码"] == "EB-00134"
+    assert result.rows[0]["款式编码"] == "EB-001"
+    assert result.rows[0]["原始货号"] == "EB-ORIGINAL"
     assert result.rows[0]["品牌"] == "伊伴"
     assert result.rows[0]["鞋面材质"] == "本品牌材质"
     profile_lookup.assert_called_once()

@@ -4,15 +4,15 @@ import { listAdminUsers } from "@/lib/api"
 
 afterEach(() => vi.restoreAllMocks())
 
-test("serializes a trimmed name filter with user pagination", async () => {
+test("serializes the status and trimmed name filters with user pagination", async () => {
   const fetchMock = vi.spyOn(global, "fetch").mockResolvedValue(
     new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 })
   )
 
-  await listAdminUsers({ page: 2, pageSize: 50, nameQuery: " 张 " })
+  await listAdminUsers({ page: 2, pageSize: 50, nameQuery: " 张 ", status: "disabled" })
 
   expect(fetchMock).toHaveBeenCalledWith(
-    "/api/auth/admin/users?page=2&page_size=50&name_query=%E5%BC%A0",
+    "/api/auth/admin/users?page=2&page_size=50&name_query=%E5%BC%A0&status=disabled",
     expect.objectContaining({ credentials: "include" })
   )
 })

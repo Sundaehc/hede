@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta, timezone
 from sqlalchemy import text
 
 from config import load_settings
-from domain.sources import CBANNER_HEJIN_BRAND, TABLE_NAMES
+from domain.sources import CBANNER_HEJIN_BRAND, LEE_COOPER_BRAND, TABLE_NAMES
 from storage.product_image_refresh import run_product_image_refresh
 from storage.product_image_sync import run_product_image_us3_sync
 from storage.product_repository import ProductRepository
@@ -132,7 +132,7 @@ def run_daily_refresh(settings, statuses, business_date: date) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--brand", choices=sorted({*TABLE_NAMES, CBANNER_HEJIN_BRAND}), default=None)
+    parser.add_argument("--brand", choices=sorted({*TABLE_NAMES, CBANNER_HEJIN_BRAND, LEE_COOPER_BRAND}), default=None)
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--skip-us3", action="store_true")
     parser.add_argument("--force-us3", action="store_true")

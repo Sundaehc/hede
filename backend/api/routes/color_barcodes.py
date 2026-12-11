@@ -21,7 +21,7 @@ from domain.inventory_schema import SUPPLIER_BRAND_TABLE
 router = APIRouter(prefix="/color-barcodes", tags=["color-barcodes"])
 
 COLOR_BRAND_LABELS = {
-    "cbanner_mens": "千百度男鞋",
+    "cbanner_mens": "千百度男鞋/伊伴/烟斗",
     "cbanner_womens": "千百度女鞋",
     "smiley": "笑脸",
     "ni": "NI",
@@ -51,15 +51,29 @@ def _engine(request: Request):
     return request.app.state.inventory_repository.engine
 
 
-def _brand_label(brand: object) -> str:
+def _brand_labels(connection) -> dict[str, str]:
+    labels = dict(COLOR_BRAND_LABELS)
+    statement = select(SUPPLIER_BRAND_TABLE.c.code, SUPPLIER_BRAND_TABLE.c.name).order_by(
+        SUPPLIER_BRAND_TABLE.c.sort_order,
+        SUPPLIER_BRAND_TABLE.c.id,
+    ).where(SUPPLIER_BRAND_TABLE.c.product_archive_enabled.is_(True))
+    for row in connection.execute(statement).mappings():
+        code = str(row["code"] or "").strip()
+        name = str(row["name"] or "").strip()
+        if code and name:
+            labels.setdefault(code, name)
+    return labels
+
+
+def _brand_label(brand: object, labels: dict[str, str] | None = None) -> str:
     normalized = str(brand or "").strip()
-    return COLOR_BRAND_LABELS.get(normalized, normalized)
+    return (labels or COLOR_BRAND_LABELS).get(normalized, normalized)
 
 
-def _serialize_item(row: dict[str, object]) -> dict[str, object]:
+def _serialize_item(row: dict[str, object], labels: dict[str, str] | None = None) -> dict[str, object]:
     return {
         **row,
-        "brand_label": _brand_label(row.get("brand")),
+        "brand_label": _brand_label(row.get("brand"), labels),
     }
 
 
@@ -136,6 +150,7 @@ def _sync_products(
 
 def _duplicate_message(connection, payload: ColorBarcodeWriteRequest, *, exclude_id: int | None = None) -> str | None:
     table = COLOR_BARCODE_TABLE
+    labels = _brand_labels(connection)
     code_statement = select(table.c.id).where(
         table.c.brand == payload.brand,
         table.c.color_barcode == payload.color_barcode,
@@ -148,9 +163,9 @@ def _duplicate_message(connection, payload: ColorBarcodeWriteRequest, *, exclude
         code_statement = code_statement.where(table.c.id != exclude_id)
         name_statement = name_statement.where(table.c.id != exclude_id)
     if connection.execute(code_statement.limit(1)).scalar() is not None:
-        return f"{_brand_label(payload.brand)}中颜色代码 {payload.color_barcode} 已存在"
+        return f"{_brand_label(payload.brand, labels)}中颜色代码 {payload.color_barcode} 已存在"
     if connection.execute(name_statement.limit(1)).scalar() is not None:
-        return f"{_brand_label(payload.brand)}中颜色名称 {payload.color_name} 已存在"
+        return f"{_brand_label(payload.brand, labels)}中颜色名称 {payload.color_name} 已存在"
     return None
 
 
@@ -164,12 +179,18 @@ def list_color_barcode_brands(request: Request):
     )
     with _engine(request).connect() as connection:
         rows = connection.execute(statement).mappings().all()
+        labels = _brand_labels(connection)
     counts = {str(row["brand"]): int(row["total"] or 0) for row in rows}
-    brands = list(dict.fromkeys([*COLOR_BRAND_LABELS, *counts]))
+    lee_cooper = [
+        code
+        for code, label in labels.items()
+        if label.casefold() == "lee cooper"
+    ]
+    brands = list(dict.fromkeys([*COLOR_BRAND_LABELS, *lee_cooper, *counts]))
     items = [
         {
             "brand": brand,
-            "brand_label": _brand_label(brand),
+            "brand_label": _brand_label(brand, labels),
             "total": counts.get(brand, 0),
         }
         for brand in brands
@@ -199,8 +220,9 @@ def list_color_barcodes(
     with _engine(request).connect() as connection:
         total = int(connection.execute(count_statement).scalar_one())
         rows = [dict(row) for row in connection.execute(items_statement).mappings()]
+        labels = _brand_labels(connection)
     return {
-        "items": [_serialize_item(row) for row in rows],
+        "items": [_serialize_item(row, labels) for row in rows],
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -223,10 +245,11 @@ def export_color_barcodes(
     )
     with _engine(request).connect() as connection:
         rows = connection.execute(statement).mappings().all()
+        labels = _brand_labels(connection)
 
     workbook = _build_color_export_workbook(rows)
 
-    brand_label = _brand_label(normalized_brand)
+    brand_label = _brand_label(normalized_brand, labels)
     write_operation_log(
         request,
         module="color_barcode",
@@ -268,8 +291,9 @@ def create_color_barcode(request: Request, payload: ColorBarcodeWriteRequest, co
                     .order_by(table.c.brand, table.c.id)
                 ).mappings().all()
                 if conflicts:
+                    labels_by_brand = _brand_labels(connection)
                     labels = "、".join(
-                        f"{row['brand_name'] or _brand_label(row['brand'])}（{row['color_name']}）"
+                        f"{_brand_label(row['brand'], labels_by_brand)}（{row['color_name']}）"
                         for row in conflicts
                     )
                     raise HTTPException(
@@ -277,6 +301,7 @@ def create_color_barcode(request: Request, payload: ColorBarcodeWriteRequest, co
                         detail=f"颜色代码“{payload.color_barcode}”已在其他品牌中使用：{labels}。是否继续创建？",
                     )
             row = connection.execute(insert(table).values(**values).returning(table)).mappings().one()
+            brand_labels = _brand_labels(connection)
             sync_result = _sync_products(
                 request,
                 connection,
@@ -286,7 +311,7 @@ def create_color_barcode(request: Request, payload: ColorBarcodeWriteRequest, co
             )
     except IntegrityError as exc:
         raise HTTPException(status_code=400, detail="同一品牌下颜色代码不能重复") from exc
-    item = _serialize_item(dict(row))
+    item = _serialize_item(dict(row), brand_labels)
     _clear_color_cache(request)
     write_operation_log(
         request,
@@ -329,6 +354,7 @@ def update_color_barcode(request: Request, color_id: int, payload: ColorBarcodeW
             row = connection.execute(
                 update(table).where(table.c.id == color_id).values(**values).returning(table)
             ).mappings().one()
+            brand_labels = _brand_labels(connection)
             old_brand = str(existing_row.get("brand") or "").strip()
             if old_brand == payload.brand:
                 sync_result = _sync_products(
@@ -368,8 +394,8 @@ def update_color_barcode(request: Request, color_id: int, payload: ColorBarcodeW
                 }
     except IntegrityError as exc:
         raise HTTPException(status_code=400, detail="同一品牌下颜色代码不能重复") from exc
-    before = _serialize_item(dict(existing_row))
-    item = _serialize_item(dict(row))
+    before = _serialize_item(dict(existing_row), brand_labels)
+    item = _serialize_item(dict(row), brand_labels)
     _clear_color_cache(request)
     changes = build_changed_fields(before, item, COLOR_FIELD_LABELS)
     label = f"{item['brand_label']} / {item['color_name']} / {item['color_barcode']}"
@@ -394,6 +420,7 @@ def delete_color_barcode(request: Request, color_id: int):
     with _engine(request).begin() as connection:
         row = connection.execute(delete(table).where(table.c.id == color_id).returning(table)).mappings().first()
         if row is not None:
+            brand_labels = _brand_labels(connection)
             sync_result = _sync_products(
                 request,
                 connection,
@@ -406,7 +433,7 @@ def delete_color_barcode(request: Request, color_id: int):
             )
     if row is None:
         raise HTTPException(status_code=404, detail="颜色记录不存在")
-    item = _serialize_item(dict(row))
+    item = _serialize_item(dict(row), brand_labels)
     _clear_color_cache(request)
     label = f"{item['brand_label']} / {item['color_name']} / {item['color_barcode']}"
     write_operation_log(

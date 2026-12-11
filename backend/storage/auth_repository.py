@@ -662,14 +662,16 @@ class AuthRepository:
                      "username": row["username"], "department": row["department_code"]} for row in rows
                     if {"*", "product.view"} & set(_split_permissions(row["permissions"]))]
 
-    def list_users_page(self, *, page: int, page_size: int, name_query: str | None = None) -> dict[str, object]:
+    def list_users_page(
+        self, *, page: int, page_size: int, name_query: str | None = None, status: str | None = None,
+    ) -> dict[str, object]:
         page = max(1, int(page))
         page_size = min(max(1, int(page_size)), 100)
         table = AUTH_USER_TABLE
         normalized_name = str(name_query or "").strip()
         conditions = [table.c.display_name.icontains(normalized_name, autoescape=True)] if normalized_name else []
         with self.engine.connect() as connection:
-            total, active, disabled, department_count = connection.execute(
+            matching_total, active, disabled, department_count = connection.execute(
                 select(
                     func.count(),
                     func.count().filter(table.c.status == "active"),
@@ -677,6 +679,10 @@ class AuthRepository:
                     func.count(func.distinct(table.c.department_code)),
                 ).select_from(table).where(*conditions)
             ).one()
+            total = matching_total
+            if status is not None:
+                conditions.append(table.c.status == status)
+                total = {"active": active, "disabled": disabled}[status]
             rows = connection.execute(
                 _user_profile_statement()
                 .where(*conditions)
@@ -691,6 +697,7 @@ class AuthRepository:
             "page": page,
             "page_size": page_size,
             "stats": {
+                "total": matching_total,
                 "active": active,
                 "disabled": disabled,
                 "department_count": department_count,

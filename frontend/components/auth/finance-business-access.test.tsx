@@ -22,8 +22,11 @@ vi.mock("@/lib/api", async () => ({
   listColorBarcodeBrands: async () => ({ items: [{ brand: "cbanner_mens", brand_label: "千百度男鞋", total: 1 }] }),
   listManagedColorBarcodes: async () => ({ items: [{ id: 7, brand: "cbanner_mens", color_barcode: "02", color_name: "黑色" }], total: 1 }),
   updateColorBarcode: colorSave,
-  getProductAuxiliaryAttributeMetadata: async () => ({ scopes: [{ value: "cbanner_mens", label: "千百度男鞋", total: 1 }], attribute_types: [{ value: "品名" }] }),
-  listManagedProductAuxiliaryAttributes: async () => ({ items: [{ id: 7, brand_scope: "cbanner_mens", attribute_type: "品名", attribute_name: "休闲鞋" }], total: 1 }),
+  getProductAuxiliaryAttributeMetadata: async () => ({ scopes: [{ value: "other", label: "其他品牌", total: 2 }], attribute_types: [{ value: "品名" }, { value: "执行标准" }] }),
+  listManagedProductAuxiliaryAttributes: async ({ attributeType }: { attributeType?: string }) =>
+    attributeType === "执行标准"
+      ? { items: [{ id: 8, brand_scope: "other", attribute_type: "执行标准", attribute_name: "QB/T 1002-2015", attribute_display_name: "皮鞋" }], total: 1 }
+      : { items: [{ id: 7, brand_scope: "other", attribute_type: "品名", attribute_name: "休闲鞋", attribute_display_name: null }], total: 1 },
   updateProductAuxiliaryAttribute: attributeSave,
   getProductTagMetadata: async () => ({ groups: ["风格"] }),
   listProductTags: async () => ({ items: [{ id: 7, tag_name: "休闲", tag_group: "风格", sort_order: 1, is_active: true }] }),
@@ -70,11 +73,34 @@ test("finance can load and edit an auxiliary attribute", async () => {
   render(<AuxiliaryAttributeManagementPage />)
   await user.click(await screen.findByRole("button", { name: "编辑 休闲鞋" }))
   const dialog = within(screen.getByRole("dialog", { name: "编辑辅助属性" }))
+  expect(dialog.queryByLabelText("属性名")).toBeNull()
   const name = dialog.getByLabelText("属性值")
   await user.clear(name)
   await user.type(name, "运动鞋")
   await user.click(dialog.getByRole("button", { name: "保存" }))
   await waitFor(() => expect(attributeSave).toHaveBeenCalledWith(7, expect.objectContaining({ attribute_name: "运动鞋" })))
+})
+
+test("finance can view and edit an execution standard display name", async () => {
+  const user = userEvent.setup()
+  render(<AuxiliaryAttributeManagementPage />)
+  await screen.findByRole("button", { name: "编辑 休闲鞋" })
+
+  await user.selectOptions(screen.getByLabelText("属性类型筛选"), "执行标准")
+  expect(screen.getByRole("columnheader", { name: "属性名" })).toBeVisible()
+  expect(await screen.findByRole("cell", { name: "皮鞋" })).toBeVisible()
+
+  await user.click(screen.getByRole("button", { name: "编辑 QB/T 1002-2015" }))
+  const dialog = within(screen.getByRole("dialog", { name: "编辑辅助属性" }))
+  const displayName = dialog.getByLabelText("属性名")
+  expect(displayName).toHaveValue("皮鞋")
+  await user.clear(displayName)
+  await user.type(displayName, "皮鞋标准")
+  await user.click(dialog.getByRole("button", { name: "保存" }))
+  await waitFor(() => expect(attributeSave).toHaveBeenCalledWith(8, expect.objectContaining({
+    attribute_name: "QB/T 1002-2015",
+    attribute_display_name: "皮鞋标准",
+  })))
 })
 
 test("finance can load and save a product tag", async () => {

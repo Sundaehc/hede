@@ -47,6 +47,9 @@ DEFAULT_SMILEY_FINE_TABLE_ROOT = Path(
 DEFAULT_NI_IMAGE_ROOT = Path(
     r"\\192.168.10.229\图片\产品45主图随时更新\45主图\NI图片"
 )
+DEFAULT_LEE_COOPER_IMAGE_ROOT = Path(
+    r"\\192.168.10.229\图片\产品45主图随时更新\45主图\Lee cooper 45度图"
+)
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,7 @@ class Settings:
     smiley_image_root: Path | None = DEFAULT_SMILEY_IMAGE_ROOT
     smiley_fine_table_root: Path | None = DEFAULT_SMILEY_FINE_TABLE_ROOT
     ni_image_root: Path | None = DEFAULT_NI_IMAGE_ROOT
+    lee_cooper_image_root: Path | None = DEFAULT_LEE_COOPER_IMAGE_ROOT
     jst_stock_root: Path | None = None
     vip_data_root: Path | None = None
     yandou_vip_data_root: Path | None = None
@@ -125,6 +129,8 @@ class Settings:
             roots["smiley"] = self.smiley_image_root
         if self.ni_image_root is not None:
             roots["ni"] = self.ni_image_root
+        if self.lee_cooper_image_root is not None:
+            roots["lee_cooper"] = self.lee_cooper_image_root
         return roots
 
     @property
@@ -298,6 +304,9 @@ def load_settings(require_database: bool = True) -> Settings:
             "SMILEY_FINE_TABLE_ROOT", DEFAULT_SMILEY_FINE_TABLE_ROOT
         ),
         ni_image_root=_path_from_env_with_default("NI_IMAGE_ROOT", DEFAULT_NI_IMAGE_ROOT),
+        lee_cooper_image_root=_path_from_env_with_default(
+            "LEE_COOPER_IMAGE_ROOT", DEFAULT_LEE_COOPER_IMAGE_ROOT
+        ),
         jst_stock_root=jst_stock_root,
         vip_data_root=vip_data_root,
         yandou_vip_data_root=yandou_vip_data_root,

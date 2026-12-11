@@ -196,7 +196,8 @@ def test_admin_create_user_rejects_duplicate_username(admin_user_client):
     assert duplicate.json()["detail"] == "该账号已存在"
 
 
-def test_admin_user_list_passes_name_filter_and_pagination(admin_user_client):
+@pytest.mark.parametrize("status", [None, "disabled"])
+def test_admin_user_list_passes_filters_and_pagination(admin_user_client, status):
     client, repository, _log_repository = admin_user_client
     client.cookies.set("hede_session", "admin-session")
     repository.list_users_page = Mock(return_value={
@@ -207,10 +208,13 @@ def test_admin_user_list_passes_name_filter_and_pagination(admin_user_client):
         "stats": {"active": 1, "disabled": 0, "department_count": 1},
     })
 
-    response = client.get("/auth/admin/users", params={"page": 2, "name_query": "用户"})
+    params = {"page": 2, "name_query": "用户"}
+    if status is not None:
+        params["status"] = status
+    response = client.get("/auth/admin/users", params=params)
 
     assert response.status_code == 200
-    repository.list_users_page.assert_called_once_with(page=2, page_size=20, name_query="用户")
+    repository.list_users_page.assert_called_once_with(page=2, page_size=20, name_query="用户", status=status)
     assert response.json()["items"][0]["display_name"] == "普通用户"
     assert "password_hash" not in response.json()["items"][0]
 

@@ -325,10 +325,11 @@ def admin_list_users(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     name_query: str | None = None,
+    status: StatusCode | None = None,
 ):
     require_permission(request, "system.admin")
     repository = request.app.state.auth_repository
-    payload = repository.list_users_page(page=page, page_size=page_size, name_query=name_query)
+    payload = repository.list_users_page(page=page, page_size=page_size, name_query=name_query, status=status)
     settings = getattr(request.app.state, "settings", None)
     app_id = getattr(settings, "feishu_app_id", "")
     tenant = getattr(settings, "feishu_tenant_key", "")

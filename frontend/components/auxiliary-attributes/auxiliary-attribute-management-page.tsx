@@ -53,6 +53,7 @@ import { cn } from "@/lib/utils"
 
 
 const PAGE_SIZE = 50
+const EXECUTION_STANDARD = "执行标准"
 const EMPTY_DRAFT: ProductAuxiliaryAttributeWritePayload = {
   brand_scope: "",
   attribute_type: "",
@@ -122,6 +123,8 @@ export function AuxiliaryAttributeManagementPage() {
     [scopes, selectedScope]
   )
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+  const showAttributeName = selectedType === EXECUTION_STANDARD
+  const columnCount = showAttributeName ? 6 : 5
 
   const loadMetadata = useCallback(async () => {
     try {
@@ -210,6 +213,7 @@ export function AuxiliaryAttributeManagementPage() {
       brand_scope: item.brand_scope,
       attribute_type: item.attribute_type,
       attribute_name: item.attribute_name,
+      attribute_display_name: item.attribute_display_name,
     })
     setEditorOpen(true)
   }
@@ -219,6 +223,9 @@ export function AuxiliaryAttributeManagementPage() {
       brand_scope: draft.brand_scope.trim(),
       attribute_type: draft.attribute_type.trim(),
       attribute_name: draft.attribute_name.trim(),
+      ...(draft.attribute_type === EXECUTION_STANDARD && {
+        attribute_display_name: draft.attribute_display_name?.trim() || null,
+      }),
     }
     if (
       !payload.brand_scope ||
@@ -392,7 +399,7 @@ export function AuxiliaryAttributeManagementPage() {
                 <Input
                   value={queryInput}
                   onChange={(event) => setQueryInput(event.target.value)}
-                  placeholder="搜索属性类型或属性值"
+                  placeholder={showAttributeName ? "搜索属性值或属性名" : "搜索属性类型或属性值"}
                   className="pl-9"
                 />
               </div>
@@ -414,12 +421,13 @@ export function AuxiliaryAttributeManagementPage() {
                 </div>
               </div>
             ) : null}
-            <table className="w-full min-w-[760px] table-fixed text-sm">
+            <table className={cn("w-full table-fixed text-sm", showAttributeName ? "min-w-[920px]" : "min-w-[760px]")}>
               <thead className="sticky top-0 z-10 bg-muted text-left text-xs text-muted-foreground">
                 <tr>
                   <th className="w-20 px-4 py-3 font-medium">序号</th>
                   <th className="w-44 px-4 py-3 font-medium">属性类型</th>
                   <th className="px-4 py-3 font-medium">属性值</th>
+                  {showAttributeName && <th className="px-4 py-3 font-medium">属性名</th>}
                   <th className="w-44 px-4 py-3 font-medium">最后修改时间</th>
                   <th className="sticky right-0 w-28 bg-muted px-4 py-3 text-right font-medium">
                     操作
@@ -430,7 +438,7 @@ export function AuxiliaryAttributeManagementPage() {
                 {isLoading && items.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={5}
+                      colSpan={columnCount}
                       className="h-64 text-center text-muted-foreground"
                     >
                       <Loader2 className="mr-2 inline size-4 animate-spin" />
@@ -454,6 +462,11 @@ export function AuxiliaryAttributeManagementPage() {
                       <td className="break-words px-4 py-3 font-medium text-foreground">
                         {item.attribute_name}
                       </td>
+                      {showAttributeName && (
+                        <td className="break-words px-4 py-3 text-muted-foreground">
+                          {item.attribute_display_name || "—"}
+                        </td>
+                      )}
                       <td className="px-4 py-3 text-xs text-muted-foreground">
                         {formatDateTime(item.updated_at || item.created_at)}
                       </td>
@@ -488,7 +501,7 @@ export function AuxiliaryAttributeManagementPage() {
                 ) : (
                   <tr>
                     <td
-                      colSpan={5}
+                      colSpan={columnCount}
                       className="h-64 text-center text-sm text-muted-foreground"
                     >
                       <ListFilter className="mx-auto mb-3 size-7 opacity-45" />
@@ -607,6 +620,24 @@ export function AuxiliaryAttributeManagementPage() {
                 autoComplete="off"
               />
             </div>
+            {draft.attribute_type === EXECUTION_STANDARD && (
+              <div className="space-y-1.5">
+                <Label htmlFor="auxiliary-display-name">属性名</Label>
+                <Input
+                  id="auxiliary-display-name"
+                  value={draft.attribute_display_name ?? ""}
+                  onChange={(event) =>
+                    setDraft((current) => ({
+                      ...current,
+                      attribute_display_name: event.target.value,
+                    }))
+                  }
+                  placeholder="请输入属性名"
+                  autoComplete="off"
+                  maxLength={500}
+                />
+              </div>
+            )}
             <DialogFooter className="pt-2">
               <Button
                 type="button"

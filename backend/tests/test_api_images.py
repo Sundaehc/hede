@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api.routes.images import image_url_for, router as images_router
-from domain.sources import CBANNER_HEJIN_BRAND
+from domain.sources import CBANNER_HEJIN_BRAND, LEE_COOPER_BRAND
 from storage.us3_image_storage import us3_object_key
 
 
@@ -76,6 +76,42 @@ def test_hejin_image_urls_use_the_same_us3_key(tmp_path):
         response = client.get(f"/images/serve/{brand}/{filename}", follow_redirects=False)
         assert response.status_code == 307
         assert response.headers["location"] == f"https://private.example/cbanner_hejin/{filename}"
+
+
+def test_lee_cooper_image_urls_use_the_same_us3_key_and_local_fallback(tmp_path):
+    filename = "LCQBCA7271002K02Z.jpg"
+    image_path = tmp_path / filename
+    image_path.write_bytes(b"lee-cooper-image")
+
+    class FakeUS3Storage:
+        def object_key(self, brand, relative_path):
+            assert brand == LEE_COOPER_BRAND
+            return us3_object_key(brand=brand, directory="lee cooper", relative_path=relative_path)
+
+        def has_synced_object(self, object_key):
+            return object_key == f"lee cooper/{filename}"
+
+        def private_download_url(self, object_key):
+            return f"https://private.example/{object_key}"
+
+    app = FastAPI()
+    app.state.settings = SimpleNamespace(image_roots={"lee_cooper": tmp_path})
+    app.include_router(images_router)
+    url = image_url_for(LEE_COOPER_BRAND, str(image_path), app.state.settings)
+    assert url == f"/images/serve/lee_cooper/{filename}"
+
+    with TestClient(app, follow_redirects=False) as client:
+        paths = (url, f"/images/serve/{LEE_COOPER_BRAND}/{filename}")
+        for path in paths:
+            response = client.get(path)
+            assert response.status_code == 200
+            assert response.content == b"lee-cooper-image"
+
+        app.state.us3_image_storage = FakeUS3Storage()
+        for path in paths:
+            response = client.get(path)
+            assert response.status_code == 307
+            assert response.headers["location"] == f"https://private.example/lee%20cooper/{filename}"
 
 
 def test_serve_image_redirects_to_private_us3_url_when_synced(tmp_path):

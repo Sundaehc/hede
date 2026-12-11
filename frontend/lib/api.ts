@@ -355,18 +355,24 @@ export function getAuthOptions() {
   }>("/auth/options")
 }
 
-export function listAdminUsers(params: { page: number; pageSize: number; nameQuery?: string }) {
+export function listAdminUsers(params: {
+  page: number
+  pageSize: number
+  nameQuery?: string
+  status?: "active" | "disabled"
+}) {
   const search = new URLSearchParams({
     page: String(params.page),
     page_size: String(params.pageSize),
   })
   if (params.nameQuery?.trim()) search.set("name_query", params.nameQuery.trim())
+  if (params.status) search.set("status", params.status)
   return request<{
     items: AuthUser[]
     total: number
     page: number
     page_size: number
-    stats: { active: number; disabled: number; department_count: number }
+    stats: { total?: number; active: number; disabled: number; department_count: number }
   }>(`/auth/admin/users?${search.toString()}`)
 }
 

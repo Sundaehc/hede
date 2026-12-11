@@ -1113,7 +1113,7 @@ def _export_products_with_sizes(
             )
             style_contexts[context_key] = context
 
-        archive_sku = _cell_text(profile.get("_archive_sku", context["sku"]))
+        archive_sku = _first_text(profile_archive_sku, context["sku"])
         product_name = _size_export_product_name(archive_sku, color_name, product_code)
         category = _first_text(context["category"], "男鞋" if brand == "cbanner_mens" else None, raw_payload.get("分类"))
         logo = _first_text(context["logo"], raw_payload.get("LOGO"), raw_payload.get("品牌"))
@@ -1132,7 +1132,7 @@ def _export_products_with_sizes(
         row = [
             _first_text(context["supplier_name"], raw_payload.get("供应商名"), raw_payload.get("供应商")),
             product_code,
-            _first_text(style_code, context["original_sku"], archive_sku),
+            archive_sku,
             product_name,
             color_name,
             size_barcode,

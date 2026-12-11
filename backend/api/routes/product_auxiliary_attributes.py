@@ -14,6 +14,7 @@ from api.excel_export import style_excel_worksheet
 from api.operation_log_utils import build_changed_fields, summarize_changes, write_operation_log
 from domain.product_auxiliary_attribute_schema import (
     AUXILIARY_ATTRIBUTE_SCOPE_LABELS,
+    EXECUTION_STANDARD_ATTRIBUTE_TYPE,
     PRODUCT_AUXILIARY_ATTRIBUTE_FIELDS,
     PRODUCT_AUXILIARY_ATTRIBUTE_TABLE,
 )
@@ -28,6 +29,7 @@ AUXILIARY_ATTRIBUTE_FIELD_LABELS = {
     "brand_scope": "适用品牌",
     "attribute_type": "属性类型",
     "attribute_name": "属性值",
+    "attribute_display_name": "属性名",
 }
 
 
@@ -35,6 +37,7 @@ class AuxiliaryAttributeWriteRequest(BaseModel):
     brand_scope: str = Field(min_length=1, max_length=100)
     attribute_type: str = Field(min_length=1, max_length=100)
     attribute_name: str = Field(min_length=1, max_length=500)
+    attribute_display_name: str | None = Field(default=None, max_length=500)
 
     @field_validator("brand_scope", "attribute_type", "attribute_name")
     @classmethod
@@ -43,6 +46,11 @@ class AuxiliaryAttributeWriteRequest(BaseModel):
         if not normalized:
             raise ValueError("不能为空")
         return normalized
+
+    @field_validator("attribute_display_name")
+    @classmethod
+    def normalize_display_name(cls, value: str | None) -> str | None:
+        return (value or "").strip() or None
 
 
 def _engine(request: Request):
@@ -59,6 +67,8 @@ def _validate_payload(payload: AuxiliaryAttributeWriteRequest) -> None:
         raise HTTPException(status_code=400, detail="无效的适用品牌")
     if payload.attribute_type not in PRODUCT_AUXILIARY_ATTRIBUTE_FIELDS:
         raise HTTPException(status_code=400, detail="无效的属性类型")
+    if payload.attribute_display_name and payload.attribute_type != EXECUTION_STANDARD_ATTRIBUTE_TYPE:
+        raise HTTPException(status_code=400, detail="只有执行标准可以填写属性名")
 
 
 def _serialize_item(row: dict[str, object]) -> dict[str, object]:
@@ -87,21 +97,28 @@ def _conditions(brand_scope: str, attribute_type: str | None, query: str | None)
             or_(
                 table.c.attribute_type.ilike(pattern),
                 table.c.attribute_name.ilike(pattern),
+                table.c.attribute_display_name.ilike(pattern),
             )
         )
     return and_(*conditions)
 
 
-def _build_auxiliary_attribute_export_workbook(rows) -> Workbook:
+def _build_auxiliary_attribute_export_workbook(rows, *, include_display_name: bool = False) -> Workbook:
     workbook = Workbook()
     worksheet = workbook.active
     worksheet.title = "辅助属性"
-    worksheet.append(["属性类型", "属性值"])
+    headers = ["属性类型", "属性值"]
+    if include_display_name:
+        headers.append("属性名")
+    worksheet.append(headers)
     for row in rows:
-        worksheet.append([row["attribute_type"] or "", row["attribute_name"] or ""])
+        values = [row["attribute_type"] or "", row["attribute_name"] or ""]
+        if include_display_name:
+            values.append(row["attribute_display_name"] or "")
+        worksheet.append(values)
     style_excel_worksheet(
         worksheet,
-        width_by_header={"属性类型": 20, "属性值": 36},
+        width_by_header={"属性类型": 20, "属性值": 36, "属性名": 30},
     )
     return workbook
 
@@ -209,7 +226,7 @@ def export_auxiliary_attributes(
 
     table = PRODUCT_AUXILIARY_ATTRIBUTE_TABLE
     statement = (
-        select(table.c.attribute_type, table.c.attribute_name)
+        select(table.c.attribute_type, table.c.attribute_name, table.c.attribute_display_name)
         .where(_conditions(normalized_scope, normalized_type, normalized_query))
         .order_by(table.c.attribute_type, table.c.attribute_name, table.c.id)
     )
@@ -232,7 +249,9 @@ def export_auxiliary_attributes(
             "query": normalized_query,
         },
     )
-    workbook = _build_auxiliary_attribute_export_workbook(rows)
+    workbook = _build_auxiliary_attribute_export_workbook(
+        rows, include_display_name=normalized_type == EXECUTION_STANDARD_ATTRIBUTE_TYPE,
+    )
     return _stream_auxiliary_attribute_export(
         workbook,
         f"辅助属性管理_{scope_label}_{type_label}.xlsx",
@@ -247,6 +266,7 @@ def create_auxiliary_attribute(request: Request, payload: AuxiliaryAttributeWrit
         "brand_scope": payload.brand_scope,
         "attribute_type": payload.attribute_type,
         "attribute_name": payload.attribute_name,
+        "attribute_display_name": payload.attribute_display_name,
         "source_workbook": "manual_admin",
         "source_sheet": payload.brand_scope,
         "source_row_number": "manual",
@@ -291,6 +311,10 @@ def update_auxiliary_attribute(
         "source_row_number": "manual",
         "updated_at": func.date_trunc("minute", func.now()),
     }
+    if payload.attribute_type != EXECUTION_STANDARD_ATTRIBUTE_TYPE:
+        values["attribute_display_name"] = None
+    elif "attribute_display_name" in payload.model_fields_set:
+        values["attribute_display_name"] = payload.attribute_display_name
     try:
         with _engine(request).begin() as connection:
             existing = connection.execute(

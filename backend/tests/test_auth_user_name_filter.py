@@ -40,8 +40,17 @@ def test_name_filter_matches_partial_names_before_pagination(user_repository):
     assert [user["display_name"] for user in second_page["items"]] == ["张三"]
     assert first_page["total"] == second_page["total"] == 2
     assert first_page["stats"] == second_page["stats"] == {
-        "active": 1, "disabled": 1, "department_count": 2,
+        "total": 2, "active": 1, "disabled": 1, "department_count": 2,
     }
+
+
+@pytest.mark.parametrize(("status", "expected_name"), [("disabled", "张小明"), ("active", "张三")])
+def test_status_and_name_filter_before_pagination(user_repository, status, expected_name):
+    result = user_repository.list_users_page(page=1, page_size=1, name_query="张", status=status)
+
+    assert [user["display_name"] for user in result["items"]] == [expected_name]
+    assert result["total"] == 1
+    assert result["stats"] == {"total": 2, "active": 1, "disabled": 1, "department_count": 2}
 
 
 @pytest.mark.parametrize("name_query", [None, "", "   "])
@@ -49,7 +58,7 @@ def test_blank_name_filter_returns_all_users(user_repository, name_query):
     result = user_repository.list_users_page(page=1, page_size=20, name_query=name_query)
 
     assert result["total"] == len(result["items"]) == 6
-    assert result["stats"] == {"active": 5, "disabled": 1, "department_count": 2}
+    assert result["stats"] == {"total": 6, "active": 5, "disabled": 1, "department_count": 2}
 
 
 def test_name_filter_is_case_insensitive(user_repository):
@@ -71,7 +80,7 @@ def test_unmatched_name_filter_returns_empty_results_and_stats(user_repository):
 
     assert result["items"] == []
     assert result["total"] == 0
-    assert result["stats"] == {"active": 0, "disabled": 0, "department_count": 0}
+    assert result["stats"] == {"total": 0, "active": 0, "disabled": 0, "department_count": 0}
 
 
 def test_create_user_saves_page_access_and_rolls_back_if_it_cannot_be_saved(user_repository):
