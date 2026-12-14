@@ -1,0 +1,104 @@
+.jinbankuai-workspace .product-card-grid {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 228px), 1fr));
+  gap: 14px;
+}
+
+.jinbankuai-workspace .product-card {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  text-align: left;
+}
+
+.jinbankuai-workspace .product-card[data-selected="true"],
+.jinbankuai-workspace button.product-card:not(:disabled):hover {
+  border-color: var(--ring);
+}
+
+.jinbankuai-workspace .product-card-main {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.jinbankuai-workspace .product-card-media {
+  display: grid;
+  min-width: 0;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  background: var(--media);
+}
+
+.jinbankuai-workspace .product-card-media > * {
+  grid-area: 1 / 1;
+}
+
+.jinbankuai-workspace .product-card-media > .product-card-status {
+  z-index: 1;
+  place-self: start;
+  max-width: calc(100% - 16px);
+  margin: 8px;
+  pointer-events: none;
+}
+
+.jinbankuai-workspace .product-card-body {
+  display: block;
+  min-width: 0;
+  padding: 12px 14px;
+}
+
+.jinbankuai-workspace .product-card-footer {
+  display: flex;
+  min-width: 0;
+  min-height: 62px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: auto;
+  border-top: 1px solid var(--border);
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+}
+
+.jinbankuai-workspace .product-card-footer > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.jinbankuai-workspace .product-card-footer :is(button, a) {
+  white-space: normal;
+}
+
+@media (max-width: 767px), (orientation: landscape) and (max-height: 500px) and (max-width: 1023px) {
+  .jinbankuai-workspace .product-card-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .jinbankuai-workspace .product-card-main[data-has-media="true"] {
+    grid-template-columns: min(104px, 34%) minmax(0, 1fr);
+  }
+
+  .jinbankuai-workspace .product-card-media {
+    align-self: start;
+    height: 116px;
+    aspect-ratio: auto;
+  }
+
+  .jinbankuai-workspace .product-card-body {
+    padding-inline: 12px;
+  }
+
+  .jinbankuai-workspace .product-card-footer :is(button, a) {
+    min-height: 44px;
+  }
+}

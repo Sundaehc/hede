@@ -1,10 +1,13 @@
 """Actions that can be configured independently on each business page."""
 
+from jinbankuai.access_catalog import PAGE_FEATURES as JINBANKUAI_FEATURES
+
 CRUD = {"create": "新增", "edit": "编辑", "delete": "删除"}
 DOCUMENT = {**CRUD, "delete": "删除与恢复", "import": "导入", "export": "导出"}
 EXPORT = {"export": "导出"}
 
 PAGE_FEATURES = {
+    **JINBANKUAI_FEATURES,
     "/products": {
         **DOCUMENT, "price_export": "物价导出", "refresh_images": "刷新图片", "copywriting": "生成图片提示词",
         "quality": "查看质检报告",

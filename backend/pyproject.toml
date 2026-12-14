@@ -11,7 +11,9 @@ dependencies = [
     "alembic>=1.13.0",
     "cryptography>=46.0.5,<48",
     "fastapi>=0.115.0",
+    "httpx>=0.28.0",
     "openpyxl>=3.1.5",
+    "Pillow>=11.3.0",
     "orjson>=3.10.0",
     "python-multipart>=0.0.20",
     "python-dotenv>=1.1.1",
@@ -25,7 +27,6 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "httpx>=0.28.0",
     "pytest>=8.4.2",
 ]
 
@@ -37,7 +38,7 @@ hede-backend = "cli:main"
 py-modules = ["api_main", "cli", "config", "main"]
 
 [tool.setuptools.packages.find]
-include = ["api", "api.*", "domain", "domain.*", "fileio", "fileio.*", "pipeline", "pipeline.*", "scripts", "scripts.*", "storage", "storage.*", "transform", "transform.*"]
+include = ["api", "api.*", "domain", "domain.*", "fileio", "fileio.*", "jinbankuai", "jinbankuai.*", "pipeline", "pipeline.*", "scripts", "scripts.*", "storage", "storage.*", "transform", "transform.*"]
 
 [tool.pyright]
 extraPaths = ["."]

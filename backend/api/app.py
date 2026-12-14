@@ -66,6 +66,7 @@ from storage.us3_image_storage import UCloudUS3ImageStorage
 
 PUBLIC_DOC_METHODS = {"get", "head"}
 PUBLIC_DOC_EXCLUDED_PREFIXES = (
+    "/jinbankuai",
     "/product-copywriting",
     "/auth",
     "/stock-alerts/tasks",
@@ -192,6 +193,8 @@ def _add_public_docs_routes(app: FastAPI) -> None:
 
 
 def create_app(*, settings, repository=None, image_matchers=None, inventory_repository=None, auth_repository=None, operation_log_repository=None) -> FastAPI:
+    from jinbankuai.integration import install as install_jinbankuai
+
     if settings.database_url is None and (repository is None or inventory_repository is None):
         raise ValueError("database_url is required when repository is not provided")
 
@@ -316,5 +319,6 @@ def create_app(*, settings, repository=None, image_matchers=None, inventory_repo
     app.include_router(product_auxiliary_attributes_router)
     app.include_router(product_tags_router)
     app.include_router(scheduled_tasks_router)
+    install_jinbankuai(app)
     _add_public_docs_routes(app)
     return app

@@ -4,6 +4,16 @@ const exportAction = { export: "导出" }
 const logs = { logs: "查看操作日志" }
 
 export const PAGE_FEATURES: Record<string, Readonly<Record<string, string>>> = {
+  "/jinbankuai/styles": { edit: "推进、打回、维护单据与导入" },
+  "/jinbankuai/tasks": { view_all: "查看他人待办", assign: "代办或调整待办" },
+  "/jinbankuai/picking": { approve: "同意选款", mark: "运营标记", bind: "确认和绑定款号" },
+  "/jinbankuai/materials": { edit: "提交与维护资料" },
+  "/jinbankuai/review-conclusions": { approve: "审版与下单审批" },
+  "/jinbankuai/pricing": { edit: "提交定价" },
+  "/jinbankuai/qc-registration": { assign: "分配 QC" },
+  "/jinbankuai/stocking-requests": { view_all: "查看他人备货申请" },
+  "/jinbankuai/purchase-requests": { review: "审核采购需求" },
+  "/jinbankuai/flow-settings": { edit: "维护流程负责人" },
   "/products": { ...document, price_export: "物价导出", refresh_images: "刷新图片", copywriting: "生成图片提示词", quality: "查看质检报告", ...logs },
   "/fine-table": { ...exportAction, snapshot: "生成快照", ...logs },
   "/product-goods": { edit: "编辑货品资料", ...exportAction, ...logs },

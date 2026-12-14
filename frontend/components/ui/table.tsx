@@ -2,9 +2,13 @@ import * as React from "react"
 
 import { cn } from "@/lib/utils"
 
-function Table({ className, containerClassName, ...props }: React.ComponentProps<"table"> & { containerClassName?: string }) {
+function Table({ className, containerClassName, containerProps, ...props }: React.ComponentProps<"table"> & {
+  containerClassName?: string
+  containerProps?: React.ComponentProps<"div">
+}) {
   return (
-    <div data-slot="table-container" className={cn("relative w-full overflow-x-auto", containerClassName)}>
+    <div {...containerProps} data-slot="table-container"
+      className={cn("relative w-full overflow-x-auto", containerClassName, containerProps?.className)}>
       <table
         data-slot="table"
         className={cn("w-full caption-bottom text-sm", className)}

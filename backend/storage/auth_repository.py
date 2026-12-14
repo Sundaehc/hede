@@ -65,7 +65,7 @@ DEFAULT_ROLES = [
         "name": "财务组",
         "department_code": "财务部",
         "description": "系统管理之外的全部业务权限",
-        "permissions": "product.view,product.edit,product.manage,product.import,product.export,product.price_export,fine_table.view,fine_table.export,inventory.view,inventory.manage,inventory.export,purchase.view,purchase.manage,purchase.import,purchase.export,supplier.create,supplier.manage",
+        "permissions": "product.view,product.edit,product.manage,product.import,product.export,product.price_export,fine_table.view,fine_table.export,inventory.view,inventory.manage,inventory.export,purchase.view,purchase.manage,purchase.import,purchase.export,supplier.create,supplier.manage,jinbankuai.view,jinbankuai.manage",
     },
     {
         "code": "product_user",
@@ -490,6 +490,17 @@ class AuthRepository:
             return connection.execute(select(binding.open_id).where(
                 binding.app_id == app_id, binding.tenant_key == tenant_key, binding.user_id == user_id,
             )).scalar_one_or_none()
+
+    def active_feishu_open_ids(self, app_id: str, tenant_key: str, user_ids: set[int]) -> dict[int, str]:
+        if not user_ids:
+            return {}
+        binding, user = AUTH_FEISHU_BINDINGS.c, AUTH_USER_TABLE.c
+        with self.engine.connect() as connection:
+            rows = connection.execute(select(binding.user_id, binding.open_id)
+                .join(AUTH_USER_TABLE, user.id == binding.user_id)
+                .where(binding.app_id == app_id, binding.tenant_key == tenant_key,
+                       binding.user_id.in_(user_ids), user.status == "active"))
+            return {row.user_id: row.open_id for row in rows}
 
     def feishu_binding_profile(self, app_id: str, tenant_key: str, user_id: int) -> dict[str, object]:
         binding = AUTH_FEISHU_BINDINGS.c

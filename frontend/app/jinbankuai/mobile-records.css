@@ -1,0 +1,108 @@
+/* Kept separate from the app shell so each affected route loads its own layout rules. */
+@media (max-width: 767px), (orientation: landscape) and (max-height: 500px) and (max-width: 1023px) {
+  .jinbankuai-workspace .mobile-records {
+    min-width: 0;
+    max-height: none;
+    overflow: visible;
+  }
+  .jinbankuai-workspace .mobile-hide-flow-skeleton {
+    display: none;
+  }
+  .jinbankuai-workspace .mobile-records table,
+  .jinbankuai-workspace .mobile-records tbody {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+  .jinbankuai-workspace .mobile-records thead {
+    display: none;
+  }
+  .jinbankuai-workspace .mobile-records tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 16px;
+    height: auto;
+    padding: 16px;
+  }
+  .jinbankuai-workspace .mobile-records.qc-mobile-cards tbody tr {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .jinbankuai-workspace .mobile-records tbody :is(td, th) {
+    display: block;
+    position: static;
+    min-width: 0;
+    max-width: none;
+    padding: 0;
+    border: 0;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .jinbankuai-workspace .mobile-records [data-label]::before {
+    display: block;
+    margin-bottom: 4px;
+    content: attr(data-label);
+    color: var(--muted-foreground);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 1.4;
+  }
+  .jinbankuai-workspace .mobile-records :is([data-mobile-wide], [colspan], .mobile-record-actions) {
+    grid-column: 1 / -1;
+  }
+  .jinbankuai-workspace .mobile-records td[colspan] > div {
+    position: static;
+    width: auto;
+    max-width: 100%;
+  }
+  .jinbankuai-workspace .mobile-records :is(button, a.inline-flex) {
+    min-height: 44px;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .jinbankuai-workspace .mobile-records tbody td.mobile-record-actions {
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+  .jinbankuai-workspace .mobile-record-actions > div {
+    align-items: flex-start;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+  .jinbankuai-workspace .mobile-record-actions button,
+  .jinbankuai-workspace .mobile-record-actions a,
+  .jinbankuai-workspace .task-search-form :is(button, input, select),
+  .jinbankuai-workspace .task-pagination button,
+  .jinbankuai-workspace .task-approval-content button {
+    min-height: 44px;
+  }
+  .jinbankuai-workspace .mobile-record-actions button {
+    min-width: 44px;
+  }
+  .jinbankuai-workspace .mobile-record-actions > :only-child:is(button, a), .jinbankuai-workspace .mobile-record-actions > div > a:only-of-type {
+    width: 100%;
+  }
+  .jinbankuai-workspace .mobile-records .styles-table td .font-mono {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .jinbankuai-workspace .mobile-records .styles-table tr > td {
+    position: static;
+    min-width: 0;
+    max-width: none;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    white-space: normal;
+    text-align: left;
+  }
+  .jinbankuai-workspace .mobile-records .styles-table {
+    min-width: 0;
+  }
+  .jinbankuai-workspace .mobile-records tbody .styles-data-row {
+    height: auto;
+    border-bottom: 1px solid var(--border);
+  }
+}

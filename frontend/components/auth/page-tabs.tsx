@@ -12,12 +12,14 @@ import { useSessionQueryState } from "@/lib/session-query-state"
 import { purchaseDetailId, purchaseDetailPath, usePurchaseDetailTabs } from "@/lib/purchase-detail-tabs"
 import { supplierLedgerId, supplierLedgerPath, useSupplierLedgerTabs } from "@/lib/supplier-ledger-tabs"
 import { cn } from "@/lib/utils"
+import { useJinbankuaiTabTitles } from "@/components/jinbankuai/workspace-tabs"
 
 export function PageTabs() {
   const { user, hasPermission } = useAuth()
   const pathname = usePathname()
   const router = useRouter()
   const [openPaths, setOpenPaths] = useSessionQueryState<string[]>("workspace:manual-tabs", [])
+  const [jinbankuaiTitles] = useJinbankuaiTabTitles()
   const { tabs: detailTabs, closeDetail } = usePurchaseDetailTabs()
   const { tabs: ledgerTabs, closeLedger } = useSupplierLedgerTabs()
   const [pinnedPaths, setPinnedPaths] = useState<string[]>([])
@@ -51,10 +53,19 @@ export function PageTabs() {
       entries.push({ href: pathname, label: "供应商应付款明细账", icon: FileText, permission: "inventory.view" })
     }
   }
+  const jinbankuaiParent = entries.find((entry) => entry.href === "/jinbankuai/styles")
+  const isJinbankuaiDetail = Boolean(jinbankuaiParent && pathname.startsWith("/jinbankuai/styles/"))
+  if (jinbankuaiParent) {
+    const stylePaths = new Set([...openPaths.filter((path) => path.startsWith("/jinbankuai/styles/")),
+      ...(isJinbankuaiDetail ? [pathname] : [])])
+    entries.push(...[...stylePaths].map((path) => ({
+      ...jinbankuaiParent, href: path, label: jinbankuaiTitles[path] || "款详情",
+    })))
+  }
   const current = entries.find((entry) => entry.href === pathname)
   const currentPath = current?.href
   const visiblePaths = new Set(entries.map((entry) => entry.href))
-  const paths = [...new Set([...pinnedPaths, ...openPaths, ...(currentDetailId !== null || currentLedgerId !== null ? [pathname] : [])])]
+  const paths = [...new Set([...pinnedPaths, ...openPaths, ...(currentDetailId !== null || currentLedgerId !== null || isJinbankuaiDetail ? [pathname] : [])])]
     .filter((path) => visiblePaths.has(path))
 
   useEffect(() => {
@@ -130,7 +141,7 @@ export function PageTabs() {
             const entry = entries.find((item) => item.href === path)!
             const active = path === pathname
             const pinned = pinnedPaths.includes(path)
-            const isDetail = purchaseDetailId(path) !== null || supplierLedgerId(path) !== null
+            const isDetail = purchaseDetailId(path) !== null || supplierLedgerId(path) !== null || path.startsWith("/jinbankuai/styles/")
             return (
               <div
                 key={path}

@@ -4,12 +4,15 @@ import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { cn } from "@/lib/utils"
 import { listProductGoods } from "@/lib/api"
+import { STOCKING_REQUESTS } from "@/lib/jinbankuai/workspace-pages"
 import { getVisibleNavigation, isPageAccessDenied } from "@/lib/navigation"
 import { useAuth } from "@/components/auth/auth-provider"
 import { UserAvatar } from "@/components/auth/user-avatar"
 import { Button } from "@/components/ui/button"
 import { ThemeToggle } from "@/components/theme-toggle"
 import { Box, LogOut, Settings } from "lucide-react"
+
+const HIDDEN_SIDEBAR_PATHS = new Set([STOCKING_REQUESTS, "/jinbankuai/purchase-requests"])
 
 let productGoodsPrefetchStarted = false
 
@@ -32,6 +35,11 @@ export function SidebarNav() {
   const userName = user?.display_name || user?.username || "未登录用户"
   const userInitial = userName.trim().slice(0, 1).toUpperCase() || "U"
   const visibleGroups = getVisibleNavigation(user, hasPermission)
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => !HIDDEN_SIDEBAR_PATHS.has(item.href)),
+    }))
+    .filter((group) => group.items.length > 0)
 
   return (
     <aside className="fixed top-0 left-0 z-40 flex h-svh w-14 flex-col overflow-hidden rounded-r-2xl border-r border-sidebar-border bg-sidebar shadow-2xl shadow-black/10 transition-[width] md:w-56 md:rounded-r-4xl">

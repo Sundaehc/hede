@@ -487,7 +487,8 @@ export function InventoryDetailPanel({
   const [items, setItems] = useState<InventoryDetail[]>([])
   const [isLoading, setIsLoading] = useState(false)
   const [detailPage, setDetailPage] = useState(1)
-  const [detailTotal, setDetailTotal] = useState(0)
+  const [detailCount, setDetailCount] = useState<number | "error" | null>(null)
+  const detailTotal = typeof detailCount === "number" ? detailCount : 0
   const [unitPriceValues, setUnitPriceValues] = useState<string[] | null>(null)
   const [unitPriceFilterOpen, setUnitPriceFilterOpen] = useState(false)
   const [unitPriceFilterError, setUnitPriceFilterError] = useState("")
@@ -633,7 +634,7 @@ export function InventoryDetailPanel({
         return
       }
       setItems(res.items)
-      setDetailTotal(res.total)
+      setDetailCount(res.total)
       setSelectedIds((current) => {
         if (current.size === 0) return current
         const existingIds = new Set(res.items.map((item) => item.id))
@@ -643,7 +644,7 @@ export function InventoryDetailPanel({
     } catch {
       if (requestId !== detailRequestIdRef.current) return
       setItems([])
-      setDetailTotal(0)
+      setDetailCount("error")
       setSelectedIds(new Set())
     } finally {
       if (requestId === detailRequestIdRef.current) setIsLoading(false)
@@ -658,7 +659,7 @@ export function InventoryDetailPanel({
     setSelectedIds(new Set())
     setReplaceValidation(null)
     setDetailPage(1)
-    setDetailTotal(0)
+    setDetailCount(null)
     setUnitPriceValues(null)
     setUnitPriceFilterOpen(false)
     setUnitPriceFilterError("")
@@ -1409,9 +1410,23 @@ export function InventoryDetailPanel({
             >
               单据明细{documentSummary ? `（${documentSummary}）` : ""}
             </h2>
-            <p className="text-xs text-muted-foreground">单据 {record?.document_number || documentId}{detailTotal > 0 ? ` · ${firstDetailIndex}-${lastDetailIndex} / ${detailTotal} 条` : ""}</p>
+            <p className="text-xs text-muted-foreground">单据 {record?.document_number || documentId}{!isPurchaseOrder && detailTotal > 0 ? ` · ${firstDetailIndex}-${lastDetailIndex} / ${detailTotal} 条` : ""}</p>
             {isPurchaseOrder && record && <PurchaseDocumentNote key={record.id} record={record} onUpdated={canEdit ? onDocumentUpdated : undefined} />}
-            {isPurchaseOrder && <p className="mt-1 text-xs text-muted-foreground">拖动表头右边界调整列宽，双击恢复默认；尺码列同步调整。</p>}
+            {isPurchaseOrder && (
+              <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                <span role="status" className="font-medium tabular-nums text-foreground">
+                  {isLoading ? "正在读取明细行数…" : detailCount === "error" ? "明细行数读取失败" : (
+                    typeof detailCount === "number" && `共 ${detailCount} 行明细`
+                  )}
+                  {!isLoading && detailTotal > DETAIL_PAGE_SIZE && (
+                    <span className="ml-2 font-normal text-muted-foreground">
+                      当前第 {firstDetailIndex}{firstDetailIndex < lastDetailIndex ? `–${lastDetailIndex}` : ""} 行
+                    </span>
+                  )}
+                </span>
+                <span>拖动表头右边界调整列宽，双击恢复默认；尺码列同步调整。</span>
+              </div>
+            )}
           </div>
           <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">
             {detailTotal > DETAIL_PAGE_SIZE && (
@@ -1775,7 +1790,7 @@ export function InventoryDetailPanel({
               {!isLoading && items.length === 0 && (
                 <tr>
                   <td colSpan={detailColumnCount} className="px-6 py-12 text-center text-muted-foreground">
-                    {hasUnitPriceFilter ? "没有符合单价条件的明细" : "暂无明细数据"}
+                    {isPurchaseOrder && detailCount === "error" ? "明细加载失败" : hasUnitPriceFilter ? "没有符合单价条件的明细" : "暂无明细数据"}
                   </td>
                 </tr>
               )}

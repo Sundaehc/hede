@@ -30,6 +30,7 @@ backend/.us3_image_sync_manifest.json
 # Generated outputs
 /outputs/
 scripts/
+!backend/jinbankuai/scripts/
 !backend/scripts/
 backend/scripts/*
 !backend/scripts/backfill_vip_daily_detail.py

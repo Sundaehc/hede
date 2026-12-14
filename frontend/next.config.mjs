@@ -1,12 +1,17 @@
+import { createHash } from "node:crypto"
 import { PROXY_MAX_BODY_BYTES } from "./lib/upload-limits.mjs"
+
+const backendUrl = process.env.BACKEND_URL ?? "http://127.0.0.1:8137"
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   devIndicators: false,
   distDir: process.env.NEXT_DIST_DIR || ".next",
+  env: {
+    BUYER_DRAFT_SCOPE: createHash("sha256").update(process.env.JINBANKUAI_DRAFT_SCOPE ?? backendUrl).digest("hex"),
+    BUYER_DRAFT_ENVIRONMENT: process.env.JINBANKUAI_DRAFT_ENVIRONMENT ?? "当前环境",
+  },
   async rewrites() {
-    const backendUrl = process.env.BACKEND_URL ?? "http://127.0.0.1:8137"
-
     return [
       {
         source: "/api/:path*",

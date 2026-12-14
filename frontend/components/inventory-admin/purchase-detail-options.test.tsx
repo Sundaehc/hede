@@ -127,6 +127,24 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+test("shows the purchase detail total across pages, including an empty order", async () => {
+  const user = userEvent.setup()
+  detailsMock
+    .mockResolvedValueOnce({ items: [details[0]], total: 101, page: 1, page_size: 100 })
+    .mockResolvedValueOnce({ items: [details[1]], total: 101, page: 2, page_size: 100 })
+    .mockResolvedValue({ items: [], total: 0, page: 1, page_size: 100 })
+  const view = render(panel())
+  expect(await screen.findByText("共 101 行明细")).toBeVisible()
+  expect(screen.getByText("当前第 1–100 行")).toBeVisible()
+
+  await user.click(screen.getByRole("button", { name: "下一页" }))
+  expect(await screen.findByText("当前第 101 行")).toBeVisible()
+  expect(screen.getByText("共 101 行明细")).toBeVisible()
+
+  view.rerender(panel(1, { ...record, id: 43 }))
+  expect(await screen.findByText("共 0 行明细")).toBeVisible()
+})
+
 test("copies the exact purchase detail product code without selecting the row", async () => {
   const user = userEvent.setup()
   const writeText = vi.spyOn(navigator.clipboard, "writeText")

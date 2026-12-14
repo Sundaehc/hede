@@ -6,9 +6,11 @@ from fastapi import HTTPException, Request
 
 from api.feature_catalog import PAGE_FEATURES
 from domain.inventory_sources import normalize_document_type
+from jinbankuai.access_catalog import MANAGE as JINBANKUAI_MANAGE, PAGE_LABELS as JINBANKUAI_PAGES, VIEW as JINBANKUAI_VIEW
 
 
 PAGE_LABELS = {
+    **JINBANKUAI_PAGES,
     "/products": "商品信息档案",
     "/fine-table": "商品精细表",
     "/product-goods": "商品货品表",
@@ -123,6 +125,8 @@ ACCESS_LABELS = {**PAGE_LABELS, **FEATURE_LABELS}
 
 
 def page_view_permission(page: str) -> str:
+    if page in JINBANKUAI_PAGES:
+        return JINBANKUAI_MANAGE if page.rsplit("/", 1)[-1] in {"flow-settings", "operation-logs", "purchase-requests"} else JINBANKUAI_VIEW
     if page.startswith("/stock-alerts/") or page in PAGE_DEPARTMENTS:
         return "product.view"
     return PAGE_VIEW_PERMISSIONS.get(page, "inventory.view")

@@ -21,6 +21,7 @@ import {
 
 import { hasProductGoodsDepartmentAccess } from "@/lib/product-goods-access"
 import type { AuthUser } from "@/lib/types"
+import { NAV_ITEMS as JINBANKUAI_ITEMS } from "@/lib/jinbankuai/workspace-pages"
 
 export const NAV_ITEMS = [
   {
@@ -121,6 +122,14 @@ export const NAV_ITEMS = [
         permission: "inventory.view",
       },
     ],
+  },
+  {
+    section: "进",
+    items: JINBANKUAI_ITEMS.map(({ href, label }) => ({
+      href, label, icon: ClipboardList,
+      permission: ["/jinbankuai/flow-settings", "/jinbankuai/operation-logs", "/jinbankuai/purchase-requests"].includes(href)
+        ? "jinbankuai.manage" : "jinbankuai.view",
+    })),
   },
   {
     section: "存",
@@ -233,14 +242,16 @@ export function getVisibleNavigation(
 }
 
 export function isPageAccessDenied(user: AuthUser, pathname: string) {
-  if (user.role_code === "super_admin" || !user.page_access) return false
-  if (pathname === "/account-settings") return user.page_access[pathname] === "deny"
+  if (user.role_code === "super_admin") return false
+  if (pathname === "/account-settings") return user.page_access?.[pathname] === "deny"
   const page = NAV_ITEMS.flatMap((group) => group.items)
     .find((item) => pathname === item.href || pathname.startsWith(item.href + "/"))
-  if (!page || !user.page_access[page.href]) return false
-  if (user.page_access[page.href] === "deny") return true
+  if (!page || (!user.page_access?.[page.href] && !pathname.startsWith("/jinbankuai/"))) return false
   const hasPermission = (permission: string) => user.permissions?.includes("*") || user.permissions?.includes(permission) || false
-  return !getVisibleNavigation(user, hasPermission).some((group) => group.items.some((item) => item.href === page.href))
+  const visible = getVisibleNavigation(user, hasPermission).flatMap((group) => group.items)
+  if (pathname === "/jinbankuai/stocking-requests/view"
+      && visible.some((item) => item.href === "/jinbankuai/purchase-requests")) return false
+  return !visible.some((item) => item.href === page.href)
 }
 
 export function getDefaultPage(user: AuthUser) {

@@ -31,9 +31,20 @@ describe("SidebarNav management groups", () => {
 
   afterEach(cleanup)
 
+  it("hides stocking requests and purchase demand from the 进 sidebar", () => {
+    render(<SidebarNav />)
+
+    const group = screen.getByRole("heading", { name: /^进$/ }).parentElement!
+    expect(within(group).getByRole("link", { name: "商品进度" })).toBeInTheDocument()
+    expect(within(group).queryByRole("link", { name: "运营备货申请" })).not.toBeInTheDocument()
+    expect(within(group).queryByRole("link", { name: "采购需求" })).not.toBeInTheDocument()
+  })
+
   it("places stock warnings and replenishment in the dedicated 存 group", () => {
     render(<SidebarNav />)
+    const incomingGroup = screen.getByRole("heading", { name: /^进$/ }).parentElement!
     const group = screen.getByRole("heading", { name: /^存$/ }).parentElement!
+    expect(group.previousElementSibling).toBe(incomingGroup)
     expect(within(group).getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
       ["库存经营总览", "/stock-alerts/overview"],
       ["季度新品分析", "/stock-alerts/seasonal-analysis"],

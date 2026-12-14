@@ -14,6 +14,7 @@ from api.page_access import (
 from api.supplier_review_permissions import may_review_supplier_changes
 from api.routes.auth import get_current_user_from_request, requires_feishu_binding, user_has_permission
 from api.routes.feishu_offboarding import FEISHU_EVENTS_PATH
+from jinbankuai.access_catalog import PREFIX as JINBANKUAI_PREFIX
 
 
 PUBLIC_PATHS = (
@@ -141,6 +142,18 @@ async def auth_middleware(request: Request, call_next):
             {"detail": "请先绑定飞书后再使用中台功能", "code": "feishu_binding_required"},
             status_code=403, headers={"Cache-Control": "no-store"},
         )
+
+    if path.startswith(JINBANKUAI_PREFIX + "/"):
+        origin = request.headers.get("origin")
+        settings = request.app.state.settings
+        allowed_origins = getattr(settings, "frontend_origins", (settings.frontend_origin,))
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and origin and origin not in allowed_origins:
+            return JSONResponse({"detail": "请从赫德站内发起办理"}, status_code=403)
+        request.state.current_user = user
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers.add_vary_header("Cookie")
+        return response
 
     page = api_page(request) if user.get("page_access") else None
     override = page_access(user, page) if page else None
