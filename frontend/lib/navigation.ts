@@ -125,8 +125,8 @@ export const NAV_ITEMS = [
   },
   {
     section: "进",
-    items: JINBANKUAI_ITEMS.map(({ href, label }) => ({
-      href, label, icon: ClipboardList,
+    items: JINBANKUAI_ITEMS.map(({ href, label, icon }) => ({
+      href, label, icon,
       permission: ["/jinbankuai/flow-settings", "/jinbankuai/operation-logs", "/jinbankuai/purchase-requests"].includes(href)
         ? "jinbankuai.manage" : "jinbankuai.view",
     })),

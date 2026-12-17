@@ -141,7 +141,7 @@ function ReviewQueue({ initialReference, initialId }: { initialReference: string
               const title = item.is_pending_style ? "未建档" : item.style_no ?? "款号待核实"
               return (
                 <li key={id ?? `${item.style_no}-${index}`} className="grid min-w-0 grid-cols-[3.5rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2 px-4 py-3 sm:grid-cols-[3.5rem_minmax(0,1fr)_minmax(7rem,auto)_auto] sm:px-5">
-                  <ReviewPhoto url={item.image?.thumbnail_url ?? item.image?.url} original={item.image?.url} label={`${title}鞋款图片`} />
+                  <ReviewPhoto compact url={item.image?.thumbnail_url ?? item.image?.url} original={item.image?.url} label={`${title}鞋款图片`} />
                   <div className="min-w-0">
                     <p className="font-semibold [overflow-wrap:anywhere]">{title}</p>
                     <p className="text-muted-foreground text-xs [overflow-wrap:anywhere]">{id ?? "永久身份待核实"}</p>

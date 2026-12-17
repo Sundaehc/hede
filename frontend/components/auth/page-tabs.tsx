@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation"
 import { FileText, LayoutGrid, LoaderCircle, Pin, X } from "lucide-react"
 
 import { useAuth } from "@/components/auth/auth-provider"
+import { PageTabStrip, type PageTab } from "@/components/auth/page-tab-strip"
 import { getPinnedPageTabs, setPageTabPinned } from "@/lib/api"
 import { getVisibleNavigation } from "@/lib/navigation"
 import { useSessionQueryState } from "@/lib/session-query-state"
@@ -19,29 +20,30 @@ export function PageTabs() {
   const pathname = usePathname()
   const router = useRouter()
   const [openPaths, setOpenPaths] = useSessionQueryState<string[]>("workspace:manual-tabs", [])
-  const [jinbankuaiTitles] = useJinbankuaiTabTitles()
-  const { tabs: detailTabs, closeDetail } = usePurchaseDetailTabs()
-  const { tabs: ledgerTabs, closeLedger } = useSupplierLedgerTabs()
+  const [jinbankuaiTitles, setJinbankuaiTitles] = useJinbankuaiTabTitles()
+  const { tabs: detailTabs, restoreDetails, forgetDetails } = usePurchaseDetailTabs()
+  const { tabs: ledgerTabs, forgetLedgers } = useSupplierLedgerTabs()
   const [pinnedPaths, setPinnedPaths] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [loaded, setLoaded] = useState(false)
   const [savingPath, setSavingPath] = useState<string | null>(null)
   const [error, setError] = useState("")
-  const activeRef = useRef<HTMLDivElement>(null)
-  const navigationRef = useRef<HTMLElement>(null)
   const previousPathnameRef = useRef(pathname)
-  const entries = getVisibleNavigation(user, hasPermission).flatMap((group) => group.items)
+  const entries: (Omit<PageTab, "pinned"> & { permission: string })[] =
+    getVisibleNavigation(user, hasPermission).flatMap((group) => group.items)
   if (hasPermission("system.admin")) {
     entries.push({ href: "/admin/mcp-tokens", label: "MCP 令牌管理", icon: Pin, permission: "system.admin" })
   }
   const currentDetailId = purchaseDetailId(pathname)
   if (entries.some((entry) => entry.href === "/purchase-orders")) {
-    const details = [...detailTabs]
-    if (currentDetailId !== null && !details.some((tab) => tab.id === currentDetailId)) {
-      details.push({ id: currentDetailId, documentNumber: String(currentDetailId) })
+    const details = new Map(detailTabs.map((tab) => [tab.id, tab]))
+    for (const path of [...pinnedPaths, pathname]) {
+      const id = purchaseDetailId(path)
+      if (id !== null && !details.has(id)) details.set(id, { id, documentNumber: String(id) })
     }
-    entries.push(...details.map((tab) => ({
-      href: purchaseDetailPath(tab.id), label: tab.summary?.trim() || tab.documentNumber, icon: FileText, permission: "purchase.view",
+    entries.push(...Array.from(details.values(), (tab) => ({
+      href: purchaseDetailPath(tab.id), label: tab.summary?.trim() || tab.documentNumber,
+      documentNumber: tab.documentNumber, icon: FileText, permission: "purchase.view",
     })))
   }
   const currentLedgerId = supplierLedgerId(pathname)
@@ -62,16 +64,18 @@ export function PageTabs() {
       ...jinbankuaiParent, href: path, label: jinbankuaiTitles[path] || "款详情",
     })))
   }
-  const current = entries.find((entry) => entry.href === pathname)
-  const currentPath = current?.href
-  const visiblePaths = new Set(entries.map((entry) => entry.href))
+  const byPath = new Map(entries.map((entry) => [entry.href, entry]))
+  const currentPath = byPath.get(pathname)?.href
+  const pinnedSet = new Set(pinnedPaths)
   const paths = [...new Set([...pinnedPaths, ...openPaths, ...(currentDetailId !== null || currentLedgerId !== null || isJinbankuaiDetail ? [pathname] : [])])]
-    .filter((path) => visiblePaths.has(path))
+    .filter((path) => byPath.has(path))
+  const tabs = paths.map((path) => ({ ...byPath.get(path)!, pinned: pinnedSet.has(path) }))
 
   useEffect(() => {
     let cancelled = false
     getPinnedPageTabs().then((response) => {
       if (!cancelled) {
+        restoreDetails(response.purchase_details)
         setPinnedPaths(response.pinned_paths)
         setLoaded(true)
         setError("")
@@ -82,7 +86,7 @@ export function PageTabs() {
       if (!cancelled) setLoading(false)
     })
     return () => { cancelled = true }
-  }, [user?.id])
+  }, [user?.id, restoreDetails])
 
   useEffect(() => {
     if (previousPathnameRef.current === pathname) return
@@ -91,41 +95,47 @@ export function PageTabs() {
     setOpenPaths((previous) => previous.includes(currentPath) ? previous : [...previous, currentPath])
   }, [pathname, currentPath, setOpenPaths])
 
-  useEffect(() => {
-    const navigation = navigationRef.current
-    const active = activeRef.current
-    if (!navigation || !active) return
-    const navigationBounds = navigation.getBoundingClientRect()
-    const activeBounds = active.getBoundingClientRect()
-    if (activeBounds.left < navigationBounds.left) navigation.scrollLeft += activeBounds.left - navigationBounds.left
-    else if (activeBounds.right > navigationBounds.right) navigation.scrollLeft += activeBounds.right - navigationBounds.right
-  }, [pathname, pinnedPaths, openPaths, detailTabs.length, ledgerTabs.length])
-
   async function togglePin(path: string) {
     if (!loaded || loading || savingPath) return
     setSavingPath(path)
     setError("")
     try {
       const response = await setPageTabPinned(path, !pinnedPaths.includes(path))
+      restoreDetails(response.purchase_details)
       setOpenPaths((previous) => previous.includes(path) ? previous : [...previous, path])
       setPinnedPaths(response.pinned_paths)
-    } catch {
-      setError("固定标签保存失败，请重试")
+    } catch (reason) {
+      const status = reason instanceof Error && "status" in reason ? reason.status : null
+      if (purchaseDetailId(path) !== null && status === 404) {
+        setError("这张采购单不存在或已移入回收站，无法固定")
+      } else if (purchaseDetailId(path) !== null && status === 403) {
+        setError("当前账户没有这张采购单的查看权限，无法固定")
+      } else {
+        setError("固定标签保存失败，请重试")
+      }
     } finally {
       setSavingPath(null)
     }
   }
 
+  function removeTabs(closing: Set<string>) {
+    if (!closing.size) return
+    if (detailTabs.some((tab) => closing.has(purchaseDetailPath(tab.id)))) forgetDetails(closing)
+    if (ledgerTabs.some((tab) => closing.has(supplierLedgerPath(tab.id)))) forgetLedgers(closing)
+    if (Object.keys(jinbankuaiTitles).some((path) => closing.has(path))) {
+      setJinbankuaiTitles((titles) => Object.fromEntries(Object.entries(titles).filter(([path]) => !closing.has(path))))
+    }
+    setOpenPaths((previous) => previous.filter((path) => !closing.has(path)))
+  }
+
   function closeTab(path: string) {
-    if (pinnedPaths.includes(path)) return
+    if (pinnedSet.has(path) || path === savingPath) return
     const index = paths.indexOf(path)
     const remaining = paths.filter((item) => item !== path)
     const destination = remaining[Math.max(0, index - 1)]
     const detailId = purchaseDetailId(path)
-    if (detailId !== null) closeDetail(detailId)
     const ledgerId = supplierLedgerId(path)
-    if (ledgerId !== null) closeLedger(ledgerId)
-    setOpenPaths((previous) => previous.filter((item) => item !== path))
+    removeTabs(new Set([path]))
     if (path === pathname && (destination || detailId !== null || ledgerId !== null)) router.push(destination || (ledgerId !== null ? "/suppliers" : "/purchase-orders"), { scroll: false })
   }
 
@@ -136,18 +146,23 @@ export function PageTabs() {
           <LayoutGrid aria-hidden="true" className="size-3.5 text-muted-foreground/65" strokeWidth={1.7} />
           <span className="hidden sm:inline">赫德欢迎您</span>
         </div>
-        <nav ref={navigationRef} aria-label="页面标签" className="flex h-full min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {paths.map((path) => {
-            const entry = entries.find((item) => item.href === path)!
+        <PageTabStrip
+          tabs={tabs}
+          pathname={pathname}
+          savingPath={savingPath}
+          onSelect={(path) => router.push(path, { scroll: false })}
+          onClose={closeTab}
+          onCloseOthers={() => removeTabs(new Set(paths.filter((path) => path !== pathname && !pinnedSet.has(path) && path !== savingPath)))}
+        >
+          {tabs.map((entry) => {
+            const { href: path, pinned } = entry
             const active = path === pathname
-            const pinned = pinnedPaths.includes(path)
-            const isDetail = purchaseDetailId(path) !== null || supplierLedgerId(path) !== null || path.startsWith("/jinbankuai/styles/")
+            const canPin = supplierLedgerId(path) === null && !path.startsWith("/jinbankuai/styles/")
             return (
               <div
                 key={path}
-                ref={active ? activeRef : undefined}
                 className={cn(
-                  "group relative flex h-8 shrink-0 items-center rounded-lg border transition-[background-color,border-color,box-shadow] duration-150 motion-reduce:transition-none",
+                  "group relative flex h-8 max-w-[calc(100vw-10rem)] shrink-0 items-center rounded-lg border transition-[background-color,border-color,box-shadow] duration-150 motion-reduce:transition-none sm:max-w-none",
                   active
                     ? "border-sky-200/80 bg-sky-50 text-sky-700 shadow-xs dark:border-sky-400/25 dark:bg-sky-400/10 dark:text-sky-300"
                     : "border-transparent text-muted-foreground hover:border-border/60 hover:bg-muted/70 hover:text-foreground"
@@ -165,7 +180,7 @@ export function PageTabs() {
                   <span className="max-w-36 truncate">{entry.label}</span>
                 </Link>
                 <div className="flex shrink-0 items-center gap-0.5 pr-1">
-                  {!isDetail && <button
+                  {canPin && <button
                     type="button"
                     aria-label={`${pinned ? "取消固定" : "固定"}${entry.label}`}
                     aria-pressed={pinned}
@@ -198,9 +213,16 @@ export function PageTabs() {
               </div>
             )
           })}
-        </nav>
+        </PageTabStrip>
       </div>
-      {error && <p role="alert" className="absolute inset-x-0 top-full border-b border-destructive/20 bg-background px-4 py-2 text-xs text-destructive shadow-sm">{error}</p>}
+      {error && (
+        <div role="alert" className="absolute inset-x-0 top-full flex items-center justify-between border-b border-destructive/20 bg-background px-4 py-2 text-xs text-destructive shadow-sm">
+          {error}
+          <button type="button" aria-label="关闭提示" onClick={() => setError("")} className="rounded p-1 hover:bg-destructive/10">
+            <X className="size-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
     </header>
   )
 }

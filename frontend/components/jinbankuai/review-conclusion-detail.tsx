@@ -3,6 +3,7 @@
 import { ZoomableImage } from "@/components/jinbankuai/ui/zoomable-image"
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
+import { ImageIcon, ImageOff } from "lucide-react"
 import Link from "next/link"
 import { useAuthSession } from "@/components/jinbankuai/auth-session"
 import { OwnerBadge, OwnerBadges } from "@/components/jinbankuai/owner-badges"
@@ -25,6 +26,7 @@ import {
 } from "@/lib/jinbankuai/review-conclusions"
 import { showRecordTime } from "@/lib/jinbankuai/style-detail"
 import { useReadResult } from "@/lib/jinbankuai/use-read-result"
+import { cn } from "@/lib/utils"
 
 const decisionLabel = { pass: "通过", reject: "未通过" }
 const statusColor: Record<ReviewStatus, string> = {
@@ -44,14 +46,37 @@ function photoUrl(url: string | null | undefined) {
   return undefined
 }
 
-export function ReviewPhoto({ url, original, label }: { url?: string | null; original?: string | null; label: string }) {
+export function ReviewPhoto({ url, original, label, compact = false }: {
+  url?: string | null; original?: string | null; label: string; compact?: boolean
+}) {
   const [failed, setFailed] = useState<string[]>([])
   const src = [photoUrl(url), photoUrl(original)].find((value) => value && !failed.includes(value))
+  const frame = "aspect-square w-full overflow-hidden rounded-lg"
+
+  if (src) {
+    return (
+      <div className={cn(frame, "bg-muted")}>
+        <ZoomableImage key={src} src={src} previewSrc={photoUrl(original)} alt={label} loading="lazy" className="block size-full object-contain" onError={() => setFailed((values) => [...values, src])} />
+      </div>
+    )
+  }
+
+  const unavailable = failed.length > 0
+  const PlaceholderIcon = unavailable ? ImageOff : ImageIcon
+  const status = unavailable ? "图片不可用" : "暂无图片"
   return (
-    <div className="bg-muted text-muted-foreground flex aspect-square w-full items-center justify-center overflow-hidden rounded-lg text-xs">
-      {src
-        ? <ZoomableImage key={src} src={src} previewSrc={photoUrl(original)} alt={label} loading="lazy" className="size-full object-contain" onError={() => setFailed((values) => [...values, src])} />
-        : <span>{failed.length ? "图片不可用" : "暂无图片"}</span>}
+    <div
+      role="img"
+      aria-label={`${label}，${status}`}
+      title={status}
+      className={cn(
+        frame,
+        "border-border bg-muted/40 text-muted-foreground flex flex-col items-center justify-center border border-dashed",
+        compact ? "gap-1 text-[10px] leading-none" : "gap-1.5 text-xs",
+      )}
+    >
+      <PlaceholderIcon aria-hidden="true" className={compact ? "size-[18px]" : "size-6"} strokeWidth={1.5} />
+      <span aria-hidden="true" className="whitespace-nowrap">{compact && unavailable ? "加载失败" : status}</span>
     </div>
   )
 }

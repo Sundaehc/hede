@@ -35,7 +35,7 @@ import { DatePicker } from "@/components/ui/date-picker"
 import { Label } from "@/components/ui/label"
 import { Select } from "@/components/ui/select"
 import { listInventoryPrintLabels } from "@/lib/api"
-import { getPurchasePrintToday } from "@/lib/purchase-print-date"
+import { FIELD_LABELS, HIDE_SMILEY_COLOR_SUFFIX, PURCHASE_PRINT_FIELD_OPTIONS, resolvePurchasePrintElementText } from "@/lib/purchase-label-text"
 import { createPurchaseBarcodeLayout, getLocalLabelElementBounds, getPurchaseBarcodeData, PURCHASE_EAN_FONT_FAMILY, type PurchaseBarcodeFormat } from "@/lib/purchase-label-barcode"
 import type {
   InventoryPrintLabel,
@@ -53,27 +53,7 @@ const MAX_PAPER_DIMENSION = 300
 const EDITOR_FONT_SCALE_BASE = 0.44097
 const MIN_AUTO_FIT_FONT_SIZE = 5
 
-export const PURCHASE_PRINT_FIELD_OPTIONS: Array<{
-  value: PurchasePrintTemplateField
-  label: string
-}> = [
-  { value: "product_code", label: "货号" },
-  { value: "size_name", label: "尺码" },
-  { value: "brand_name", label: "品牌" },
-  { value: "product_level", label: "等级" },
-  { value: "color_name", label: "颜色" },
-  { value: "upper_material", label: "帮面材质" },
-  { value: "product_name", label: "品名" },
-  { value: "execution_standard", label: "执行标准" },
-  { value: "origin", label: "产地" },
-  { value: "production_date", label: "生产日期" },
-  { value: "barcode", label: "条形码" },
-  { value: "international_code", label: "国际码（EAN-13）" },
-]
-
-const FIELD_LABELS = Object.fromEntries(
-  PURCHASE_PRINT_FIELD_OPTIONS.map((option) => [option.value, option.label]),
-) as Record<PurchasePrintTemplateField, string>
+export { PURCHASE_PRINT_FIELD_OPTIONS, resolvePurchasePrintElementText }
 
 export const DEFAULT_PURCHASE_PRINT_TEMPLATE: PurchasePrintTemplateConfig = {
   version: 6,
@@ -125,17 +105,6 @@ function formatPaperDimension(value: number) {
   return (value / 10).toFixed(2)
 }
 
-export function resolvePurchasePrintElementText(
-  element: PurchasePrintTemplateElement,
-  data: InventoryPrintLabel,
-) {
-  const customLevel = element.field === "product_level" ? element.text.trim() : ""
-  const value = element.field === "production_date"
-    ? data.production_date || getPurchasePrintToday()
-    : customLevel || (element.field ? String(data[element.field] ?? "") : element.text)
-  if (!element.field || !element.show_label) return value || "-"
-  return `${element.label || FIELD_LABELS[element.field]}：${value || "-"}`
-}
 
 function Barcode({ value, width, height, border, format }: {
   value: string
@@ -1165,6 +1134,23 @@ function PurchasePrintTemplateEditorDialog({
                       <Label htmlFor="print-element-label">字段标题</Label>
                       <Input id="print-element-label" value={selected.label} onChange={(event) => updateSelected({ label: event.target.value })} />
                     </div>
+                  )}
+                  {selected.kind === "text" && selected.field === "size_name" && (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="print-element-size-format">尺码格式</Label>
+                      <Select id="print-element-size-format" value={selected.text} onChange={(event) => updateSelected({ text: event.target.value })}>
+                        <option value="">原始尺码</option>
+                        <option value="EUR">EUR（欧码）</option>
+                        <option value="CHN">CHN（毫米）</option>
+                      </Select>
+                    </div>
+                  )}
+                  {selected.kind === "text" && selected.field === "color_name" && (
+                    <label className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={selected.text === HIDE_SMILEY_COLOR_SUFFIX}
+                        onChange={(event) => updateSelected({ text: event.target.checked ? HIDE_SMILEY_COLOR_SUFFIX : "" })} />
+                      隐藏颜色末尾的“（笑脸）”
+                    </label>
                   )}
                   {selected.kind === "text" && selected.field === "product_level" && (
                     <div className="space-y-1.5">

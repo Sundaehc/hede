@@ -9,6 +9,7 @@ import ipaddress
 import json
 import logging
 from logging.handlers import RotatingFileHandler
+from math import isclose
 import os
 from pathlib import Path
 import re
@@ -23,12 +24,13 @@ from urllib.parse import urlsplit
 
 DEFAULT_PRINTER_NAME = "TSCTTP-244 Pro"
 DEFAULT_PORT = 18120
-LABEL_WIDTH_MM = 80.0
-LABEL_HEIGHT_MM = 60.0
-LABEL_WIDTH_DOTS = 640
-LABEL_HEIGHT_DOTS = 480
+LABEL_WIDTH_MM = 80
+LABEL_HEIGHTS_MM = (50, 60)
+DOTS_PER_MM = 8
+LABEL_WIDTH_DOTS = LABEL_WIDTH_MM * DOTS_PER_MM
 LABEL_ROW_BYTES = LABEL_WIDTH_DOTS // 8
-LABEL_BITMAP_BYTES = LABEL_ROW_BYTES * LABEL_HEIGHT_DOTS
+LABEL_HEIGHT_BY_BYTES = {LABEL_ROW_BYTES * h * DOTS_PER_MM: h for h in LABEL_HEIGHTS_MM}
+LABEL_BITMAP_BYTES = LABEL_ROW_BYTES * 60 * DOTS_PER_MM
 DEFAULT_ALLOWED_ORIGINS = (
     "https://platform.hedespace.com",
     "http://127.0.0.1:3001",
@@ -341,8 +343,11 @@ def decode_label_bitmaps(payload: Any) -> list[bytes]:
         raise ValueError("请求内容必须是 JSON 对象")
     paper_width = _number(payload.get("paper_width_mm"), "paper_width_mm")
     paper_height = _number(payload.get("paper_height_mm"), "paper_height_mm")
-    if abs(paper_width - LABEL_WIDTH_MM) > 0.01 or abs(paper_height - LABEL_HEIGHT_MM) > 0.01:
-        raise ValueError("打印服务当前仅支持 80×60 mm 鞋盒标签")
+    height_mm = next((h for h in LABEL_HEIGHTS_MM if isclose(paper_height, h, abs_tol=0.01)), None)
+    if height_mm is None or not isclose(paper_width, LABEL_WIDTH_MM, abs_tol=0.01):
+        raise ValueError("打印服务支持 80×50 mm 和 80×60 mm 鞋盒标签")
+    height_dots = height_mm * DOTS_PER_MM
+    bitmap_bytes = LABEL_ROW_BYTES * height_dots
 
     labels = payload.get("labels")
     if not isinstance(labels, list) or not labels:
@@ -352,8 +357,8 @@ def decode_label_bitmaps(payload: Any) -> list[bytes]:
     for index, label in enumerate(labels, start=1):
         if not isinstance(label, dict):
             raise ValueError(f"第 {index} 张标签格式不正确")
-        if label.get("width") != LABEL_WIDTH_DOTS or label.get("height") != LABEL_HEIGHT_DOTS:
-            raise ValueError(f"第 {index} 张标签必须是 640×480 点阵")
+        if label.get("width") != LABEL_WIDTH_DOTS or label.get("height") != height_dots:
+            raise ValueError(f"第 {index} 张标签必须是 {LABEL_WIDTH_DOTS}×{height_dots} 点阵")
         encoded = label.get("data_base64")
         if not isinstance(encoded, str) or not encoded:
             raise ValueError(f"第 {index} 张标签没有点阵数据")
@@ -361,9 +366,9 @@ def decode_label_bitmaps(payload: Any) -> list[bytes]:
             bitmap = base64.b64decode(encoded, validate=True)
         except (binascii.Error, ValueError) as exc:
             raise ValueError(f"第 {index} 张标签的点阵编码无效") from exc
-        if len(bitmap) != LABEL_BITMAP_BYTES:
+        if len(bitmap) != bitmap_bytes:
             raise ValueError(
-                f"第 {index} 张标签点阵长度不正确，应为 {LABEL_BITMAP_BYTES} 字节"
+                f"第 {index} 张标签点阵长度不正确，应为 {bitmap_bytes} 字节"
             )
         decoded_labels.append(bitmap)
     return decoded_labels
@@ -381,18 +386,23 @@ def build_tspl_job(
     invert_bitmap: bool = True,
 ) -> bytes:
     commands: list[bytes] = []
+    if not bitmaps:
+        return b""
+    height_mm = LABEL_HEIGHT_BY_BYTES.get(len(bitmaps[0]))
+    if height_mm is None:
+        raise ValueError("标签点阵长度不正确")
     for bitmap in bitmaps:
-        if len(bitmap) != LABEL_BITMAP_BYTES:
+        if len(bitmap) != len(bitmaps[0]):
             raise ValueError("标签点阵长度不正确")
         printer_bitmap = bytes(value ^ 0xFF for value in bitmap) if invert_bitmap else bitmap
         commands.extend(
             [
-                b"SIZE 80 mm,60 mm\r\n",
+                f"SIZE {LABEL_WIDTH_MM} mm,{height_mm} mm\r\n".encode("ascii"),
                 f"GAP {_format_mm(gap_mm)} mm,0 mm\r\n".encode("ascii"),
                 f"DIRECTION {direction}\r\n".encode("ascii"),
                 b"REFERENCE 0,0\r\n",
                 b"CLS\r\n",
-                b"BITMAP 0,0,80,480,0,",
+                f"BITMAP 0,0,{LABEL_ROW_BYTES},{height_mm * DOTS_PER_MM},0,".encode("ascii"),
                 printer_bitmap,
                 b"\r\nPRINT 1,1\r\n",
             ]
@@ -763,7 +773,7 @@ class PrintAgentServer(ThreadingHTTPServer):
 class PrintAgentHandler(BaseHTTPRequestHandler):
     server: PrintAgentServer
     protocol_version = "HTTP/1.1"
-    server_version = "HedePrintAgent/1.11"
+    server_version = "HedePrintAgent/1.12"
 
     def _origin(self) -> str | None:
         return self.headers.get("Origin")
@@ -858,7 +868,8 @@ class PrintAgentHandler(BaseHTTPRequestHandler):
                 "printer": resolved_printer,
                 "configured_printer": self.server.config.printer_name,
                 "status": "ready",
-                "capabilities": ["cancel_print_job", "paced_print", "tray_status"],
+                "capabilities": ["cancel_print_job", "paced_print", "tray_status", "label_80x50"],
+                "paper_sizes_mm": [[LABEL_WIDTH_MM, h] for h in LABEL_HEIGHTS_MM],
             },
         )
 
@@ -1085,7 +1096,7 @@ class WindowsServiceHost:
             config = load_config()
             self._server = create_server(config)
             logger.info(
-                "服务启动，打印机=%s，地址=127.0.0.1:%s，标签=80x60mm，间隙=%smm，反色=%s",
+                "服务启动，打印机=%s，地址=127.0.0.1:%s，标签=80x50/80x60mm，间隙=%smm，反色=%s",
                 config.printer_name,
                 config.port,
                 _format_mm(config.gap_mm),
@@ -1127,7 +1138,7 @@ def run_console() -> None:
 
     logger.info("Hede 本机打印服务")
     logger.info("打印机：%s", config.printer_name)
-    logger.info("标签：80×60 mm，间隙：%s mm", _format_mm(config.gap_mm))
+    logger.info("标签：80×50 / 80×60 mm，间隙：%s mm", _format_mm(config.gap_mm))
     logger.info("地址：http://127.0.0.1:%s", config.port)
     server = create_server(config)
     try:

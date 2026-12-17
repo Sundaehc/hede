@@ -64,9 +64,10 @@ def test_fixed_tab_table_can_be_added_to_existing_accounts_without_rewriting_the
 class TabRepository:
     def __init__(self):
         self.pins = {1: [], 2: ["/inventory"]}
+        self.user = {"id": 1, "permissions": []}
 
     def get_user_by_session(self, token):
-        return {"id": 1, "permissions": []} if token == "valid-session" else None
+        return self.user if token == "valid-session" else None
 
     def list_pinned_page_tabs(self, user_id):
         return self.pins[user_id]
@@ -106,7 +107,12 @@ def test_fixed_tab_api_only_mutates_the_logged_in_account(tab_client):
     assert repository.pins[2] == ["/inventory"]
 
 
-@pytest.mark.parametrize("page_path", ["https://example.com", "//example.com", "/login", "/products?sku=secret", "/unknown"])
+@pytest.mark.parametrize("page_path", [
+    "https://example.com", "//example.com", "/login", "/products?sku=secret", "/unknown",
+    "/purchase-orders/0", "/purchase-orders/-1", "/purchase-orders/01", "/purchase-orders/42?query=1",
+    "/purchase-orders/42/", "/purchase-orders/42#extra", "/purchase-orders/9007199254740992",
+    "/purchase-orders/1/../../admin", "/purchase-orders/invalid",
+])
 def test_fixed_tab_api_rejects_unknown_or_external_pages(tab_client, page_path):
     client, repository = tab_client
     client.cookies.set("hede_session", "valid-session")
@@ -119,3 +125,59 @@ def test_fixed_tab_api_rejects_user_id_in_payload(tab_client):
     client.cookies.set("hede_session", "valid-session")
     assert client.put("/auth/me/page-tabs", json={"page_path": "/products", "user_id": 2}).status_code == 422
     assert repository.pins == {1: [], 2: ["/inventory"]}
+
+
+class PurchaseRecords:
+    def __init__(self):
+        self.rows = {
+            42: {"id": 42, "document_type": "进货订单", "document_number": "PO-42", "summary": "秋冬补货", "amount": 100},
+            43: {"id": 43, "document_type": "进货订单", "document_number": "PO-43", "summary": None},
+            44: {"id": 44, "document_type": "销售单", "summary": "非采购单"},
+        }
+
+    def get_record(self, record_id):
+        return self.rows.get(record_id)
+
+    def get_records_by_ids(self, ids):
+        return [self.rows[i] for i in ids if i in self.rows]
+
+
+def test_pinned_orders_restore_current_titles_in_pin_order_and_exclude_deleted_documents(tab_client):
+    client, repository = tab_client
+    client.cookies.set("hede_session", "valid-session")
+    client.app.state.inventory_repository = records = PurchaseRecords()
+    repository.user["permissions"] = ["purchase.view"]
+    url = "/auth/me/page-tabs"
+    for path in ["/purchase-orders/43", "/products", "/purchase-orders/42", "/purchase-orders/43"]:
+        assert client.put(url, json={"page_path": path}).status_code == 200
+    records.rows[42]["summary"] = "修改后的摘要"
+    assert client.get(url).json() == {
+        "pinned_paths": ["/purchase-orders/43", "/products", "/purchase-orders/42"],
+        "purchase_details": [
+            {"id": 43, "document_number": "PO-43", "summary": ""},
+            {"id": 42, "document_number": "PO-42", "summary": "修改后的摘要"},
+        ],
+    }
+    del records.rows[42]
+    assert client.get(url).json()["pinned_paths"] == ["/purchase-orders/43", "/products"]
+    assert client.request("DELETE", url, json={"page_path": "/purchase-orders/43"}).json()["pinned_paths"] == ["/products"]
+    assert repository.pins[2] == ["/inventory"]
+
+
+def test_pinned_order_access_honors_explicit_grants_denials_and_document_type(tab_client):
+    client, repository = tab_client
+    client.cookies.set("hede_session", "valid-session")
+    client.app.state.inventory_repository = PurchaseRecords()
+    url = "/auth/me/page-tabs"
+    path = {"page_path": "/purchase-orders/42"}
+    assert client.put(url, json=path).status_code == 403
+    repository.user["page_access"] = {"/purchase-orders": "allow"}
+    for record_id in [44, 99]:
+        assert client.put(url, json={"page_path": f"/purchase-orders/{record_id}"}).status_code == 404
+    assert repository.pins[1] == []
+    assert client.put(url, json=path).status_code == 200
+    repository.user.update(permissions=["purchase.view"], page_access={"/purchase-orders": "deny"})
+    assert client.get(url).json() == {"pinned_paths": [], "purchase_details": []}
+    assert client.put(url, json=path).status_code == 403
+    assert client.put(url, json={"page_path": "/products"}).json() == {"pinned_paths": ["/products"], "purchase_details": []}
+    assert client.request("DELETE", url, json=path).json() == {"pinned_paths": ["/products"]}

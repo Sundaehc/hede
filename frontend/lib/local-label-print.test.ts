@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { cancelLabelsWithLocalAgent, packMonochromePixels, printLabelsWithLocalAgent, renderLocalLabelBitmap } from "@/lib/local-label-print"
 import { DEFAULT_PURCHASE_PRINT_TEMPLATE } from "@/components/inventory-admin/purchase-print-template-editor"
+import { createSmileyLabelTemplate } from "@/lib/smiley-label-templates"
 import type { InventoryPrintLabel, PurchasePrintTemplateConfig } from "@/lib/api"
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
@@ -23,14 +24,14 @@ describe("local EAN-13 label printing", () => {
       fillStyle: "#000", font: "", textAlign: "", textBaseline: "",
       save: vi.fn(), restore: vi.fn(), beginPath: vi.fn(), rect: vi.fn(), clip: vi.fn(),
       fillRect(x: number, y: number, width: number, height: number) { fills.push({ color: this.fillStyle, x, y, width, height }) },
-      fillText: vi.fn(),
+      fillText: vi.fn(), strokeRect: vi.fn(),
       measureText: (text: string) => ({ width: text.length * 8 }),
-      getImageData: () => {
-        const pixels = new Uint8ClampedArray(640 * 480 * 4).fill(255)
+      getImageData: (_x: number, _y: number, width: number, height: number) => {
+        const pixels = new Uint8ClampedArray(width * height * 4).fill(255)
         for (const rect of fills.filter((fill) => fill.color === "#000")) {
           for (let y = rect.y; y < rect.y + rect.height; y += 1) {
             for (let x = rect.x; x < rect.x + rect.width; x += 1) {
-              const offset = (y * 640 + x) * 4
+              const offset = (y * width + x) * 4
               pixels[offset] = pixels[offset + 1] = pixels[offset + 2] = 0
             }
           }
@@ -41,6 +42,34 @@ describe("local EAN-13 label printing", () => {
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as CanvasRenderingContext2D)
     return context
   }
+
+  it.each([50, 60] as const)("sends the Smiley 80×%i label at 8 dots/mm with both sizes and the original barcode", async (height) => {
+    const context = mockCanvas()
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, printed: 1 })))
+    vi.stubGlobal("fetch", fetchMock)
+    const data = {
+      ...label, brand: "smiley", brand_name: "SMILEY", color_name: "米色（笑脸）",
+      product_code: "6362022590600", size_name: "36", barcode: "636202259060036",
+    }
+    await printLabelsWithLocalAgent([data], createSmileyLabelTemplate(height), { requestId: "a".repeat(32) })
+    const payload = JSON.parse(fetchMock.mock.calls[0][1].body)
+    expect(payload).toMatchObject({
+      paper_width_mm: 80, paper_height_mm: height, labels: [{ width: 640, height: height * 8 }],
+    })
+    expect(window.atob(payload.labels[0].data_base64)).toHaveLength(80 * height * 8)
+    expect(context.strokeRect).toHaveBeenLastCalledWith(13, 13, 614, height * 8 - 26)
+    expect(context.fillText.mock.calls.map(([text]) => text)).toEqual(expect.arrayContaining([
+      "品牌：SMILEY", "EUR", "CHN", "36", "230", "颜　　色：米色", data.barcode, "（内部使用）",
+    ]))
+  })
+
+  it("prompts for an agent upgrade without retrying short labels on 60 mm paper", async () => {
+    mockCanvas()
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: "打印服务当前仅支持 80×60 mm 鞋盒标签" }), { status: 400 }))
+    vi.stubGlobal("fetch", fetchMock)
+    await expect(printLabelsWithLocalAgent([label], createSmileyLabelTemplate(50))).rejects.toThrow("1.12")
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
 
   it("rasterizes the international code into the agent bitmap with readable digits and EAN guards", async () => {
     const context = mockCanvas()

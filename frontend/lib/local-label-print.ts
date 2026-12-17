@@ -1,4 +1,4 @@
-import { resolvePurchasePrintElementText } from "@/components/inventory-admin/purchase-print-template-editor"
+import { resolvePurchasePrintElementText } from "@/lib/purchase-label-text"
 import type {
   InventoryPrintLabel,
   PurchasePrintTemplateConfig,
@@ -8,14 +8,11 @@ import {
   createPurchaseBarcodeLayout,
   getPurchaseBarcodeData,
   getLocalLabelElementBounds,
-  LOCAL_LABEL_HEIGHT_PX as LABEL_HEIGHT_PX,
-  LOCAL_LABEL_WIDTH_PX as LABEL_WIDTH_PX,
+  getLocalLabelSize,
   PURCHASE_EAN_FONT_FAMILY,
   type PurchaseBarcodeFormat,
 } from "@/lib/purchase-label-barcode"
 
-const LABEL_WIDTH_MM = 80
-const LABEL_HEIGHT_MM = 60
 const PRINTER_DPI = 203
 const MIN_FONT_SIZE_PT = 5
 const PRINT_AGENT_URL = (
@@ -303,8 +300,9 @@ export async function renderLocalLabelBitmap(
 ): Promise<LocalLabelBitmap> {
   await document.fonts?.ready
   const canvas = document.createElement("canvas")
-  canvas.width = LABEL_WIDTH_PX
-  canvas.height = LABEL_HEIGHT_PX
+  const { widthPx, heightPx } = getLocalLabelSize(config)
+  canvas.width = widthPx
+  canvas.height = heightPx
   const context = canvas.getContext("2d", { willReadFrequently: true })
   if (!context) throw new LocalLabelPrintError("当前浏览器无法生成标签位图")
 
@@ -313,11 +311,11 @@ export async function renderLocalLabelBitmap(
   config.elements.forEach((element) => drawTemplateElement(context, config, element, data))
   if (config.show_outer_border) {
     const border = config.outer_border
-    const x = border.x / config.paper_width_mm * LABEL_WIDTH_PX
-    const y = border.y / config.paper_height_mm * LABEL_HEIGHT_PX
-    const width = border.width / config.paper_width_mm * LABEL_WIDTH_PX
-    const height = border.height / config.paper_height_mm * LABEL_HEIGHT_PX
-    const lineWidth = Math.max(1, border.line_width / config.paper_width_mm * LABEL_WIDTH_PX)
+    const x = border.x / config.paper_width_mm * widthPx
+    const y = border.y / config.paper_height_mm * heightPx
+    const width = border.width / config.paper_width_mm * widthPx
+    const height = border.height / config.paper_height_mm * heightPx
+    const lineWidth = Math.max(1, border.line_width / config.paper_width_mm * widthPx)
     const inset = lineWidth / 2
     context.strokeStyle = "#000"
     context.lineWidth = lineWidth
@@ -329,11 +327,11 @@ export async function renderLocalLabelBitmap(
     )
   }
 
-  const image = context.getImageData(0, 0, LABEL_WIDTH_PX, LABEL_HEIGHT_PX)
+  const image = context.getImageData(0, 0, widthPx, heightPx)
   return {
-    width: LABEL_WIDTH_PX,
-    height: LABEL_HEIGHT_PX,
-    data_base64: bytesToBase64(packMonochromePixels(image.data, LABEL_WIDTH_PX, LABEL_HEIGHT_PX)),
+    width: widthPx,
+    height: heightPx,
+    data_base64: bytesToBase64(packMonochromePixels(image.data, widthPx, heightPx)),
   }
 }
 
@@ -354,6 +352,7 @@ export async function printLabelsWithLocalAgent(
 ): Promise<LocalLabelPrintResult> {
   signal?.throwIfAborted()
   const bitmaps: LocalLabelBitmap[] = []
+  const { widthMm, heightMm } = getLocalLabelSize(config)
   for (let index = 0; index < labels.length; index += 1) {
     signal?.throwIfAborted()
     bitmaps.push(await renderLocalLabelBitmap(labels[index], config))
@@ -374,8 +373,8 @@ export async function printLabelsWithLocalAgent(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        paper_width_mm: LABEL_WIDTH_MM,
-        paper_height_mm: LABEL_HEIGHT_MM,
+        paper_width_mm: widthMm,
+        paper_height_mm: heightMm,
         labels: bitmaps,
         request_id: requestId,
       }),
@@ -384,7 +383,13 @@ export async function printLabelsWithLocalAgent(
     if (requestId && response.status === 404) {
       throw new LocalLabelPrintError("请先在打印电脑更新 Hede 打印服务至 1.2，再重新打印。")
     }
-    if (!response.ok) throw new LocalLabelPrintError(await readPrintAgentError(response))
+    if (!response.ok) {
+      const error = await readPrintAgentError(response)
+      if (heightMm === 50 && error.includes("仅支持 80×60")) {
+        throw new LocalLabelPrintError("80×50 mm 标签需要 Hede 打印服务 1.12 或更高版本，请在打印电脑升级后重试。")
+      }
+      throw new LocalLabelPrintError(error)
+    }
     return await response.json() as LocalLabelPrintResult
   } catch (error) {
     signal?.throwIfAborted()

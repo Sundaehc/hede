@@ -2,8 +2,19 @@ import JsBarcode from "jsbarcode"
 
 import type { InventoryPrintLabel, PurchasePrintTemplateConfig, PurchasePrintTemplateElement } from "@/lib/api"
 
-export const LOCAL_LABEL_WIDTH_PX = 640
-export const LOCAL_LABEL_HEIGHT_PX = 480
+const DOTS_PER_MM = 8
+const LOCAL_LABEL_WIDTH_MM = 80
+
+export function getLocalLabelSize(config: PurchasePrintTemplateConfig) {
+  // Preserve the existing 80×60 output for custom layouts without a matching paper size.
+  const heightMm = config.paper_width_mm === LOCAL_LABEL_WIDTH_MM && config.paper_height_mm === 50 ? 50 : 60
+  return {
+    widthMm: LOCAL_LABEL_WIDTH_MM,
+    heightMm,
+    widthPx: LOCAL_LABEL_WIDTH_MM * DOTS_PER_MM,
+    heightPx: heightMm * DOTS_PER_MM,
+  }
+}
 
 const MIN_MODULE_WIDTH_PX = 2
 const QUIET_ZONE_MODULES = 10
@@ -31,11 +42,12 @@ export function getLocalLabelElementBounds(
   config: PurchasePrintTemplateConfig,
   element: PurchasePrintTemplateElement,
 ) {
+  const { widthPx, heightPx } = getLocalLabelSize(config)
   return {
-    x: Math.round(element.x / config.paper_width_mm * LOCAL_LABEL_WIDTH_PX),
-    y: Math.round(element.y / config.paper_height_mm * LOCAL_LABEL_HEIGHT_PX),
-    width: Math.max(1, Math.round(element.width / config.paper_width_mm * LOCAL_LABEL_WIDTH_PX)),
-    height: Math.max(1, Math.round(element.height / config.paper_height_mm * LOCAL_LABEL_HEIGHT_PX)),
+    x: Math.round(element.x / config.paper_width_mm * widthPx),
+    y: Math.round(element.y / config.paper_height_mm * heightPx),
+    width: Math.max(1, Math.round(element.width / config.paper_width_mm * widthPx)),
+    height: Math.max(1, Math.round(element.height / config.paper_height_mm * heightPx)),
   }
 }
 

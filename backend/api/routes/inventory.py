@@ -2421,7 +2421,7 @@ def _build_purchase_order_import_template() -> Workbook:
     ]
     worksheet.append(headers)
     worksheet.append([
-        "说明：供应商必须与供应商管理中的完整名称完全一致（括号、大小写须一致），不匹配时整份文件不导入，也不会自动新增供应商。日期、收货仓库（选填）、单据类型和采购单备注均相同的记录会追加到同一张采购单；任一项不同则新建采购单。商品编码请填写带颜色和尺码的完整商品编码，系统导入时会自动拆解并匹配单价。",
+        "说明：供应商必须与供应商管理中的完整名称完全一致（括号、大小写须一致），不匹配时整份文件不导入，也不会自动新增供应商。日期、收货仓库（选填）、单据类型和采购单备注均相同的记录会追加到同一张采购单；任一项不同则新建采购单。商品编码请填写带颜色和尺码的完整商品编码，单价取商品信息档案的工厂出货价，档案缺价时留空。",
         "",
         "",
         "",
@@ -4061,6 +4061,7 @@ def _build_purchase_details_from_rows(
     if not rows:
         raise HTTPException(status_code=400, detail="Excel 中没有可导入的明细")
 
+    is_purchase_order = document_type == "进货订单"
     if archive_context is None:
         with repository.engine.connect() as connection:
             color_barcodes = _load_color_barcodes(connection)
@@ -4096,7 +4097,7 @@ def _build_purchase_details_from_rows(
         }
     if archive_context is None:
         with repository.engine.connect() as connection:
-            lookup_options = {"archive_only": True} if document_type == "进货订单" else {}
+            lookup_options = {"archive_only": True} if is_purchase_order else {}
             product_lookup = _load_purchase_product_lookup(connection, brand, lookup_codes, **lookup_options)
             size_ranges = {
                 _cell_text(product_info.get("size_range"))
@@ -4124,7 +4125,7 @@ def _build_purchase_details_from_rows(
         )
         for code in product_codes
     }
-    use_wholesale_price_history = bool(_cell_text(wholesale_customer))
+    use_wholesale_price_history = not is_purchase_order and bool(_cell_text(wholesale_customer))
     wholesale_price_candidates = {
         code
         for code in (
@@ -4145,7 +4146,7 @@ def _build_purchase_details_from_rows(
             ),
         )
         if code
-    }
+    } if not is_purchase_order else set()
 
 
     wholesale_price_history = (
@@ -4165,7 +4166,7 @@ def _build_purchase_details_from_rows(
             as_of_date=document_date,
             exclude_document_id=document_id,
         )
-        if not use_wholesale_price_history and hasattr(repository, "latest_document_costs")
+        if not is_purchase_order and not use_wholesale_price_history and hasattr(repository, "latest_document_costs")
         else {}
     )
 
@@ -4237,7 +4238,7 @@ def _build_purchase_details_from_rows(
         if not product_name:
             product_name = f"{original_sku}{color_name}" if color_name else original_sku
         extra_fields = _purchase_detail_extra_fields(
-            product_info, original_sku, row.get("extra_fields"), archive_only=document_type == "进货订单",
+            product_info, original_sku, row.get("extra_fields"), archive_only=is_purchase_order,
         )
         size_range = _cell_text(product_info.get("size_range"))
         size_group_items = size_group_items_by_range.get(size_range, ())
@@ -4273,7 +4274,8 @@ def _build_purchase_details_from_rows(
         imported_unit_price = _to_decimal(imported_unit_price_text)
         lookup_unit_price = _purchase_detail_default_price(product_info, document_type)
         explicit_zero_price = (
-            preserve_explicit_zero_price
+            not is_purchase_order
+            and preserve_explicit_zero_price
             and imported_unit_price_text != ""
             and imported_unit_price == 0
         )
@@ -4293,7 +4295,7 @@ def _build_purchase_details_from_rows(
             and not use_wholesale_price_history
             and recent_cost is None
             and not explicit_zero_price
-            and (prefer_lookup_unit_price or not imported_unit_price)
+            and (is_purchase_order or prefer_lookup_unit_price or not imported_unit_price)
         )
         gendered_size_groups = split_sizes_by_gender(normalized_size_quantities) if should_apply_gender_price else {}
         recognized_quantity = sum(
@@ -4301,21 +4303,24 @@ def _build_purchase_details_from_rows(
             Decimal("0"),
         )
         sizes_cover_quantity = _ni_sizes_cover_quantity(normalized_size_quantities, quantity)
-        can_split_gendered_sizes = (
-            len(gendered_size_groups) > 1 and recognized_quantity == quantity and sizes_cover_quantity
+        all_sizes_recognized = (
+            recognized_quantity == quantity and sizes_cover_quantity
             and all(any(size in group for group in gendered_size_groups.values()) for size in normalized_size_quantities)
         )
         size_price_buckets = (
             gendered_size_groups.items()
-            if can_split_gendered_sizes
+            if gendered_size_groups and all_sizes_recognized
             else [("", normalized_size_quantities)]
         )
-        for _, bucket_sizes in size_price_buckets:
+        for gender, bucket_sizes in size_price_buckets:
             bucket_quantity = sum(bucket_sizes.values(), Decimal("0")) or quantity
             gendered_unit_price = price_for_sizes(gender_costs, bucket_sizes) if sizes_cover_quantity else None
             archive_unit_price = (gendered_unit_price or Decimal("0")) if gender_costs else lookup_unit_price
             lookup_price = recent_cost if recent_cost is not None else archive_unit_price
-            if explicit_zero_price:
+            if is_purchase_order:
+                unit_price = archive_unit_price
+                has_unit_price = unit_price > 0
+            elif explicit_zero_price:
                 unit_price = Decimal("0")
                 has_unit_price = True
             elif use_wholesale_price_history and imported_unit_price > 0:
@@ -4334,9 +4339,10 @@ def _build_purchase_details_from_rows(
                 unit_price = imported_unit_price or lookup_price or fallback_unit_price
                 has_unit_price = unit_price != 0
             price_key = _fmt_decimal(_to_decimal(unit_price)) if has_unit_price else "__missing__"
+            price_band = gender if is_purchase_order and gender_costs else None
             key = (
                 _cell_text(product_info.get("_archive_table")), product_info.get("_archive_product_id"),
-                original_sku, color_barcode, price_key,
+                original_sku, color_barcode, price_key, price_band,
             )
             item = grouped.setdefault(
                 key,
@@ -4352,6 +4358,7 @@ def _build_purchase_details_from_rows(
                     "unit_price": unit_price,
                     "explicit_zero_price": explicit_zero_price,
                     "has_unit_price": has_unit_price,
+                    "price_band": price_band,
                     "remark": _cell_text(row.get("remark")),
                     "extra_fields": extra_fields,
                     "raw_codes": [],
@@ -4393,6 +4400,7 @@ def _build_purchase_details_from_rows(
         }
         has_unit_price = bool(item.get("has_unit_price"))
         details.append({
+            **({"_price_band": item["price_band"]} if item["price_band"] is not None else {}),
             "product_identity_id": item.get("product_identity_id"),
             "product_code": item["product_code"],
             "product_name": item["product_name"],
@@ -8006,9 +8014,10 @@ def _import_inventory(request: Request, filename: str | None, content: bytes):
                         connection, product_code, _to_decimal(detail_payload.get("quantity")), imported_brand,
                         document_type=doc_type,
                     )
+                is_purchase_order = doc_type == "进货订单"
                 recent_cost = (
                     _latest_document_cost(repository, product_code, lookup, doc_payload)
-                    if hasattr(repository, "latest_document_costs")
+                    if not is_purchase_order and hasattr(repository, "latest_document_costs")
                     else None
                 )
                 size_range = _cell_text(lookup.get("size_range"))
@@ -8081,7 +8090,7 @@ def _import_inventory(request: Request, filename: str | None, content: bytes):
             elif is_wholesale_import:
                 detail_payload["unit_price"] = None
                 detail_payload["amount"] = None
-            elif imported_unit_price > 0 and (doc_type in PURCHASE_COST_DOCUMENT_TYPES or gender_costs):
+            elif not is_purchase_order and imported_unit_price > 0 and (doc_type in PURCHASE_COST_DOCUMENT_TYPES or gender_costs):
                 detail_payload["unit_price"] = _fmt_decimal(imported_unit_price)
                 detail_payload["amount"] = _fmt_decimal(quantity * imported_unit_price) if quantity else None
             elif gender_costs and recent_cost is None:
@@ -8091,6 +8100,10 @@ def _import_inventory(request: Request, filename: str | None, content: bytes):
                     detail_payload["unit_price"] = _fmt_decimal(price) if price is not None else None
                     detail_payload["amount"] = _fmt_decimal(quantity * price) if price is not None and quantity else None
                     priced_details = [detail_payload]
+            elif is_purchase_order:
+                price = _purchase_detail_default_price(lookup, doc_type)
+                detail_payload["unit_price"] = _fmt_decimal(price) if price else None
+                detail_payload["amount"] = _fmt_decimal(quantity * price) if quantity and price else None
             else:
                 lookup_unit_price = recent_cost if recent_cost is not None else _purchase_detail_default_price(lookup, doc_type)
                 if recent_cost is not None or (imported_unit_price <= 0 and lookup_unit_price > 0):

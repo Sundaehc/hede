@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback } from "react"
+import type { PinnedPageTabs } from "@/lib/api"
 import { useSessionQueryState } from "@/lib/session-query-state"
 
 type PurchaseDetailTab = { id: number; documentNumber: string; summary?: string }
@@ -73,17 +74,23 @@ export function usePurchaseDetailTabs() {
     [setSaved]
   )
 
-  const closeDetail = useCallback(
-    (id: number) => {
-      setSaved((current) =>
-        normalizeTabs(current).filter((tab) => tab.id !== id)
-      )
-      setPaths((current) =>
-        current.filter((path) => path !== purchaseDetailPath(id))
-      )
+  const restoreDetails = useCallback(
+    (details: PinnedPageTabs["purchase_details"]) => {
+      if (!details?.length) return
+      setSaved((current) => {
+        const byId = new Map(normalizeTabs(current).map((tab) => [tab.id, tab]))
+        for (const { id, document_number, summary } of details) {
+          byId.set(id, { id, documentNumber: document_number, summary })
+        }
+        return [...byId.values()]
+      })
     },
-    [setSaved, setPaths]
+    [setSaved]
   )
 
-  return { tabs, openDetail, updateDetail, closeDetail }
+  const forgetDetails = useCallback((paths: ReadonlySet<string>) => {
+    setSaved((current) => normalizeTabs(current).filter((tab) => !paths.has(purchaseDetailPath(tab.id))))
+  }, [setSaved])
+
+  return { tabs, openDetail, updateDetail, restoreDetails, forgetDetails }
 }

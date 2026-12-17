@@ -23,6 +23,7 @@ from domain.inventory_schema import GENERAL_CUSTOMER_BRAND_TABLE, GENERAL_CUSTOM
 from domain.inventory_schema import POSTGRES_NORMALIZED_SUMMARY, SUMMARY_SEARCH_WHITESPACE
 from domain.inventory_sources import ACCOUNTING_DOCUMENT_TYPES, ACCOUNT_SUBJECT_CATEGORIES
 from domain.inventory_template_import import validate_template_document_numbers
+from domain.ni_gendered_costs import split_sizes_by_gender
 from domain.supplier_change_schema import SUPPLIER_CHANGE_TABLE, SUPPLIER_REVIEW_NOTICE_TABLE, SupplierChangeConflict, SupplierNameExists
 from domain.inventory_brands import inventory_brand_filter_aliases, inventory_brand_options
 from domain.gj_brand import CBANNER_MENS_BRAND, EBLAN_BRAND, EBLAN_WOMENS_SUPPLIER_BRAND, SUPPLIER_BRANDS, infer_supplier_brand_from_name
@@ -4529,7 +4530,7 @@ class InventoryRepository:
         for row in rows:
             payload = self._filter_table_payload(table, self._coerce_empty(row))
             payload["document_id"] = document_id
-            payloads.append(payload)
+            payloads.append((payload, row.get("_price_band")))
 
         def match_key(row: Mapping[str, object]) -> tuple[str, str, object]:
             product_code = str(row.get("product_code") or "").strip()
@@ -4543,24 +4544,42 @@ class InventoryRepository:
 
         added = 0
         updated = 0
+        has_price_bands = any(band is not None for _, band in payloads)
+        incoming_unassigned = {match_key(payload) for payload, band in payloads if band == ""}
         with self.engine.begin() as connection:
             existing_rows = connection.execute(
                 select(table).where(table.c.document_id == document_id).order_by(table.c.id)
             ).mappings()
             existing_by_key: dict[tuple[str, str, object], int] = {}
             existing_by_product: dict[tuple[str, object], list[int]] = {}
+            existing_by_band: dict[tuple[tuple[str, str, object], str], int] = {}
             for existing in existing_rows:
                 existing_id = int(existing["id"])
                 key = match_key(existing)
                 existing_by_key.setdefault(key, existing_id)
                 if key[0]:
                     existing_by_product.setdefault((key[0], key[2]), []).append(existing_id)
+                if has_price_bands:
+                    sizes = existing["size_quantities"] or {}
+                    groups = split_sizes_by_gender(sizes) if isinstance(sizes, dict) else {}
+                    band = next(iter(groups)) if len(groups) == 1 and next(iter(groups.values())).keys() == sizes.keys() else ""
+                    existing_by_band.setdefault((key, band), existing_id)
 
-            for payload in payloads:
+            for payload, band in payloads:
                 key = match_key(payload)
-                existing_id = existing_by_key.get(key)
                 legacy_key = (key[0], key[1], None)
-                if existing_id is None and key[2] is not None:
+                if band is not None:
+                    # Preserve both size bands even when their prices change or match.
+                    existing_id = existing_by_band.pop((key, band), None)
+                    if existing_id is None and key[2] is not None:
+                        existing_id = existing_by_band.pop((legacy_key, band), None)
+                    if existing_id is None and band and key not in incoming_unassigned:
+                        existing_id = existing_by_band.pop((key, ""), None)
+                        if existing_id is None and key[2] is not None:
+                            existing_id = existing_by_band.pop((legacy_key, ""), None)
+                else:
+                    existing_id = existing_by_key.get(key)
+                if band is None and existing_id is None and key[2] is not None:
                     # An old unlinked detail may acquire its archive identity;
                     # details linked to another archive must stay separate.
                     existing_id = existing_by_key.pop(legacy_key, None)
@@ -4570,7 +4589,7 @@ class InventoryRepository:
                         existing_by_product.setdefault((key[0], key[2]), []).append(existing_id)
                 # A blank color can safely match only when the document has one
                 # existing row for that product code.
-                if existing_id is None and not key[1]:
+                if band is None and existing_id is None and not key[1]:
                     candidates = existing_by_product.get((key[0], key[2]), [])
                     if len(candidates) == 1:
                         existing_id = candidates[0]

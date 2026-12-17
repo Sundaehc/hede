@@ -41,6 +41,37 @@ def test_decode_label_bitmaps_rejects_wrong_bitmap_length() -> None:
         decode_label_bitmaps(_payload(b"too short"))
 
 
+def test_80_by_50_bitmap_uses_400_rows_and_short_paper_for_every_label() -> None:
+    bitmap = bytes([0x55]) * 32000
+    payload = _payload(bitmap)
+    payload["paper_height_mm"] = 50
+    payload["labels"][0]["height"] = 400
+    payload["labels"] *= 2
+    bitmaps = decode_label_bitmaps(payload)
+    assert bitmaps == [bitmap, bitmap]
+    job = build_tspl_job(bitmaps, gap_mm=2, direction=1)
+    assert job.count(b"SIZE 80 mm,50 mm\r\n") == 2
+    assert job.count(b"BITMAP 0,0,80,400,0," + bytes([0xAA]) * 32000 + b"\r\nPRINT 1,1\r\n") == 2
+
+
+def test_short_paper_rejects_mismatched_bitmaps_and_mixed_jobs() -> None:
+    payload = _payload()
+    payload["paper_height_mm"] = 50
+    with pytest.raises(ValueError, match="640×400"):
+        decode_label_bitmaps(payload)
+    payload["labels"][0]["height"] = 400
+    with pytest.raises(ValueError, match="32000"):
+        decode_label_bitmaps(payload)
+    with pytest.raises(ValueError, match="点阵长度"):
+        build_tspl_job([bytes(32000), bytes(38400)], gap_mm=2, direction=1)
+
+
+@pytest.mark.parametrize("width,height", [(50, 80), (80, 55), (80, float("nan")), (float("nan"), 50)])
+def test_unsupported_paper_is_rejected(width: float, height: float) -> None:
+    with pytest.raises(ValueError, match="80×50"):
+        decode_label_bitmaps({**_payload(), "paper_width_mm": width, "paper_height_mm": height})
+
+
 def test_build_tspl_job_inverts_bitmap_for_black_text_on_white_background() -> None:
     bitmap = bytes([0x55]) * LABEL_BITMAP_BYTES
 

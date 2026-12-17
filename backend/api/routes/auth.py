@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -20,7 +20,7 @@ from api.operation_log_utils import (
     summarize_changes,
     write_operation_log,
 )
-from api.page_access import ACCESS_LABELS, FEATURE_LABELS, feature_access, page_access, require_feature
+from api.page_access import ACCESS_LABELS, FEATURE_LABELS, PURCHASE_DOCUMENT_TYPE, feature_access, page_access, require_feature
 from storage.auth_repository import SESSION_COOKIE_NAME, SESSION_MAX_AGE_SECONDS
 
 
@@ -73,10 +73,21 @@ PageTabPath = Literal[
 ]
 
 
+PURCHASE_TAB_PREFIX = "/purchase-orders/"
+
+
 class PageTabRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    page_path: PageTabPath
+    page_path: PageTabPath | Annotated[str, Field(pattern=r"^/purchase-orders/[1-9][0-9]{0,15}$")]
+
+    @field_validator("page_path")
+    @classmethod
+    def validate_purchase_id(cls, path: str) -> str:
+        # Match purchaseDetailId's Number.isSafeInteger check in the browser.
+        if path.startswith(PURCHASE_TAB_PREFIX) and int(path.removeprefix(PURCHASE_TAB_PREFIX)) > 2**53 - 1:
+            raise ValueError("采购单编号无效")
+        return path
 
 
 class LoginRequest(BaseModel):
@@ -299,12 +310,40 @@ def options(request: Request):
     }
 
 
+def _can_view_purchase_tabs(user: dict[str, object]) -> bool:
+    override = page_access(user, "/purchase-orders")
+    return override == "allow" or (override is None and user_has_permission(user, "purchase.view"))
+
+
+def _page_tabs_response(request: Request, user: dict[str, object], paths: list[str]) -> dict[str, object]:
+    ids = [int(path.removeprefix(PURCHASE_TAB_PREFIX)) for path in paths if path.startswith(PURCHASE_TAB_PREFIX)]
+    if not ids:
+        return {"pinned_paths": paths}
+
+    # Resolve titles in one query. Never return summaries after a permission change or deletion.
+    details = {}
+    if _can_view_purchase_tabs(user):
+        for record in request.app.state.inventory_repository.get_records_by_ids(ids):
+            if record["document_type"] != PURCHASE_DOCUMENT_TYPE:
+                continue
+            details[f"{PURCHASE_TAB_PREFIX}{record['id']}"] = {
+                "id": record["id"],
+                "document_number": record.get("document_number") or str(record["id"]),
+                "summary": record.get("summary") or "",
+            }
+    return {
+        "pinned_paths": [path for path in paths if not path.startswith(PURCHASE_TAB_PREFIX) or path in details],
+        "purchase_details": [details[path] for path in paths if path in details],
+    }
+
+
 @router.get("/me/page-tabs")
 def list_my_page_tabs(request: Request):
     user = get_current_user_from_request(request)
     if user is None:
         raise HTTPException(status_code=401, detail="未登录")
-    return {"pinned_paths": request.app.state.auth_repository.list_pinned_page_tabs(int(user["id"]))}
+    paths = request.app.state.auth_repository.list_pinned_page_tabs(int(user["id"]))
+    return _page_tabs_response(request, user, paths)
 
 
 @router.put("/me/page-tabs")
@@ -312,7 +351,15 @@ def pin_my_page_tab(request: Request, body: PageTabRequest):
     user = get_current_user_from_request(request)
     if user is None:
         raise HTTPException(status_code=401, detail="未登录")
-    return {"pinned_paths": request.app.state.auth_repository.pin_page_tab(int(user["id"]), body.page_path)}
+    if body.page_path.startswith(PURCHASE_TAB_PREFIX):
+        if not _can_view_purchase_tabs(user):
+            raise HTTPException(403, "没有采购单的访问权限")
+        record_id = int(body.page_path.removeprefix(PURCHASE_TAB_PREFIX))
+        record = request.app.state.inventory_repository.get_record(record_id)
+        if not record or record["document_type"] != PURCHASE_DOCUMENT_TYPE:
+            raise HTTPException(404, "采购单不存在或已移入回收站")
+    paths = request.app.state.auth_repository.pin_page_tab(int(user["id"]), body.page_path)
+    return _page_tabs_response(request, user, paths)
 
 
 @router.delete("/me/page-tabs")
@@ -320,7 +367,8 @@ def unpin_my_page_tab(request: Request, body: PageTabRequest):
     user = get_current_user_from_request(request)
     if user is None:
         raise HTTPException(status_code=401, detail="未登录")
-    return {"pinned_paths": request.app.state.auth_repository.unpin_page_tab(int(user["id"]), body.page_path)}
+    paths = request.app.state.auth_repository.unpin_page_tab(int(user["id"]), body.page_path)
+    return _page_tabs_response(request, user, paths)
 
 
 @router.get("/admin/users")

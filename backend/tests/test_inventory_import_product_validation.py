@@ -8,13 +8,14 @@ from unittest.mock import Mock, patch
 import pytest
 from fastapi import HTTPException
 from openpyxl import Workbook
-from sqlalchemy import create_engine, event
+from sqlalchemy import Integer, MetaData, create_engine, event, select
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.schema import CreateTable
 
 from api.routes import inventory as routes
 from domain.color_barcode_schema import COLOR_BARCODE_TABLE
 from domain.gj_schema import GJ_MERGED_PRODUCT_INFO_TABLE
+from domain.inventory_schema import INVENTORY_DETAIL_TABLE, INVENTORY_TABLE
 from domain.inventory_template_import import TEMPLATE_HEADERS, read_template_documents
 from domain.product_archive_identity_schema import PRODUCT_ARCHIVE_IDENTITY_TABLE
 from domain.schema import PRODUCT_ARCHIVE_TABLES
@@ -408,3 +409,95 @@ def test_purchase_order_uses_archive_material_even_with_legacy_and_import_values
     assert details[0]["extra_fields"]["insole_material"] == "猪皮"
     assert details[0]["extra_fields"]["inner_color_code"] == "09"
     assert details[0]["unit_price"] == "94"
+
+
+@pytest.mark.parametrize("entry", ["purchase", "background", "reimport", "generic"])
+@pytest.mark.parametrize("archive_price", [Decimal("102"), None, Decimal("0")])
+def test_purchase_import_uses_only_archive_factory_price(context, entry, archive_price):
+    repository, request = context
+    request.state = SimpleNamespace(current_user={"permissions": ["*"]})
+    archive = PRODUCT_ARCHIVE_TABLES["ni"]
+    with repository.engine.begin() as connection:
+        connection.execute(archive.update().where(archive.c.id == 1).values(cost=archive_price))
+    repository.latest_document_costs.return_value = {SKU: Decimal("100")}
+    repository.list_suppliers_by_exact_name.return_value = [{"name": "单位A", "brand": "ni"}]
+    repository.get_record.return_value["document_type"] = "进货订单"
+
+    if entry in {"purchase", "background"}:
+        content = workbook(
+            ["供应商", "商品编码", "数量", "单价", "采购单备注", "采购日期", "协议到货日期", "收货仓库", "经办人"],
+            [["单位A", SKU + "39", 2, 88, "测试", "2026-10-29", "2026-11-01", "NI仓库", "测试"]],
+        )
+        form = {"document_type": "进货订单", "unit_price": "66"}
+        preview = routes._import_purchase_inventory(request, "导入.xlsx", {**form, "preview": "true"}, content)
+        assert preview == {"total": 1, "conflicts": []}
+        assert_no_writes(repository)
+        if entry == "background":
+            repository.purchase_import_targets.return_value = {"1": None}
+            repository.import_purchase_documents.return_value = {
+                "created": 1, "replaced": 0, "skipped": 0, "details": 1, "records": [],
+            }
+            routes._import_purchase_inventory(request, "导入.xlsx", form, content, task_id="test")
+            details = repository.import_purchase_documents.call_args.args[0][0]["details"]
+        else:
+            routes._import_purchase_inventory(request, "导入.xlsx", form, content)
+            details = repository.create_details.call_args.args[0]
+    elif entry == "reimport":
+        content = workbook(["商品编码", "数量", "单价"], [[SKU + "39", 2, 88]])
+        routes._reimport_inventory_details_from_excel(request, 1, "导入.xlsx", {"unit_price": "66"}, content)
+        details = repository.merge_imported_details.call_args.args[1]
+    else:
+        content = workbook(
+            ["date", "document_type", "supplier", "warehouse", "summary", "product_code", "quantity", "unit_price"],
+            [["2026-10-29", "进货订单", "单位A", "NI仓库", "测试", SKU + "39", 2, 88]],
+        )
+        routes._import_inventory(request, "导入.xlsx", content)
+        details = repository.create_details.call_args.args[0]
+
+    repository.latest_document_costs.assert_not_called()
+    assert len(details) == 1
+    assert details[0]["product_identity_id"] == 1
+    assert details[0]["unit_price"] == ("102" if archive_price else None)
+    assert details[0]["amount"] == ("204" if archive_price else None)
+
+
+def test_purchase_reimport_merges_ni_size_bands_without_losing_quantities(context):
+    repository_mock, _ = context
+    repository = object.__new__(InventoryRepository)
+    repository.engine = repository_mock.engine
+    metadata = MetaData()
+    PRODUCT_ARCHIVE_IDENTITY_TABLE.to_metadata(metadata)
+    for source in (INVENTORY_TABLE, INVENTORY_DETAIL_TABLE):
+        table = source.to_metadata(metadata)
+        table.c.id.type = Integer()
+        table.create(repository.engine)
+    with repository.engine.begin() as connection:
+        connection.execute(INVENTORY_TABLE.insert().values(id=1, document_type="进货订单"))
+        connection.execute(INVENTORY_DETAIL_TABLE.insert().values(
+            id=1, document_id=1, product_identity_id=1, product_code=SKU, color_barcode="01",
+            quantity=5, unit_price=100, amount=500, size_quantities={"39": "2", "45-46": "3"},
+        ))
+    content = workbook(["商品编码", "数量", "单价"], [[SKU + "39", 2, 88], [SKU + "45-46", 3, 88]])
+    repository.list_suppliers_by_exact_name = repository_mock.list_suppliers_by_exact_name
+    repository_mock.list_suppliers_by_exact_name.return_value = [{"name": "单位A", "brand": "ni"}]
+
+    for prices, expected_merge, total in [
+        ({"女": "102", "男": "120"}, {"added": 1, "updated": 1, "total": 2}, 564),
+        ({"女": "125", "男": "125"}, {"added": 0, "updated": 2, "total": 2}, 625),
+    ]:
+        archive = PRODUCT_ARCHIVE_TABLES["ni"]
+        with repository.engine.begin() as connection:
+            connection.execute(archive.update().where(archive.c.id == 1).values(extra_fields={"gender_costs": prices}))
+        details, _ = routes._build_purchase_details_from_excel(
+            repository, content, brand="ni", fallback_unit_price=Decimal("66"), document_type="进货订单",
+            purchase_order_supplier="单位A",
+        )
+        assert repository.merge_imported_details(1, details) == expected_merge
+        with repository.engine.connect() as connection:
+            rows = connection.execute(select(
+                INVENTORY_DETAIL_TABLE.c.unit_price, INVENTORY_DETAIL_TABLE.c.size_quantities,
+            )).all()
+            assert {next(iter(sizes)): price for price, sizes in rows} == {
+                "39": Decimal(prices["女"]), "45-46": Decimal(prices["男"]),
+            }
+            assert connection.execute(select(INVENTORY_TABLE.c.total_count, INVENTORY_TABLE.c.amount)).one() == (5, total)

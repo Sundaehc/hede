@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEven
 import { useCrossTabRefresh } from "@/lib/use-cross-tab-refresh"
 import { AlertCircle, Check, Copy, Plus, Trash2, Edit, X, Upload, Search, Printer, Settings2, ChevronLeft, ChevronRight, Filter, LoaderCircle } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { EU_TO_MILLIMETER_SIZE, MILLIMETER_TO_EU_SIZE } from "@/lib/purchase-size"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { AccountSubjectSelect } from "@/components/inventory-admin/account-subject-select"
@@ -113,25 +114,6 @@ const EU_SIZE_COLUMNS = ["35", "36", "37", "38", "39", "40", "41", "42", "43", "
 const MILLIMETER_SIZE_COLUMNS = ["220", "225", "230", "235", "240", "245", "250", "255", "260", "265", "270", "275", "280", "285"]
 const EU_SIZE_BRANDS = new Set(["smiley", "ni", "nike"])
 const MILLIMETER_SIZE_BRANDS = new Set(["cbanner_mens", "cbanner_womens", "yandou", "eblan"])
-const MILLIMETER_TO_EU_SIZE: Record<string, string> = {
-  "220": "34",
-  "225": "35",
-  "230": "36",
-  "235": "37",
-  "240": "38",
-  "245": "39",
-  "250": "40",
-  "255": "41",
-  "260": "42",
-  "265": "43",
-  "270": "44",
-  "275": "45",
-  "280": "46",
-  "285": "47",
-}
-const EU_TO_MILLIMETER_SIZE = Object.fromEntries(
-  Object.entries(MILLIMETER_TO_EU_SIZE).map(([millimeter, eu]) => [eu, millimeter]),
-) as Record<string, string>
 const ACCOUNTING_DOCUMENT_TYPES = new Set(["应付款减少", "应付款增加", "应收款减少", "应收款增加"])
 const DETAIL_PAGE_SIZE = 100
 const BLANK_UNIT_PRICE_FILTER_VALUE = "__blank__"
@@ -669,6 +651,7 @@ export function InventoryDetailPanel({
     setUnitPriceOptionsTruncated(false)
     setUnitPriceDraftValues([])
     setPrintTemplateOpen(false)
+    setSelectedPrintTemplateKey("")
     setColumnSettingsOpen(false)
   }, [documentId])
 
@@ -1285,16 +1268,12 @@ export function InventoryDetailPanel({
         })
         templates = [created.template]
       }
-      setPrintTemplate(activeConfig)
       setPrintTemplates(templates)
-      if (result.template) {
-        setSelectedPrintTemplateKey(result.template.template_key)
-        setSelectedPrintTemplateName(result.template.template_name)
-      } else if (templates[0]) {
-        setSelectedPrintTemplateKey(templates[0].template_key)
-        setSelectedPrintTemplateName(templates[0].template_name)
-        setPrintTemplate(templates[0].config)
-      }
+      const selected = templates.find((item) => item.template_key === selectedPrintTemplateKey)
+        ?? result.template ?? templates[0]
+      setSelectedPrintTemplateKey(selected.template_key)
+      setSelectedPrintTemplateName(selected.template_name)
+      setPrintTemplate(selected.config)
       setPrintTemplateOpen(true)
     } catch (error) {
       showMessage("模板加载失败", getErrorMessage(error))

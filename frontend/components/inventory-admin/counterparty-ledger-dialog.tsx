@@ -3,6 +3,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react"
 import { ArrowLeft, Download, RefreshCw, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { EU_TO_MILLIMETER_SIZE, MILLIMETER_TO_EU_SIZE } from "@/lib/purchase-size"
 import { CancelExportButton } from "@/components/ui/cancel-export-button"
 import { EXPORT_CANCELLED_NOTICE, useExportNotice } from "@/hooks/use-export-notice"
 import { DateRangeControl } from "@/components/ui/date-range-control"
@@ -49,25 +50,6 @@ function formatMoney(value: string | number | null | undefined) {
 
 const EU_SIZE_COLUMNS = ["35", "36", "37", "38", "39", "40", "41", "42", "43", "44"]
 const MILLIMETER_SIZE_COLUMNS = ["220", "225", "230", "235", "240", "245", "250", "255", "260", "265", "270", "275", "280", "285"]
-const MILLIMETER_TO_EU_SIZE: Record<string, string> = {
-  "220": "34",
-  "225": "35",
-  "230": "36",
-  "235": "37",
-  "240": "38",
-  "245": "39",
-  "250": "40",
-  "255": "41",
-  "260": "42",
-  "265": "43",
-  "270": "44",
-  "275": "45",
-  "280": "46",
-  "285": "47",
-}
-const EU_TO_MILLIMETER_SIZE = Object.fromEntries(
-  Object.entries(MILLIMETER_TO_EU_SIZE).map(([millimeter, eu]) => [eu, millimeter]),
-) as Record<string, string>
 const ACCOUNTING_DOCUMENT_TYPES = new Set(["应付款减少", "应付款增加", "应收款减少", "应收款增加"])
 const LEDGER_COLUMN_COUNT = 7
 const LEDGER_RESOURCES = ["inventory", "reference-data"] as const

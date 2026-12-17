@@ -31,6 +31,19 @@ describe("SidebarNav management groups", () => {
 
   afterEach(cleanup)
 
+  it("uses a distinct icon for each visible 进 shortcut", () => {
+    render(<SidebarNav />)
+
+    const group = screen.getByRole("heading", { name: /^进$/ }).parentElement!
+    const links = within(group).getAllByRole("link")
+    const icons = links.map((link) => {
+      const icon = link.querySelector("svg")
+      expect(icon).toBeInTheDocument()
+      return icon!.innerHTML
+    })
+    expect(new Set(icons).size).toBe(links.length)
+  })
+
   it("hides stocking requests and purchase demand from the 进 sidebar", () => {
     render(<SidebarNav />)
 

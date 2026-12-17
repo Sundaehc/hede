@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest"
 
 import { InventoryDetailPanel } from "@/components/inventory-admin/inventory-detail-panel"
 import { DEFAULT_PURCHASE_PRINT_TEMPLATE } from "@/components/inventory-admin/purchase-print-template-editor"
+import { createSmileyLabelTemplate } from "@/lib/smiley-label-templates"
 import type { InventoryPrintLabel, InventoryRecord } from "@/lib/api"
 
 const { labelsMock, printMock } = vi.hoisted(() => ({ labelsMock: vi.fn(), printMock: vi.fn() }))
@@ -11,7 +12,7 @@ vi.mock("@/lib/api", async () => ({
   ...(await vi.importActual<typeof import("@/lib/api")>("@/lib/api")),
   listInventoryPrintLabels: labelsMock,
   getPurchasePrintTemplate: async () => ({ config, template }),
-  listPurchasePrintTemplates: async () => ({ items: [template] }),
+  listPurchasePrintTemplates: async () => ({ items: [template, ...smileyTemplates] }),
   listDetails: async () => ({ items: [], total: 0 }),
   listInventoryAccountSubjects: async () => ({ items: [] }),
   listSizeGroupOptions: async () => ({ items: [] }),
@@ -26,6 +27,9 @@ const config = {
   elements: [{ ...DEFAULT_PURCHASE_PRINT_TEMPLATE.elements[0], id: "production-date", field: "production_date" as const, label: "生产日期" }],
 }
 const template = { template_key: "dated-label", template_name: "生产日期标签", is_default: true, config }
+const smileyTemplates = ([60, 50] as const).map((height) => ({
+  template_key: `smiley-${height}`, template_name: `笑脸 80×${height}`, is_default: false, config: createSmileyLabelTemplate(height),
+}))
 const record = { id: 42, document_type: "进货订单", document_number: "JHDD-42" } as InventoryRecord
 const label = { detail_id: 1, product_code: "TEST-01", barcode: "TEST-0135", size_name: "35", copies: 2 } as InventoryPrintLabel
 function panel(nextRecord = record) {
@@ -41,6 +45,32 @@ beforeEach(() => {
   printMock.mockResolvedValue({ ok: true, printed: 3, printer: "Test Printer" })
 })
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals() })
+
+test("keeps the selected Smiley layout for this order's preview and print only", async () => {
+  const user = userEvent.setup()
+  const view = render(panel())
+  const openEditor = async () => {
+    await user.click(screen.getByRole("button", { name: "自定义打印模板" }))
+    return screen.findByRole("combobox", { name: "选择标签模板" })
+  }
+  const select = await openEditor()
+  for (const item of smileyTemplates) {
+    await user.selectOptions(select, item.template_key)
+    const preview = await screen.findByRole("region", { name: "当前单据标签预览" })
+    expect(within(preview).getByText("35")).toBeInTheDocument()
+    expect(within(preview).getByText("225")).toBeInTheDocument()
+    expect(screen.getByText(`80 × ${item.config.paper_height_mm} mm`)).toBeInTheDocument()
+  }
+  await user.click(screen.getByRole("button", { name: "取消" }))
+  expect(await openEditor()).toHaveValue("smiley-50")
+  await user.click(screen.getByRole("button", { name: "取消" }))
+  await user.click(screen.getByRole("button", { name: "打印" }))
+  await waitFor(() => expect(printMock).toHaveBeenCalledOnce())
+  expect(printMock.mock.calls[0][1]).toEqual(smileyTemplates[1].config)
+  await user.click(within(await screen.findByRole("alertdialog", { name: "打印任务已发送" })).getByRole("button"))
+  view.rerender(panel({ ...record, id: 43 }))
+  expect(await openEditor()).toHaveValue(template.template_key)
+})
 
 test("defaults to the local current date and prints the same date on every label", async () => {
   const user = userEvent.setup()

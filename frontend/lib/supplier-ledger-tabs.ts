@@ -122,16 +122,8 @@ export function useSupplierLedgerTabs() {
     },
     [setSaved]
   )
-  const closeLedger = useCallback(
-    (id: number) => {
-      setSaved((current) =>
-        normalizeTabs(current).filter((tab) => tab.id !== id)
-      )
-      setPaths((current) =>
-        current.filter((path) => path !== supplierLedgerPath(id))
-      )
-    },
-    [setSaved, setPaths]
-  )
-  return { tabs, openLedger, updateLedger, closeLedger }
+  const forgetLedgers = useCallback((paths: ReadonlySet<string>) => {
+    setSaved((current) => normalizeTabs(current).filter((tab) => !paths.has(supplierLedgerPath(tab.id))))
+  }, [setSaved])
+  return { tabs, openLedger, updateLedger, forgetLedgers }
 }

@@ -345,7 +345,7 @@ test("opens one independent tab per purchase document and activates the document
   expect(screen.getAllByRole("link", { name: "秋冬补货采购" })).toHaveLength(1)
   expect(screen.getByRole("link", { name: "秋冬补货采购" })).toHaveAttribute("href", "/purchase-orders/42")
   expect(screen.getByRole("link", { name: "秋冬补货采购" })).toHaveAttribute("title", "秋冬补货采购")
-  expect(screen.queryByRole("button", { name: "固定秋冬补货采购" })).not.toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "固定秋冬补货采购" })).toBeEnabled()
   expect(screen.getByRole("link", { name: "PO-43" })).toHaveAttribute("href", "/purchase-orders/43")
   navigation.pathname = "/purchase-orders/42"
   view.rerender(detailFixture())
@@ -355,6 +355,59 @@ test("opens one independent tab per purchase document and activates the document
   expect(screen.getByRole("link", { name: "秋冬补货采购（已更新）" })).toHaveAttribute("aria-current", "page")
   expect(screen.getByRole("link", { name: "采购单管理" })).not.toHaveAttribute("aria-current")
   expect(api.setPageTabPinned).not.toHaveBeenCalled()
+})
+
+test("pins an individual purchase order and restores its title after a fresh login", async () => {
+  const pinned = {
+    pinned_paths: ["/purchase-orders/42"],
+    purchase_details: [{ id: 42, document_number: "PO-42", summary: "秋冬补货采购" }],
+  }
+  api.setPageTabPinned.mockResolvedValueOnce(pinned).mockResolvedValueOnce({ pinned_paths: [] })
+  navigation.pathname = "/purchase-orders"
+  const view = render(detailFixture())
+  await waitForPinsLoaded()
+  fireEvent.click(screen.getByText("打开明细甲"))
+  fireEvent.click(screen.getByRole("button", { name: "固定秋冬补货采购" }))
+  await screen.findByRole("button", { name: "取消固定秋冬补货采购" })
+  expect(api.setPageTabPinned).toHaveBeenCalledWith("/purchase-orders/42", true)
+  expect(screen.getAllByRole("link")[0]).toHaveAttribute("href", "/purchase-orders/42")
+  expect(screen.queryByRole("button", { name: "关闭秋冬补货采购" })).not.toBeInTheDocument()
+  view.unmount()
+  window.sessionStorage.clear()
+  api.getPinnedPageTabs.mockResolvedValue(pinned)
+  navigation.pathname = "/products"
+  render(fixture())
+  const unpin = await screen.findByRole("button", { name: "取消固定秋冬补货采购" })
+  expect(screen.getByRole("link", { name: "秋冬补货采购" })).toHaveAttribute("href", "/purchase-orders/42")
+  fireEvent.click(unpin)
+  fireEvent.click(await screen.findByRole("button", { name: "关闭秋冬补货采购" }))
+  expect(api.setPageTabPinned).toHaveBeenLastCalledWith("/purchase-orders/42", false)
+  expect(screen.queryAllByRole("link")).toHaveLength(0)
+})
+
+test.each([[403, "查看权限"], [404, "回收站"]] as const)("shows a dismissible order pin error for status %s", async (status, message) => {
+  navigation.pathname = "/purchase-orders/42"
+  api.setPageTabPinned.mockRejectedValueOnce(Object.assign(new Error(), { status }))
+  render(detailFixture())
+  await waitForPinsLoaded()
+  fireEvent.click(screen.getByText("打开明细甲"))
+  fireEvent.click(screen.getByRole("button", { name: "固定秋冬补货采购" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent(message)
+  fireEvent.click(screen.getByRole("button", { name: "关闭提示" }))
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "关闭秋冬补货采购" })).toBeEnabled()
+})
+
+test("hides restored document pins when purchase access is revoked", async () => {
+  auth.user = { ...auth.user, role_code: "staff", page_access: { "/purchase-orders": "deny" } }
+  api.getPinnedPageTabs.mockResolvedValue({
+    pinned_paths: ["/purchase-orders/42", "/products"],
+    purchase_details: [{ id: 42, document_number: "PO-42", summary: "秋冬补货采购" }],
+  })
+  render(fixture())
+  await screen.findByRole("button", { name: "取消固定商品信息档案" })
+  expect(screen.queryByText("秋冬补货采购")).not.toBeInTheDocument()
+  expect(screen.getAllByRole("link")).toHaveLength(1)
 })
 
 test("closing background and current document tabs removes their saved entries and returns to the list", async () => {
@@ -423,4 +476,70 @@ test("scrolls automatically added overflowing tabs horizontally without changing
     bounds.mockRestore()
     pageScroll.mockRestore()
   }
+})
+
+test("shows overflow controls only when needed and scrolls the tab row by wheel and arrows", async () => {
+  let resize = () => {}
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { resize = callback }
+    observe() {}
+    disconnect() {}
+  })
+  try {
+    const view = render(fixture())
+    await waitForPinsLoaded()
+    visitPage(view, "/inventory")
+    const nav = screen.getByRole("navigation", { name: "页面标签" })
+    expect(screen.queryByRole("button", { name: "全部标签" })).not.toBeInTheDocument()
+    Object.defineProperty(nav.parentElement, "clientWidth", { value: 500, configurable: true })
+    Object.defineProperties(nav, { clientWidth: { value: 400 }, scrollWidth: { value: 980 } })
+    act(() => resize())
+    const left = screen.getByRole("button", { name: "向左滚动标签" })
+    expect(left).toBeDisabled()
+    fireEvent.click(screen.getByRole("button", { name: "向右滚动标签" }))
+    expect(nav.scrollLeft).toBeGreaterThan(0)
+    fireEvent.scroll(nav)
+    expect(left).toBeEnabled()
+    fireEvent.click(left)
+    expect(nav.scrollLeft).toBe(0)
+    fireEvent.wheel(nav, { deltaY: 100 })
+    expect(nav.scrollLeft).toBe(100)
+    fireEvent.wheel(nav, { deltaY: 80, ctrlKey: true })
+    expect(nav.scrollLeft).toBe(100)
+    Object.defineProperty(nav.parentElement, "clientWidth", { value: 1000 })
+    act(() => resize())
+    expect(screen.queryByRole("button", { name: "全部标签" })).not.toBeInTheDocument()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test("finds overflow tabs by purchase number and closes only other unpinned pages", async () => {
+  const actor = userEvent.setup()
+  navigation.pathname = "/purchase-orders"
+  api.getPinnedPageTabs.mockResolvedValue({ pinned_paths: ["/products"] })
+  const view = render(detailFixture())
+  await waitForPinsLoaded()
+  const nav = screen.getByRole("navigation", { name: "页面标签" })
+  Object.defineProperty(nav.parentElement, "clientWidth", { value: 300 })
+  Object.defineProperty(nav, "scrollWidth", { value: 980 })
+  fireEvent.click(screen.getByText("打开明细甲"))
+  fireEvent.click(screen.getByText("打开明细乙"))
+  navigation.pathname = "/purchase-orders/43"
+  view.rerender(detailFixture())
+  await actor.click(screen.getByRole("button", { name: "全部标签" }))
+  const list = within(await screen.findByRole("dialog", { name: "全部标签" }))
+  const search = list.getByRole("textbox", { name: "搜索标签" })
+  await actor.type(search, "po-42")
+  expect(list.getByText("秋冬补货采购")).toBeVisible()
+  expect(list.queryByText("PO-43")).not.toBeInTheDocument()
+  await actor.keyboard("{Enter}")
+  expect(navigation.push).toHaveBeenCalledWith("/purchase-orders/42", { scroll: false })
+  navigation.pathname = "/purchase-orders/42"
+  view.rerender(detailFixture())
+  await actor.click(screen.getByRole("button", { name: "全部标签" }))
+  await actor.click(screen.getByRole("button", { name: "关闭其他未固定标签" }))
+  expect(within(nav).getAllByRole("link").map((link) => link.textContent)).toEqual(["商品信息档案", "秋冬补货采购"])
+  expect(window.sessionStorage.getItem("hede:session-query:v1:1:workspace:purchase-detail-tabs:v1")).not.toContain("PO-43")
+  expect(api.setPageTabPinned).not.toHaveBeenCalled()
 })

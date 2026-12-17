@@ -49,6 +49,24 @@ const levelElement: PurchasePrintTemplateElement = {
 }
 
 describe("resolvePurchasePrintElementText", () => {
+  it.each([
+    ["36", "36", "230"], ["230", "36", "230"], ["35-36", "35-36", "225-230"],
+    ["245/250", "39-40", "245-250"], ["", "-", "-"], ["均码", "-", "-"], ["34-XS", "-", "-"],
+  ])("formats %s for the EUR and CHN cells while preserving original sizes", (size, eur, chn) => {
+    const data = { ...label, size_name: size }
+    const element = { ...levelElement, field: "size_name" as const, show_label: false }
+    expect(resolvePurchasePrintElementText({ ...element, text: "EUR" }, data)).toBe(eur)
+    expect(resolvePurchasePrintElementText({ ...element, text: "CHN" }, data)).toBe(chn)
+    expect(resolvePurchasePrintElementText(element, data)).toBe(size || "-")
+  })
+
+  it("keeps the original color on existing templates and other brands", () => {
+    const data = { ...label, color_name: "米色（笑脸）" }
+    const element = { ...levelElement, field: "color_name" as const, show_label: false }
+    expect(resolvePurchasePrintElementText(element, { ...data, brand: "smiley" })).toBe(data.color_name)
+    expect(resolvePurchasePrintElementText({ ...element, text: "hide_smiley_suffix" }, data)).toBe(data.color_name)
+  })
+
   it("uses the template's custom product level", () => {
     expect(
       resolvePurchasePrintElementText(

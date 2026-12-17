@@ -336,12 +336,17 @@ export function startFeishuAuthorization(payload: { mode: "login" } | { mode: "b
   })
 }
 
+export type PinnedPageTabs = {
+  pinned_paths: string[]
+  purchase_details?: { id: number; document_number: string; summary: string }[]
+}
+
 export function getPinnedPageTabs() {
-  return request<{ pinned_paths: string[] }>("/auth/me/page-tabs")
+  return request<PinnedPageTabs>("/auth/me/page-tabs")
 }
 
 export function setPageTabPinned(pagePath: string, pinned: boolean) {
-  return request<{ pinned_paths: string[] }>("/auth/me/page-tabs", {
+  return request<PinnedPageTabs>("/auth/me/page-tabs", {
     method: pinned ? "PUT" : "DELETE",
     body: JSON.stringify({ page_path: pagePath }),
   })
