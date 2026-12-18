@@ -4,9 +4,13 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event
+from sqlalchemy.pool import StaticPool
 
-from api.routes.inventory import list_inventory_detail_unit_price_options, list_inventory_details
+from api.routes.inventory import list_inventory_detail_unit_price_options, list_inventory_details, router
+from domain.inventory_schema import INVENTORY_DETAIL_TABLE, INVENTORY_TABLE
 from storage.inventory_repository import InventoryRepository
 
 
@@ -34,7 +38,7 @@ class _Repository:
 
 
 def _request(repository: _Repository):
-    return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(inventory_repository=repository)))
+    return SimpleNamespace(state=SimpleNamespace(), app=SimpleNamespace(state=SimpleNamespace(inventory_repository=repository)))
 
 
 def test_inventory_detail_price_filter_is_applied_to_paged_query() -> None:
@@ -54,7 +58,52 @@ def test_inventory_detail_price_filter_is_applied_to_paged_query() -> None:
         "page": 2,
         "page_size": 100,
         "unit_price_values": [Decimal("99.50"), Decimal("199.90")],
+        "product_code": None,
     }
+
+
+def test_detail_code_search_is_literal_and_scoped_before_pagination() -> None:
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    event.listen(engine, "connect", lambda db, _: db.create_function("date_trunc", 2, lambda unit, value: value))
+    repository = object.__new__(InventoryRepository)
+    repository.engine = engine
+    try:
+        INVENTORY_TABLE.create(engine)
+        INVENTORY_DETAIL_TABLE.create(engine)
+        with engine.begin() as connection:
+            connection.execute(INVENTORY_TABLE.insert(), [
+                {"id": 42, "document_type": "进货订单"},
+                {"id": 43, "document_type": "进货订单"},
+            ])
+            connection.execute(INVENTORY_DETAIL_TABLE.insert().values(
+                extra_fields={"size_range": "35-36", "size_labels": "35|36"},
+            ), [
+                {"id": 1, "document_id": 42, "product_code": "UNRELATED", "unit_price": 99},
+                {"id": 2, "document_id": 42, "product_code": "SH-QG653-A", "unit_price": 99},
+                {"id": 3, "document_id": 42, "product_code": "SH-qg653-B", "unit_price": 120},
+                {"id": 4, "document_id": 43, "product_code": "SH-QG653-C", "unit_price": 99},
+                {"id": 5, "document_id": 42, "product_code": "SH-_%", "unit_price": 120},
+            ])
+        app = FastAPI()
+        app.state.inventory_repository = repository
+        app.include_router(router)
+        with TestClient(app) as client:
+            response = client.get("/inventory/42/details", params={"product_code": " qg65 ", "page": 2, "page_size": 1})
+            assert response.status_code == 200
+            page = response.json()
+            literal = client.get("/inventory/42/details", params={"product_code": "_%"}).json()
+            unfiltered = client.get("/inventory/42/details", params={"product_code": " ", "page_size": 1}).json()
+        assert unfiltered["total"] == 4
+        assert [row["id"] for row in literal["items"]] == [5]
+        assert page["total"] == 2
+        assert [row["id"] for row in page["items"]] == [3]
+        priced = repository.list_details_page(
+            42, product_code="QG65", unit_price_values=[Decimal("99")], page=1, page_size=100,
+        )
+        assert priced["total"] == 1
+        assert [row["id"] for row in priced["items"]] == [2]
+    finally:
+        engine.dispose()
 
 
 def test_inventory_detail_price_filter_parses_selected_values_and_blank() -> None:

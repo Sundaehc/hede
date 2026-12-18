@@ -7336,6 +7336,7 @@ def list_inventory_details(
     page: int | None = None,
     page_size: int | None = None,
     unit_price_values: str | None = None,
+    product_code: str | None = None,
 ):
     repository = request.app.state.inventory_repository
     record = repository.get_record(record_id)
@@ -7360,6 +7361,7 @@ def list_inventory_details(
                 raise HTTPException(status_code=400, detail="单价筛选项必须是大于等于 0 的数字")
             if parsed_value not in parsed_unit_price_values:
                 parsed_unit_price_values.append(parsed_value)
+    product_code = (product_code or "").strip() or None
     paged = page_size is not None
     if paged:
         result = repository.list_details_page(
@@ -7367,13 +7369,14 @@ def list_inventory_details(
             page=page or 1,
             page_size=page_size,
             unit_price_values=parsed_unit_price_values,
+            product_code=product_code,
         )
         details = result["items"]
         total = int(result["total"])
         response_page = int(result["page"])
         response_page_size = int(result["page_size"])
     else:
-        details = repository.list_details(record_id)
+        details = repository.list_details(record_id, product_code=product_code)
         total = len(details)
         response_page = 1
         response_page_size = total

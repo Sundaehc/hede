@@ -497,6 +497,19 @@ export interface BuyerStatItem {
   conversion: string | null
 }
 
+export interface BuyerSelectionStatItem {
+  buyer: string
+  submitted: number
+  passed_1: number
+  passed_2: number
+  rejected_1: number
+  ordered: number
+  qty: number | null
+  pass_rate_1: number | null
+  pass_rate_2: number | null
+  order_rate: number | null
+}
+
 export interface PageData<T> {
   items: T[]
   total: number

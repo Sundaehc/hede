@@ -1,4 +1,5 @@
 import { Skeleton } from "@/components/jinbankuai/ui/skeleton"
+import { progressThumbnailSize } from "@/components/jinbankuai/style-image-thumbnail"
 
 const tableRows = [0, 1, 2, 3]
 const cards = [0, 1, 2, 3, 4, 5]
@@ -8,7 +9,7 @@ export function StylesTableLoading() {
     <tr key={row} aria-hidden="true" className="styles-data-row">
       <td data-mobile-wide="">
         <div className="flex items-center gap-3">
-          <Skeleton className="size-14 shrink-0 rounded-lg" />
+          <Skeleton className={`${progressThumbnailSize} shrink-0 rounded-lg`} />
           <div className="w-full max-w-36 space-y-2">
             <Skeleton className="h-4 w-28 max-w-full" />
             <Skeleton className="h-2.5 w-full" />

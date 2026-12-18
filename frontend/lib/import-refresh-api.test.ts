@@ -3,6 +3,16 @@ import { listDetails, listInventory, listProducts } from "@/lib/api"
 
 afterEach(() => vi.restoreAllMocks())
 
+test("encodes the product code for detail searches and omits blank filters", async () => {
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ items: [], total: 0 })))
+  await listDetails(88, { page: 2, pageSize: 100, productCode: "  SH+A/B%  " })
+  await listDetails(88, { productCode: "   " })
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+    "/api/inventory/88/details?page=2&page_size=100&product_code=SH%2BA%2FB%25",
+    "/api/inventory/88/details",
+  ])
+})
+
 test("lists affected by imports always query fresh results with the existing filters", async () => {
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ items: [], total: 0 })))
   await listProducts({ brand: "cbanner_womens", query: "IMPORTED", page: 1, pageSize: 10 })

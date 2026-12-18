@@ -1,8 +1,10 @@
-import { fireEvent, render, screen, within } from "@testing-library/react"
-import { expect, test, vi } from "vitest"
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { afterEach, expect, test, vi } from "vitest"
 
 import StylesPage from "./page"
+import { StyleImageThumbnail } from "@/components/jinbankuai/style-image-thumbnail"
 import { ApiError, listStyles } from "@/lib/jinbankuai/api"
+import { progressImageInset } from "@/lib/jinbankuai/progress-image-inset"
 import type { PageData, StyleItem } from "@/lib/jinbankuai/types"
 
 vi.mock("@/lib/jinbankuai/api", async (importOriginal) => ({
@@ -14,6 +16,12 @@ vi.mock("@/lib/jinbankuai/styles-page-state", () => ({
   saveStylesPageState: () => undefined,
 }))
 
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
 test("keeps a single loading message and switches placeholders with the view", async () => {
   const pending = Promise.withResolvers<PageData<StyleItem>>()
   vi.mocked(listStyles).mockReturnValueOnce(pending.promise)
@@ -22,6 +30,7 @@ test("keeps a single loading message and switches placeholders with the view", a
   const list = within(screen.getByRole("region", { name: "款式列表" }))
   expect(list.getByRole("status")).toHaveTextContent("正在加载商品进度…")
   expect(list.getByRole("table").querySelectorAll("tbody tr")).toHaveLength(4)
+  expect(list.getByRole("table").querySelector("tbody td [data-slot='skeleton']")).toHaveClass("md:w-28", "md:h-16")
   expect(list.getByRole("button", { name: "下一页" })).toBeDisabled()
 
   fireEvent.click(list.getByRole("button", { name: "卡片视图" }))
@@ -33,4 +42,73 @@ test("keeps a single loading message and switches placeholders with the view", a
   expect(await list.findByRole("alert")).toHaveTextContent("请求失败（500）")
   expect(list.getByRole("button", { name: "重新加载" })).toBeEnabled()
   expect(container.querySelector("[data-slot='skeleton']")).toBeNull()
+})
+
+test("keeps a wide shoe thumbnail in the progress list and opens the original on click", async () => {
+  vi.spyOn(window, "scrollTo").mockImplementation(() => {})
+  // jsdom does not implement native dialog actions or element scrolling.
+  HTMLElement.prototype.scrollTo ??= () => {}
+  HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
+  HTMLDialogElement.prototype.close ??= function () { this.open = false }
+  vi.mocked(listStyles).mockResolvedValueOnce({
+    items: [{ style_no: "SH-01", image: { url: "/original.jpg", thumbnail_url: "/thumb.webp" } } as StyleItem],
+    page: 1, total: 1, page_size: 20,
+  })
+  render(<StylesPage />)
+  const button = await screen.findByRole("button", { name: "正在加载 SH-01 的鞋图" })
+  expect(button).toHaveClass("md:w-28", "md:h-16", "w-22", "h-14")
+  expect(button).toBeDisabled()
+  const image = button.querySelector("img")!
+  expect(image).toHaveAttribute("src", "/thumb.webp")
+  expect(image).toHaveClass("size-full", "object-contain", "object-center")
+  fireEvent.load(image)
+  fireEvent.click(button)
+  const dialog = screen.getByRole("dialog", { name: "SH-01 · 鞋图" })
+  expect(within(dialog).getByRole("img")).toHaveAttribute("src", "/original.jpg")
+  expect(screen.getByRole("button", { name: "查看 SH-01 的流程" })).toHaveAttribute("aria-expanded", "false")
+})
+
+test("retains the progress slot through fallback and failure without enlarging other pages", () => {
+  const props = { styleNo: "SH-02", disabled: false, onPreview: vi.fn() }
+  const view = render(<StyleImageThumbnail {...props} variant="progress" image={{ url: "/a.jpg", fallback_urls: ["/b.jpg"] }} />)
+  fireEvent.error(view.container.querySelector("img")!)
+  const fallback = view.container.querySelector("img")!
+  expect(fallback).toHaveAttribute("src", "/b.jpg")
+  fireEvent.load(fallback)
+  fireEvent.click(screen.getByRole("button"))
+  expect(props.onPreview).toHaveBeenCalledWith("/b.jpg")
+  fireEvent.error(fallback)
+  expect(screen.getByRole("button", { name: /鞋图加载失败/ })).toHaveClass("md:w-28", "md:h-16")
+  view.rerender(<StyleImageThumbnail {...props} variant="progress" />)
+  expect(screen.getByRole("button", { name: /暂无鞋图/ })).toHaveClass("md:w-28", "md:h-16")
+  view.rerender(<StyleImageThumbnail {...props} image={{ url: "/a.jpg" }} />)
+  expect(screen.getByRole("button")).toHaveClass("size-14")
+})
+
+test("keeps the same shoe proportions across different margins and preserves unreadable or full-frame images", () => {
+  vi.stubGlobal("CSS", { supports: () => true })
+  const image = new Image()
+  Object.defineProperty(image, "naturalWidth", { value: 800 })
+  const edge = 200
+  const data = new Uint8ClampedArray(edge * edge * 4).fill(255)
+  const getImageData = vi.fn(() => ({ data }))
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    drawImage: vi.fn(), getImageData,
+  } as unknown as CanvasRenderingContext2D)
+  expect(progressImageInset(image)).toBeUndefined()
+  function drawShoe(left: number, top: number, width: number, height: number) {
+    data.fill(255)
+    for (let y = top; y < top + height; y++) {
+      for (let x = left; x < left + width; x++) data[(y * edge + x) * 4] = 45
+    }
+  }
+  // Both sources should give the subject 160/176 (or 80/88) of the visible width.
+  drawShoe(20, 60, 160, 80)
+  expect(progressImageInset(image)).toBe("inset(28% 6% 28% 6%)")
+  drawShoe(60, 90, 80, 40)
+  expect(progressImageInset(image)).toBe("inset(44% 28% 34% 28%)")
+  data[0] = 50
+  expect(progressImageInset(image)).toBeUndefined()
+  getImageData.mockImplementationOnce(() => { throw new DOMException("Cross-origin", "SecurityError") })
+  expect(progressImageInset(image)).toBeUndefined()
 })

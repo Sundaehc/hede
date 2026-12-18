@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -143,6 +144,77 @@ test("shows the purchase detail total across pages, including an empty order", a
 
   view.rerender(panel(1, { ...record, id: 43 }))
   expect(await screen.findByText("共 0 行明细")).toBeVisible()
+})
+
+test("searches the entire order from page one and clears the previous selection and query", async () => {
+  const user = userEvent.setup()
+  detailsMock.mockImplementation(async (_id, { page, productCode }) => ({
+    items: productCode ? [{ ...details[0], product_code: "QG653223M85" }] : [details[1]],
+    total: productCode ? 1 : 101, page, page_size: 100,
+  }))
+  render(panel())
+  await user.click(await screen.findByRole("button", { name: "下一页" }))
+  await screen.findByText("当前第 101 行")
+  await user.click(screen.getByRole("checkbox", { name: "选择明细 SAME" }))
+  const search = screen.getByRole("searchbox", { name: "按货号搜索" })
+  await user.type(search, " qg653 {Enter}")
+  expect(await screen.findByText("匹配 1 行明细")).toBeVisible()
+  expect(detailsMock).toHaveBeenLastCalledWith(42, expect.objectContaining({ page: 1, pageSize: 100, productCode: "qg653" }))
+  expect(screen.getByRole("button", { name: "复制货号 QG653223M85" })).toBeVisible()
+  expect(screen.queryByRole("button", { name: "下一页" })).not.toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "打印已选" })).toBeDisabled()
+  expect(screen.getByRole("button", { name: "打印整单" })).toBeVisible()
+  expect(screen.getByRole("table").querySelector("tfoot")).toHaveTextContent("整单合计")
+  await user.click(screen.getByRole("button", { name: "清空货号搜索" }))
+  expect(search).toHaveValue("")
+  expect(search).toHaveFocus()
+  expect(await screen.findByText("共 101 行明细")).toBeVisible()
+  expect(detailsMock).toHaveBeenLastCalledWith(42, expect.objectContaining({ page: 1, productCode: undefined }))
+})
+
+test("debounces code searches, shows no matches and resets the search on a different document", async () => {
+  const user = userEvent.setup()
+  detailsMock.mockImplementation(async (_id, { productCode }) => ({
+    items: productCode ? [] : details, total: productCode ? 0 : 2, page: 1, page_size: 100,
+  }))
+  const view = render(panel())
+  await loaded()
+  const search = screen.getByRole("searchbox", { name: "按货号搜索" })
+  await user.type(search, "MISSING")
+  expect(await screen.findByText("没有匹配该货号的明细")).toBeVisible()
+  expect(screen.getByText("匹配 0 行明细")).toBeVisible()
+  expect(detailsMock).toHaveBeenCalledTimes(2)
+  await user.keyboard("{Escape}")
+  await loaded()
+  expect(search).toHaveValue("")
+  await user.type(search, "OTHER{Enter}")
+  await screen.findByText("匹配 0 行明细")
+  view.rerender(panel(1, { ...record, id: 43 }))
+  await loaded()
+  expect(screen.getByRole("searchbox", { name: "按货号搜索" })).toHaveValue("")
+  expect(detailsMock).toHaveBeenLastCalledWith(43, expect.objectContaining({ productCode: undefined }))
+  view.rerender(panel(1, { ...record, id: 44, document_type: "进货单" }))
+  await screen.findByText(/1-2 \/ 2 条/)
+  expect(screen.queryByRole("searchbox", { name: "按货号搜索" })).not.toBeInTheDocument()
+})
+
+test("keeps the active code while paging and ignores a late result after clearing", async () => {
+  const user = userEvent.setup()
+  const pending = Promise.withResolvers<{ items: typeof details; total: number }>()
+  detailsMock.mockImplementation(async (_id, { page, productCode }) => {
+    if (!productCode) return { items: details, total: 2 }
+    return page === 1 ? { items: [details[0]], total: 101 } : pending.promise
+  })
+  render(panel())
+  await loaded()
+  await user.type(screen.getByRole("searchbox", { name: "按货号搜索" }), "SAM{Enter}")
+  await user.click(await screen.findByRole("button", { name: "下一页" }))
+  expect(detailsMock).toHaveBeenLastCalledWith(42, expect.objectContaining({ page: 2, productCode: "SAM" }))
+  await user.click(screen.getByRole("button", { name: "清空货号搜索" }))
+  await loaded()
+  await act(async () => pending.resolve({ items: [details[0]], total: 101 }))
+  expect(screen.getByText("共 2 行明细")).toBeVisible()
+  expect(screen.getByText("第二行")).toBeVisible()
 })
 
 test("copies the exact purchase detail product code without selecting the row", async () => {

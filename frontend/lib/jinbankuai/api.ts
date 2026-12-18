@@ -6,6 +6,7 @@
 
 import type {
   ApiResponse,
+  BuyerSelectionStatItem,
   BuyerStatItem,
   BuyerSourceDetail,
   BuyerSourceQuery,
@@ -941,6 +942,10 @@ export function statsNodes(options?: { signal?: AbortSignal }) {
 
 export function statsBuyer() {
   return request<BuyerStatItem[]>("/stats/buyer")
+}
+
+export function statsBuyerSelection(options?: { signal?: AbortSignal }) {
+  return request<BuyerSelectionStatItem[]>("/stats/buyer-selection", options)
 }
 
 export const BUYER_SOURCE_SELECTION_UNAVAILABLE =

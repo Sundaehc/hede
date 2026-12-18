@@ -4044,9 +4044,19 @@ class InventoryRepository:
 
     # ── Inventory Details ───────────────────────────────────────────
 
-    def list_details(self, document_id: int, *, detail_ids: list[int] | None = None) -> list[dict[str, object]]:
+    @staticmethod
+    def _detail_conditions(document_id: int, product_code: str | None):
         table = INVENTORY_DETAIL_TABLE
-        statement = select(table).where(table.c.document_id == document_id).order_by(table.c.id)
+        conditions = [table.c.document_id == document_id]
+        if product_code:
+            conditions.append(table.c.product_code.icontains(product_code, autoescape=True))
+        return conditions
+
+    def list_details(
+        self, document_id: int, *, detail_ids: list[int] | None = None, product_code: str | None = None,
+    ) -> list[dict[str, object]]:
+        table = INVENTORY_DETAIL_TABLE
+        statement = select(table).where(*self._detail_conditions(document_id, product_code)).order_by(table.c.id)
         if detail_ids is not None:
             statement = statement.where(table.c.id.in_(detail_ids))
         with self.engine.connect() as connection:
@@ -4059,12 +4069,13 @@ class InventoryRepository:
         page: int,
         page_size: int,
         unit_price_values: list[Decimal | None] | None = None,
+        product_code: str | None = None,
     ) -> dict[str, object]:
         table = INVENTORY_DETAIL_TABLE
         normalized_page = max(1, page)
         normalized_page_size = min(max(1, page_size), 500)
         offset = (normalized_page - 1) * normalized_page_size
-        conditions = [table.c.document_id == document_id]
+        conditions = self._detail_conditions(document_id, product_code)
         if unit_price_values is not None:
             numeric_values = [value for value in unit_price_values if value is not None]
             value_conditions = []

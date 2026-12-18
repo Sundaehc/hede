@@ -805,7 +805,7 @@ def test_inventory_detail_list_refreshes_legacy_size_labels_from_product_size_gr
         def get_record(self, record_id):
             return {"id": record_id, "document_type": "报溢单", "supplier": "", "raw_payload": {}}
 
-        def list_details(self, record_id):
+        def list_details(self, record_id, *, product_code=None):
             return [{
                 "id": 1,
                 "document_id": record_id,
@@ -829,7 +829,7 @@ def test_inventory_detail_list_refreshes_legacy_size_labels_from_product_size_gr
             "NI尺码段35-47": (("35", "35"), ("36", "36"), ("37", "37"))
         },
     )
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(inventory_repository=_Repository())))
+    request = SimpleNamespace(state=SimpleNamespace(), app=SimpleNamespace(state=SimpleNamespace(inventory_repository=_Repository())))
 
     result = inventory_routes.list_inventory_details(request, 1)
 
@@ -855,7 +855,7 @@ def test_inventory_detail_list_maps_legacy_millimeter_size_to_combined_group(mon
         def get_record(self, record_id):
             return {"id": record_id, "document_type": "报溢单", "supplier": "", "raw_payload": {}}
 
-        def list_details(self, record_id):
+        def list_details(self, record_id, *, product_code=None):
             return [{
                 "id": 1,
                 "document_id": record_id,
@@ -898,7 +898,7 @@ def test_inventory_detail_list_maps_legacy_millimeter_size_to_combined_group(mon
             )
         },
     )
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(inventory_repository=_Repository())))
+    request = SimpleNamespace(state=SimpleNamespace(), app=SimpleNamespace(state=SimpleNamespace(inventory_repository=_Repository())))
 
     result = inventory_routes.list_inventory_details(request, 1)
 
@@ -972,7 +972,7 @@ def test_inventory_detail_list_recovers_color_for_full_ni_combined_size(monkeypa
         def get_record(self, record_id):
             return {"id": record_id, "document_type": "报溢单", "supplier": "", "raw_payload": {}}
 
-        def list_details(self, record_id):
+        def list_details(self, record_id, *, product_code=None):
             return [{
                 "id": 1,
                 "document_id": record_id,
@@ -1008,7 +1008,7 @@ def test_inventory_detail_list_recovers_color_for_full_ni_combined_size(monkeypa
             "NI合码35-46": (("45-46", "45-46"),)
         },
     )
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(inventory_repository=_Repository())))
+    request = SimpleNamespace(state=SimpleNamespace(), app=SimpleNamespace(state=SimpleNamespace(inventory_repository=_Repository())))
 
     result = inventory_routes.list_inventory_details(request, 1)
 

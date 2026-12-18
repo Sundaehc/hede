@@ -464,6 +464,7 @@ export default function StylesPage() {
                         onDoubleClick={(event) => event.stopPropagation()}
                       >
                         <StyleImageThumbnail
+                          variant="progress"
                           styleNo={displayStyleNo(s.style_no, s.is_archived)}
                           image={s.image}
                           disabled={false}

@@ -2614,12 +2614,14 @@ export function listDetails(
   params?: {
     page?: number
     pageSize?: number
+    productCode?: string
     unitPriceValues?: string[]
   }
 ) {
   const search = new URLSearchParams()
   if (params?.page) search.set("page", String(params.page))
   if (params?.pageSize) search.set("page_size", String(params.pageSize))
+  if (params?.productCode?.trim()) search.set("product_code", params.productCode.trim())
   if (params?.unitPriceValues?.length) search.set("unit_price_values", params.unitPriceValues.join(","))
   const suffix = search.size > 0 ? `?${search.toString()}` : ""
   return request<{

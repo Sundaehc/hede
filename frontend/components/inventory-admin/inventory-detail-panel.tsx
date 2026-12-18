@@ -454,6 +454,61 @@ function CopyablePurchaseCode({ code }: { code: string }) {
   )
 }
 
+function PurchaseDetailSearch({ value, onSearch }: { value: string; onSearch: (code: string) => void }) {
+  const [input, setInput] = useState(value)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const query = input.trim()
+
+  useEffect(() => {
+    if (query === value) return
+    const timer = window.setTimeout(() => onSearch(query), 250)
+    return () => window.clearTimeout(timer)
+  }, [query, value, onSearch])
+
+  function clear() {
+    setInput("")
+    onSearch("")
+    inputRef.current?.focus()
+  }
+
+  return (
+    <div className="relative w-48 max-w-full">
+      <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+      <Input
+        ref={inputRef}
+        type="search"
+        aria-label="按货号搜索"
+        placeholder="按货号搜索"
+        autoComplete="off"
+        value={input}
+        className="h-8 px-8 text-sm text-foreground [&::-webkit-search-cancel-button]:hidden"
+        onChange={(event) => {
+          setInput(event.target.value)
+          if (!event.target.value.trim()) onSearch("")
+        }}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return
+          if (event.key === "Enter") onSearch(query)
+          if (event.key === "Escape" && input) {
+            event.preventDefault()
+            event.stopPropagation()
+            clear()
+          }
+        }}
+      />
+      {input && (
+        <Button
+          type="button" variant="ghost" size="icon"
+          className="absolute top-1 right-1 size-6 text-muted-foreground"
+          aria-label="清空货号搜索" onClick={clear}
+        >
+          <X className="size-3.5" />
+        </Button>
+      )}
+    </div>
+  )
+}
+
 export function InventoryDetailPanel({
   record, suppliers, onClose, onTotalChanged, onDocumentUpdated, presentation = "drawer", readOnly = false,
   canCreate = !readOnly, canEdit = !readOnly, canDelete = !readOnly, canImport = !readOnly,
@@ -469,6 +524,9 @@ export function InventoryDetailPanel({
   const [items, setItems] = useState<InventoryDetail[]>([])
   const [isLoading, setIsLoading] = useState(false)
   const [detailPage, setDetailPage] = useState(1)
+  const [codeFilter, setCodeFilter] = useState<{ documentId: number; code: string } | null>(null)
+  const detailCode = isPurchaseOrder && codeFilter?.documentId === documentId ? codeFilter.code : ""
+  const tableScrollRef = useRef<HTMLDivElement>(null)
   const [detailCount, setDetailCount] = useState<number | "error" | null>(null)
   const detailTotal = typeof detailCount === "number" ? detailCount : 0
   const [unitPriceValues, setUnitPriceValues] = useState<string[] | null>(null)
@@ -599,6 +657,17 @@ export function InventoryDetailPanel({
     }
   }, [documentId])
 
+  const searchDetails = useCallback((code: string) => {
+    if (!documentId || code === detailCode) return
+    detailRequestIdRef.current += 1
+    setCodeFilter(code ? { documentId, code } : null)
+    setDetailPage(1)
+    setSelectedIds(new Set())
+    setIsLoading(true)
+    setItems([])
+    if (tableScrollRef.current) tableScrollRef.current.scrollTop = 0
+  }, [documentId, detailCode])
+
   const load = useCallback(async () => {
     if (!documentId) return
     const requestId = ++detailRequestIdRef.current
@@ -607,6 +676,7 @@ export function InventoryDetailPanel({
       const res = await listDetails(documentId, {
         page: detailPage,
         pageSize: DETAIL_PAGE_SIZE,
+        productCode: detailCode || undefined,
         unitPriceValues: unitPriceValues || undefined,
       })
       if (requestId !== detailRequestIdRef.current) return
@@ -631,7 +701,7 @@ export function InventoryDetailPanel({
     } finally {
       if (requestId === detailRequestIdRef.current) setIsLoading(false)
     }
-  }, [detailPage, documentId, unitPriceValues])
+  }, [detailPage, documentId, detailCode, unitPriceValues])
 
   useCrossTabRefresh(["inventory", "products"], () => { void load(); onTotalChanged() },
     !documentId || formOpen || isSaving || isReplacing || isDeleting
@@ -641,6 +711,7 @@ export function InventoryDetailPanel({
     setSelectedIds(new Set())
     setReplaceValidation(null)
     setDetailPage(1)
+    setCodeFilter(null)
     setDetailCount(null)
     setUnitPriceValues(null)
     setUnitPriceFilterOpen(false)
@@ -1120,6 +1191,7 @@ export function InventoryDetailPanel({
       if (replaceInputRef.current) replaceInputRef.current.value = ""
       detailRequestIdRef.current += 1
       setDetailPage(1)
+      setCodeFilter(null)
       setUnitPriceValues(null)
       setUnitPriceOptionsLoaded(false)
       setSelectedIds(new Set())
@@ -1392,10 +1464,11 @@ export function InventoryDetailPanel({
             <p className="text-xs text-muted-foreground">单据 {record?.document_number || documentId}{!isPurchaseOrder && detailTotal > 0 ? ` · ${firstDetailIndex}-${lastDetailIndex} / ${detailTotal} 条` : ""}</p>
             {isPurchaseOrder && record && <PurchaseDocumentNote key={record.id} record={record} onUpdated={canEdit ? onDocumentUpdated : undefined} />}
             {isPurchaseOrder && (
-              <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
+                <PurchaseDetailSearch key={`${documentId}:${importRevision}`} value={detailCode} onSearch={searchDetails} />
                 <span role="status" className="font-medium tabular-nums text-foreground">
                   {isLoading ? "正在读取明细行数…" : detailCount === "error" ? "明细行数读取失败" : (
-                    typeof detailCount === "number" && `共 ${detailCount} 行明细`
+                    typeof detailCount === "number" && `${detailCode ? "匹配" : "共"} ${detailCount} 行明细`
                   )}
                   {!isLoading && detailTotal > DETAIL_PAGE_SIZE && (
                     <span className="ml-2 font-normal text-muted-foreground">
@@ -1474,7 +1547,7 @@ export function InventoryDetailPanel({
                   title="直接打印到本机 TSCTTP-244 Pro"
                 >
                   {isPrinting ? <LoaderCircle className="h-4 w-4 animate-spin motion-reduce:animate-none" /> : <Printer className="h-4 w-4" />}
-                  <span className="ml-1.5">{printPhase === "preparing" ? "准备标签..." : printPhase === "sending" ? "正在发送..." : printPhase === "cancelling" ? "正在取消..." : "打印"}</span>
+                  <span className="ml-1.5">{printPhase === "preparing" ? "准备标签..." : printPhase === "sending" ? "正在发送..." : printPhase === "cancelling" ? "正在取消..." : detailCode ? "打印整单" : "打印"}</span>
                 </Button>
                 <Button
                   size="sm"
@@ -1542,7 +1615,7 @@ export function InventoryDetailPanel({
         </div>
 
         {/* Table */}
-        <div className="flex-1 overflow-auto">
+        <div ref={tableScrollRef} className="flex-1 overflow-auto">
           <table
             className={tableClassName}
             style={isPurchaseOrder ? { width: purchaseTableWidth, minWidth: purchaseTableWidth } : !isAccountingDocument ? { minWidth: inventoryTableMinWidth } : undefined}
@@ -1768,8 +1841,10 @@ export function InventoryDetailPanel({
               )}
               {!isLoading && items.length === 0 && (
                 <tr>
-                  <td colSpan={detailColumnCount} className="px-6 py-12 text-center text-muted-foreground">
-                    {isPurchaseOrder && detailCount === "error" ? "明细加载失败" : hasUnitPriceFilter ? "没有符合单价条件的明细" : "暂无明细数据"}
+                  <td colSpan={detailColumnCount} className="px-6 py-12 text-muted-foreground">
+                    <span className={detailCode ? "sticky left-6" : "block text-center"}>
+                      {isPurchaseOrder && detailCount === "error" ? "明细加载失败" : detailCode ? "没有匹配该货号的明细" : hasUnitPriceFilter ? "没有符合单价条件的明细" : "暂无明细数据"}
+                    </span>
                   </td>
                 </tr>
               )}
@@ -1842,7 +1917,7 @@ export function InventoryDetailPanel({
             {isPurchaseOrder && !isLoading && detailTotal > 0 && (
               <tfoot>
                 <tr className="border-t-2 border-border bg-muted/60 font-medium">
-                  <td className="sticky left-0 z-10 bg-muted px-1 py-3 text-center whitespace-nowrap">合计</td>
+                  <td className="sticky left-0 z-10 bg-muted px-1 py-3 text-center whitespace-nowrap">{detailCode && <span className="block">整单</span>}合计</td>
                   {columnOrder.map((key) => {
                     const fixed = key === firstVisibleColumn ? "sticky left-10 z-10 bg-muted" : ""
                     if (key === "sizes") return tableSizeColumns.map((size, sizeIndex) => <td key={`size:${size}`} className={sizeIndex === 0 ? fixed : ""} />)
