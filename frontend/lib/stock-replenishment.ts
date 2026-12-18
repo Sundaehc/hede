@@ -16,6 +16,7 @@ export type ReplenishmentRuleResponse = {
 }
 export type ReplenishmentFilters = {
   brand: string
+  grade?: string
   supplier: string
   query: string
   window_days: number
@@ -35,6 +36,11 @@ export type SupplierReplenishmentSummary = {
 }
 
 export type ReplenishmentItem = {
+  grade?: string
+  sales_180?: number | null
+  sales_365?: number | null
+  target_quantity?: number | null
+  replenishment_reason?: string
   image_url?: string | null
   id: number
   sku: string
@@ -61,7 +67,8 @@ export type ReplenishmentItem = {
     ratio: number
     available_quantity: string
     purchase_in_transit: string
-    daily_demand: string
+    daily_demand: string | null
+    target_quantity?: number | null
     stock_days: string | null
     at_risk: boolean
     suggested_quantity: number

@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 def list_replenishment(request: Request, brand: str = Query(min_length=1, max_length=100),
     supplier: str = Query(default="", max_length=200), query: str = Query(default="", max_length=200),
     status: Literal["suggested", "pending", "all"] = "suggested", window_days: int = 30,
+    grade: Literal["", "切货", "滞销", "动销", "爆款", "未分级", "待核对"] = "",
     deduct_transit: bool = False, page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=100), refresh: bool = False):
     _validate_brand(request, brand)
@@ -34,7 +35,8 @@ def list_replenishment(request: Request, brand: str = Query(min_length=1, max_le
     blocked = {item["id"]: reason for item in facts["items"]
                if (reason := replenishment_block(item["id"], decisions))}
     result = select_replenishment(facts, state.stock_replenishment_rules.list_rules(brand), blocked=blocked,
-        supplier=supplier, query=query, status=status, page=page, page_size=page_size, deduct_transit=deduct_transit)
+        supplier=supplier, query=query, grade=grade if brand == "smiley" else "", status=status,
+        page=page, page_size=page_size, deduct_transit=deduct_transit)
     add_stock_product_images(request, result["items"], brand=brand)
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
 

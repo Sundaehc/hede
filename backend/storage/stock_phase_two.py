@@ -12,9 +12,9 @@ from domain.stock_alerts import ArchiveMatcher, code, launch_day
 from domain.stock_phase_two import allocation_heel, allocation_seasons, arrival_status, choose_weights
 from domain.stock_portfolio import group_key
 from storage.seasonal_analysis_facts import _indexed_sales_codes
-from storage.stock_alert_facts import _sales_dates
+from storage.stock_alert_facts import _sales_dates, _stock_sales_dates
 from storage.stock_operating_rules import META
-from storage.stock_replenishment_facts import _catalog
+from storage.stock_replenishment_facts import UNEXPLAINED_NEGATIVE, _catalog, smiley_sales
 
 BASELINES = Table("stock_size_baselines", META,
     Column("brand", Text, primary_key=True), Column("category", Text, primary_key=True),
@@ -438,8 +438,9 @@ def planning_facts(connection, repository, brand, product_id, today, *, show_ord
     stock_rows, unassigned_stock = 0, False
     if inspector.has_table("jst_full_stock"):
         stock_date = connection.execute(text("SELECT max(sync_date) FROM jst_full_stock")).scalar()
-        for goods, style, spec, available, inbound in connection.execute(text("""SELECT product_code, style_code, size,
-                sum(available_qty), sum(purchase_in_transit_qty) FROM jst_full_stock
+        negative_check = UNEXPLAINED_NEGATIVE if brand == "smiley" else "0"
+        for goods, style, spec, available, inbound, invalid in connection.execute(text(f"""SELECT product_code, style_code, size,
+                sum(available_qty), sum(purchase_in_transit_qty), {negative_check} FROM jst_full_stock
                 WHERE sync_date=:day AND (product_code=ANY(:codes) OR style_code=ANY(:codes))
                 GROUP BY product_code, style_code, size"""), {"day": stock_date, "codes": codes}):
             identity = matcher.resolve(goods, style)
@@ -449,18 +450,37 @@ def planning_facts(connection, repository, brand, product_id, today, *, show_ord
                 continue
             stock_rows += 1
             size = _size_from_source(sizes, spec, goods, product, explicit=True)
-            if size and available is not None and all(qty is None or (qty >= 0 and qty == int(qty)) for qty in (available, inbound)):
+            if invalid:
+                unassigned_stock = True
+            elif (size and available is not None and available == int(available)
+                  and (available >= 0 or brand == "smiley")
+                  and (inbound is None or (inbound >= 0 and inbound == int(inbound)))):
                 stock[size] += int(available)
                 if inbound is not None:
                     transit[size] += int(inbound)
             elif available is None or available or inbound:
                 unassigned_stock = True
     size_sales = _size_sales(connection, inspector, matcher, key, sizes, codes, today)
-    references = _allocation_references(connection, inspector, matcher, key, sizes, result, today,
-                                        reference_category, reference_product_id)
+    if brand == "smiley":
+        references = {"baseline": None, "legacy_baseline": None, "reference": None,
+                      "other_colors": [], "related_categories": []}
+        sku = product["sku"]
+        duplicate = any(k != key and k[0] == brand and row["sku"] == sku for k, row in matcher.products.items())
+        if duplicate:
+            result["grading_issue"] = "档案货号重复，近销无法唯一匹配"
+        elif stock_date and size_sales["cutoff"] and inspector.has_table("factory_channel_sales_daily_summaries"):
+            _, jst_date, vip_date = _stock_sales_dates(connection)
+            end = min(today - timedelta(days=1), stock_date - timedelta(days=1), jst_date, vip_date)
+            result.update(smiley_sales(connection, end, {sku: launch_day(product.get("launch_date"))}, single_sku=sku)[sku])
+            result["grade_end"] = end
+        if not stock:
+            unassigned_stock = True
+    else:
+        references = _allocation_references(connection, inspector, matcher, key, sizes, result, today,
+                                            reference_category, reference_product_id)
     if "reference_error" in references:
         return references
-    return result | {"stock_date": stock_date, "stock_ready": bool(stock_rows and sizes and not unassigned_stock and stock_date == today
-        and all(quantity >= 0 for quantity in stock.values())), "stock": dict(stock), "source_transit": dict(transit),
+    return result | {"stock_date": stock_date, "stock_ready": bool(stock_rows and sizes and not unassigned_stock and stock_date == today),
+        "stock": dict(stock), "source_transit": dict(transit),
         **size_sales, **references}
 

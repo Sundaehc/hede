@@ -17,6 +17,11 @@ from storage.stock_alert_facts import _sales_dates, _stock_sales_dates
 
 _cache, _lock, _build_lock = OrderedDict(), Lock(), Lock()
 TTL, MAX_BYTES = 120, 8 * 1024 * 1024
+# Check each warehouse separately. Order commitments may legitimately exceed stock.
+UNEXPLAINED_NEGATIVE = """max(CASE WHEN available_qty < 0 AND (
+    actual_stock_qty >= 0 AND order_occupy_qty > actual_stock_qty
+    AND available_qty = actual_stock_qty - order_occupy_qty
+) IS NOT TRUE THEN 1 ELSE 0 END)"""
 
 
 def _catalog(connection, repository, brand=None, *, overview=False, inspector=None, allocation=False,
@@ -109,6 +114,46 @@ def _overview_stock_date(connection, inspector, stock_date, end):
     return stock_date, False
 
 
+def _coverage(connection, brand, first, last):
+    if not first or not last or first > last:
+        return {}
+    coverage = {name: _sales_dates(connection, name, last, first) for name in ("jst_daily_sales", "vip_daily_sales")}
+    coverage["factory_channel_sales_daily_summaries"] = list(connection.execute(text("""SELECT DISTINCT sales_date
+        FROM factory_channel_sales_daily_summaries WHERE sales_date BETWEEN :start AND :end
+        AND brand = :brand AND match_status = 'date_marker' ORDER BY sales_date"""),
+        {"start": first, "end": last, "brand": brand}).scalars())
+    if connection.dialect.name != "postgresql":
+        coverage = {name: [launch_day(day) for day in dates] for name, dates in coverage.items()}
+    return coverage
+
+
+def smiley_sales(connection, end, launches_by_sku, *, covered=None, single_sku=None):
+    """A missing day in the annual window must not invalidate a complete 180-day window."""
+    if not end:
+        return {}
+    start, recent = end - timedelta(days=364), end - timedelta(days=179)
+    if covered is None:
+        covered = _coverage(connection, "smiley", start, end)
+    restriction = "AND product_code = :sku" if single_sku is not None else ""
+    rows = connection.execute(text(f"""SELECT product_code,
+        sum(quantity) FILTER (WHERE sales_date >= :recent), sum(quantity)
+        FROM factory_channel_sales_daily_summaries
+        WHERE brand = :brand AND match_status = 'matched' AND sales_date BETWEEN :start AND :end
+        {restriction} GROUP BY product_code"""),
+        {"brand": "smiley", "start": start, "recent": recent, "end": end, "sku": single_sku})
+    totals = {sku: (int(net180 or 0), int(net365 or 0)) for sku, net180, net365 in rows}
+    result = {}
+    for sku, launch in launches_by_sku.items():
+        result[sku] = {}
+        for days, first, value in zip((180, 365), (recent, start), totals.get(sku, (0, 0))):
+            first = max(first, launch) if launch else first
+            expected = (end - first).days + 1
+            complete = expected > 0 and covered and all(
+                len(dates) - bisect_left(dates, first) == expected for dates in covered.values())
+            result[sku][f"sales_{days}"] = value if complete else None
+    return result
+
+
 def _load(connection, repository, brand, today, window_days, *, overview=False, shared=None,
           use_aligned_snapshot=False):
     inspector = inspect(connection)
@@ -150,11 +195,7 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
             if size["barcode"]:
                 size_names[group, size["barcode"]].add(size["name"])
                 size_barcodes[group, size["barcode"]].add(size["name"])
-    # Check each negative warehouse row so another warehouse's orders cannot explain it.
-    negative_stock_check = """max(CASE WHEN available_qty < 0 AND (
-        actual_stock_qty >= 0 AND order_occupy_qty > actual_stock_qty
-        AND available_qty = actual_stock_qty - order_occupy_qty
-    ) IS NOT TRUE THEN 1 ELSE 0 END)""" if overview else "0"
+    negative_stock_check = UNEXPLAINED_NEGATIVE if overview or brand == "smiley" else "0"
     stock_query = """SELECT product_code, NULL, NULL, available_qty, 0, 0
         FROM jst_daily_stock WHERE stock_date_value = :day""" if historical_stock else f"""SELECT product_code, style_code, size,
         sum(available_qty) AS available, sum(purchase_in_transit_qty) AS transit,
@@ -173,7 +214,7 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
         available, transit = Decimal(str(available or 0)), Decimal(str(transit or 0))
         stocks[identity] += available
         transits[identity] += transit
-        if available < 0 and unexplained_negative:
+        if unexplained_negative and (available < 0 or brand == "smiley"):
             unexplained_negative_stock.add(identity)
         group = str(item.get("size_range") or "")
         raw_size = code(size)
@@ -201,7 +242,7 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
                 quantities[1] += transit
         else:
             size_name = next(iter(matches))
-            if overview:
+            if overview or brand == "smiley":
                 explicit_sizes[identity].add(size_name)
             stock_sizes[identity, size_name] += available
             transit_sizes[identity, size_name] += transit
@@ -223,27 +264,24 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
                            if qty > 0 and launches[key] and launches[key] <= historic_end]
         first = min([*active_launches, *([start] if start else [])], default=None)
         last = historic_end
-    coverage = {}
-    if first and last and first <= last:
-        coverage = {name: _sales_dates(connection, name, last, first) for name in ("jst_daily_sales", "vip_daily_sales")}
-        coverage["factory_channel_sales_daily_summaries"] = list(connection.execute(text("""SELECT DISTINCT sales_date
-            FROM factory_channel_sales_daily_summaries WHERE sales_date BETWEEN :start AND :end
-            AND brand = :brand AND match_status = 'date_marker' ORDER BY sales_date"""),
-            {"start": first, "end": last, "brand": brand}).scalars())
-    if connection.dialect.name != "postgresql":
-        coverage = {name: [launch_day(day) for day in dates] for name, dates in coverage.items()}
+    if brand == "smiley" and end:
+        first = min(first, end - timedelta(days=364))
+    coverage = _coverage(connection, brand, first, last)
     covered = {name: dates[:bisect_left(dates, end + timedelta(days=1))] for name, dates in coverage.items()} if end else {}
     if shared is not None:
         shared.update(matcher=matcher, inspector=inspector,
                       stock={key: qty for key, qty in stocks.items() if qty > 0},
                       stock_date=stock_date, sales_end=historic_end, coverage=coverage)
     sku_keys = {item["sku"]: key for key, item in selected.items()}
-    if overview:
+    ambiguous = set()
+    if overview or brand == "smiley":
         sku_groups = defaultdict(list)
         for key, item in selected.items():
             sku_groups[item["sku"]].append(key)
         ambiguous = {key for keys in sku_groups.values() if len(keys) != 1 for key in keys}
         sku_keys = {sku: keys[0] for sku, keys in sku_groups.items() if len(keys) == 1}
+    long_sales = smiley_sales(connection, end, {sku: launches[key] for sku, key in sku_keys.items()},
+                              covered=covered) if brand == "smiley" else {}
     recent = defaultdict(lambda: defaultdict(int))
     sales, returns = defaultdict(Decimal), defaultdict(Decimal)
     if end:
@@ -280,7 +318,9 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
     items = []
     for identity, item in selected.items():
         # Include sold-out products with recent sales, as well as stock/in-transit.
-        if not (stocks[identity] or transits[identity] or sales[identity] or returns[identity] or (overview and recent.get(identity))):
+        windows = long_sales.get(item["sku"], {})
+        if not (stocks[identity] or transits[identity] or sales[identity] or returns[identity] or (overview and recent.get(identity))
+                or (brand == "smiley" and (identity in seen or any(windows.values()) or identity in ambiguous))):
             continue
         launch, issues = launches[identity], []
         item_start = max(start, launch) if start and launch else start
@@ -298,7 +338,7 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
                 count = len(dates) - bisect_left(dates, item_start)
                 if count < observation_days:
                     issues.append(f"{label}缺少 {observation_days - count} 天")
-        if overview and identity in ambiguous:
+        if identity in ambiguous:
             issues.append("档案货号重复，近销无法唯一匹配")
         group = str(item.get("size_range") or "")
         sizes = groups.get(group, [])
@@ -312,6 +352,12 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
                       "season": item.get("season_category"), "year": item.get("year"), "category": item.get("category"),
                       "observation_days": observation_days, "issues": issues,
                       "size_issues": _stock_size_issues(group, size_mismatches.get(identity, {}))})
+        if brand == "smiley":
+            items[-1].update(sales_180=windows.get("sales_180"), sales_365=windows.get("sales_365"))
+            if identity in unexplained_negative_stock:
+                items[-1]["size_issues"].append("负可售库存与订单占用不符，请核对库存")
+            if not explicit_sizes[identity] and not items[-1]["size_issues"]:
+                items[-1]["size_issues"].append("缺少可匹配的分码库存明细")
         if overview:
             items[-1].update(launch_date=launch.isoformat() if launch else None,
                 season=item.get("season_category"), year=item.get("year"), upper_material=item.get("upper_material"),
@@ -324,8 +370,13 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
                "在途仅展示聚水潭采购在途，不含调拨、退货在途；没有明确到货日期，默认不抵扣。勾选抵扣表示假设全部在途能按时到货。",
                "起订量按当前品牌同一供应商全部商品的有效补货建议合计，与搜索、分页无关；未达起订量只提示差额，不自动凑单。",
                "新增商品或修改货号后，历史销量匹配需等待已有渠道日汇总重建，本页刷新不会重建来源数据。"]
+    if brand == "smiley":
+        notices = ["分级使用聚水潭、唯品去重后的全渠道净销量。两个周期分别校验日销，缺日显示为 —，上市前不要求覆盖。",
+                   "补单只看可售现货。逐码扣除现货和采购在途，不含调拨和退货在途。因订单占用产生的负可售数会抵减在途。",
+                   "合码比例相加，其他尺码只计入现货总数。",
+                   "未分级商品不补单。请核对采购到货时间，建议不会自动生成采购单。", *notices[-2:]]
     if stock_date and stock_date < today:
-        notices.append(f"库存快照为 {stock_date}，预计可售天数从该快照起算，请核对库存时效。")
+        notices.append(f"库存快照为 {stock_date}，请核对库存时效。")
     if end and end < today - timedelta(days=1):
         notices.append(f"销量截至 {end}，未更新至昨日，结果仅供参考。")
     return {**base, "items": items, "stock_date": str(stock_date) if stock_date else None,

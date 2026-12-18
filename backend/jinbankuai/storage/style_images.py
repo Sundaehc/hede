@@ -175,7 +175,19 @@ def thumbnail(path: Path, metadata: os.stat_result) -> bytes | None:
 
 @lru_cache(maxsize=512)
 def _render_thumbnail(path: Path, modified_ns: int, size: int, inode: int) -> bytes | None:
-    with Image.open(path, formats=("JPEG", "PNG", "WEBP", "GIF")) as source:
+    return _encode_thumbnail(path, size)
+
+
+def thumbnail_bytes(data: bytes) -> bytes | None:
+    """对象存储的原图直接在内存处理，不将原图放进本地文件缓存。"""
+    try:
+        return _encode_thumbnail(BytesIO(data), len(data))
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        return None
+
+
+def _encode_thumbnail(source_file: Path | BytesIO, size: int) -> bytes | None:
+    with Image.open(source_file, formats=("JPEG", "PNG", "WEBP", "GIF")) as source:
         if (
             source.width * source.height > THUMBNAIL_SOURCE_PIXELS
             or source.mode not in ("RGB", "RGBA", "L", "LA", "P", "1")

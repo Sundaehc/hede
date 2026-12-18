@@ -44,6 +44,7 @@ const orderStatus = {
   scheduled: "待到货",
 }
 const basisText = {
+  smiley: "笑脸固定配比",
   same_product: "当前款色近 30 天分码净销",
   category: "同品类配比",
   other_color: "同原始货号其他颜色近 30 天分码净销",
@@ -511,9 +512,14 @@ export function StockPlanningPanel({
       </div>
     )
 
-  const totalSent = plan.total
+  const smiley = plan.basis === "smiley"
+  const totalSent = plan.total ?? plan.recommended_total
+  const allocationTransit = smiley ? plan.source_transit : plan.eligible_transit
+  const allocationSizes = smiley
+    ? plan.sizes.filter((size) => plan.weights[size] > 0)
+    : plan.sizes
   const adjusted = Object.fromEntries(
-    plan.sizes.map((size) => [
+    allocationSizes.map((size) => [
       size,
       adjust?.[size] ?? String(plan.suggested?.[size] ?? 0),
     ])
@@ -532,7 +538,11 @@ export function StockPlanningPanel({
     0
   )
   const canUseBaseline =
-    manager && plan.category && plan.category !== "0" && plan.sizes.length > 0
+    !smiley &&
+    manager &&
+    plan.category &&
+    plan.category !== "0" &&
+    plan.sizes.length > 0
   const changeSeason = (season: string) => {
     setReference("")
     setBaseline(null)
@@ -567,6 +577,25 @@ export function StockPlanningPanel({
               .join(" · ")}
           </span>
         </div>
+        {smiley && (
+          <div className="mt-3 rounded-lg bg-primary/5 p-3 text-xs leading-6">
+            <p>
+              <strong className="mr-3 text-sm">{plan.grade}</strong>近 180
+              天净销 {qty(plan.sales_180)} 双 · 近 365 天净销{" "}
+              {qty(plan.sales_365)} 双
+              {plan.grade_end && ` · 截至 ${plan.grade_end}`}
+            </p>
+            {plan.replenishment_reason && (
+              <p>
+                {plan.replenishment_reason}，建议补单{" "}
+                <strong>{qty(plan.recommended_total)} 双</strong>
+              </p>
+            )}
+            <p className={muted}>
+              配码按现货和全部采购在途计算。下方需求预测只抵扣需求日前可确认到仓的在途。
+            </p>
+          </div>
+        )}
         <form
           className="mt-3 flex flex-wrap items-end gap-2"
           onSubmit={(event) => {
@@ -600,6 +629,12 @@ export function StockPlanningPanel({
               max="1000000"
               step="1"
               value={total}
+              disabled={smiley && !!plan.blocked_reason}
+              placeholder={
+                plan.recommended_total
+                  ? `建议 ${plan.recommended_total}`
+                  : undefined
+              }
               onChange={(event) => setTotal(event.target.value)}
             />
           </label>
@@ -633,57 +668,59 @@ export function StockPlanningPanel({
           >
             {loading ? "正在试算…" : total ? "生成配码" : "试算需求"}
           </Button>
-          <div className="grid basis-full gap-2 border-t border-border pt-2 sm:grid-cols-2">
-            <label className={muted}>
-              销售季节
-              <Select
-                className="mt-1"
-                value={filters.season ?? plan.allocation_season}
-                disabled={loading || plan.allocation_seasons.length < 2}
-                onChange={(event) => changeSeason(event.target.value)}
-              >
-                {plan.allocation_seasons.map((season) => (
-                  <option key={season} value={season}>
-                    {season || "档案未登记"}
-                  </option>
-                ))}
-              </Select>
-            </label>
-            <label className={muted}>
-              配码参考
-              <Select
-                className="mt-1"
-                value={reference}
-                disabled={loading}
-                onChange={(event) => setReference(event.target.value)}
-              >
-                <option value="">当前款色销量 / 同品类配比</option>
-                {plan.baseline && (
-                  <option value={`category:${plan.category}`}>
-                    指定同品类配比
-                  </option>
-                )}
-                {plan.other_colors.length > 0 && (
-                  <optgroup label="同原始货号其他颜色">
-                    {plan.other_colors.map((item) => (
-                      <option key={item.id} value={`color:${item.id}`}>
-                        {item.color} · {item.sku}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                {plan.related_categories.length > 0 && (
-                  <optgroup label="同季节、跟高及尺码组的近品类">
-                    {plan.related_categories.map((item) => (
-                      <option key={item} value={`category:${item}`}>
-                        {item}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-              </Select>
-            </label>
-          </div>
+          {!smiley && (
+            <div className="grid basis-full gap-2 border-t border-border pt-2 sm:grid-cols-2">
+              <label className={muted}>
+                销售季节
+                <Select
+                  className="mt-1"
+                  value={filters.season ?? plan.allocation_season}
+                  disabled={loading || plan.allocation_seasons.length < 2}
+                  onChange={(event) => changeSeason(event.target.value)}
+                >
+                  {plan.allocation_seasons.map((season) => (
+                    <option key={season} value={season}>
+                      {season || "档案未登记"}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+              <label className={muted}>
+                配码参考
+                <Select
+                  className="mt-1"
+                  value={reference}
+                  disabled={loading}
+                  onChange={(event) => setReference(event.target.value)}
+                >
+                  <option value="">当前款色销量 / 同品类配比</option>
+                  {plan.baseline && (
+                    <option value={`category:${plan.category}`}>
+                      指定同品类配比
+                    </option>
+                  )}
+                  {plan.other_colors.length > 0 && (
+                    <optgroup label="同原始货号其他颜色">
+                      {plan.other_colors.map((item) => (
+                        <option key={item.id} value={`color:${item.id}`}>
+                          {item.color} · {item.sku}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {plan.related_categories.length > 0 && (
+                    <optgroup label="同季节、跟高及尺码组的近品类">
+                      {plan.related_categories.map((item) => (
+                        <option key={item} value={`category:${item}`}>
+                          {item}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </Select>
+              </label>
+            </div>
+          )}
         </form>
         {error && (
           <p role="alert" className="mt-2 text-sm text-destructive">
@@ -742,7 +779,9 @@ export function StockPlanningPanel({
           {plan.sales_start &&
             (plan.sales_complete
               ? "（非清仓净销）"
-              : "（数据缺日，暂停自动配码）")}
+              : smiley
+                ? "（数据缺日，暂停需求预测）"
+                : "（数据缺日，暂停自动配码）")}
           {!plan.stock_ready &&
             " · 库存未对齐、缺失或分码有冲突，暂不自动配码及抵扣。"}
         </p>
@@ -762,17 +801,23 @@ export function StockPlanningPanel({
               </span>
             </div>
             <p className={muted}>
-              {[
-                plan.allocation_season || "季节未登记",
-                plan.heel_group || "跟高未登记",
-                referenceLabel,
-                plan.reference?.sales_start && plan.reference.cutoff
-                  ? `${plan.reference.sales_start} 至 ${plan.reference.cutoff}`
-                  : null,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-              。补后库存为现货、可抵扣在途和本次补单之和，供核对配码。
+              {smiley ? (
+                "补后库存为现货、采购在途和本次补单之和。"
+              ) : (
+                <>
+                  {[
+                    plan.allocation_season || "季节未登记",
+                    plan.heel_group || "跟高未登记",
+                    referenceLabel,
+                    plan.reference?.sales_start && plan.reference.cutoff
+                      ? `${plan.reference.sales_start} 至 ${plan.reference.cutoff}`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                  。补后库存为现货、可抵扣在途和本次补单之和，供核对配码。
+                </>
+              )}
             </p>
             <div className="overflow-auto rounded-lg border">
               <table className={cn(table, "min-w-[36rem] tabular-nums")}>
@@ -780,26 +825,30 @@ export function StockPlanningPanel({
                   <tr>
                     <th>尺码</th>
                     <th>现货</th>
-                    <th>近 30 天净销</th>
+                    <th>{smiley ? "目标配比" : "近 30 天净销"}</th>
                     {plan.reference?.kind === "other_color" && (
                       <th>参考色净销</th>
                     )}
-                    <th>可抵扣在途</th>
+                    <th>{smiley ? "采购在途" : "可抵扣在途"}</th>
                     <th>本次补单</th>
                     <th>补后库存</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {plan.sizes.map((size) => (
+                  {allocationSizes.map((size) => (
                     <tr key={size}>
                       <td>{size}</td>
                       <td>
                         {qty(plan.stock_ready ? (plan.stock[size] ?? 0) : null)}
                       </td>
                       <td>
-                        {qty(
-                          plan.sales_complete ? (plan.sales[size] ?? 0) : null
-                        )}
+                        {smiley
+                          ? `${plan.weights[size]}%`
+                          : qty(
+                              plan.sales_complete
+                                ? (plan.sales[size] ?? 0)
+                                : null
+                            )}
                       </td>
                       {plan.reference?.kind === "other_color" && (
                         <td>
@@ -813,7 +862,7 @@ export function StockPlanningPanel({
                       <td>
                         {qty(
                           plan.stock_ready
-                            ? (plan.eligible_transit[size] ?? 0)
+                            ? (allocationTransit[size] ?? 0)
                             : null
                         )}
                       </td>
@@ -840,7 +889,7 @@ export function StockPlanningPanel({
                         {qty(
                           plan.stock_ready && readySize(adjusted[size])
                             ? (plan.stock[size] ?? 0) +
-                                (plan.eligible_transit[size] ?? 0) +
+                                (allocationTransit[size] ?? 0) +
                                 Number(adjusted[size])
                             : null
                         )}
@@ -867,11 +916,11 @@ export function StockPlanningPanel({
                   loading ||
                   !balance ||
                   !plan.stock_ready ||
-                  !plan.sales_complete
+                  (!smiley && !plan.sales_complete)
                 }
                 onClick={async () => {
                   try {
-                    const rows = plan.sizes.map((size) =>
+                    const rows = allocationSizes.map((size) =>
                       [plan.sku, size, adjusted[size]].join("\t")
                     )
                     await navigator.clipboard.writeText(

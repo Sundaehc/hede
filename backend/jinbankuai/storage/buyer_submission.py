@@ -12,16 +12,20 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+from io import BytesIO
 from pathlib import Path
 import re
 from uuid import uuid4
 
+from PIL import Image
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from jinbankuai.config import get_settings
 from jinbankuai.storage import suppliers
 from jinbankuai.storage.models import (
     JbkBuyerMedia,
@@ -30,6 +34,7 @@ from jinbankuai.storage.models import (
     JbkBuyerSubmission,
     JbkBuyerSubmissionSupplier,
 )
+from storage.us3_image_storage import UCloudUS3ImageStorage, US3ImageStorageError
 
 # 手动来源的 status：等人工核对，和自动采集的取值区分开
 MANUAL_STATUS = "manual_pending"
@@ -42,7 +47,6 @@ ALLOWED_MIME = {
     "image/webp": ".webp",
 }
 MAX_BYTES = 10 * 1024 * 1024
-from jinbankuai.config import get_settings
 
 _ASSETS = get_settings().buyer_assets_dir
 _ASSET_MIME = {ext: mime for mime, ext in ALLOWED_MIME.items()} | {
@@ -81,11 +85,25 @@ def valid_asset_hash(sha: str) -> bool:
     return bool(re.fullmatch(r"[0-9a-f]{64}", sha))
 
 
-def _scoped_assets(assets_dir: Path) -> Path:
+def _media_schema() -> str:
     schema = JbkBuyerMedia.__table__.schema
     if not schema or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", schema):
         raise ValueError("Invalid media storage schema")
-    return assets_dir / "by-schema" / schema
+    return schema
+
+
+def _scoped_assets(assets_dir: Path) -> Path:
+    return assets_dir / "by-schema" / _media_schema()
+
+
+def _asset_relative_path(sha: str) -> str:
+    if not valid_asset_hash(sha):
+        raise ValueError("Invalid media hash")
+    return f"jinbankuai/buyer_assets/by-schema/{_media_schema()}/{sha}"
+
+
+def _asset_key(storage: UCloudUS3ImageStorage, relative: str) -> str:
+    return f"{storage.image_prefix}/{relative}" if storage.image_prefix else relative
 
 
 def _find_asset(directory: Path, sha: str) -> Path | None:
@@ -118,34 +136,92 @@ def asset_path(db: Session, sha: str, *, assets_dir: Path | None = None) -> Path
     return legacy if legacy is not None and _referenced_media(db, sha) else None
 
 
-def stage_asset(sha: str, ext: str, data: bytes, *, assets_dir: Path | None = None) -> None:
-    if not valid_asset_hash(sha) or ext not in ALLOWED_MIME.values():
-        raise ValueError("Invalid upload asset path")
-    directory = _scoped_assets(_ASSETS if assets_dir is None else assets_dir)
-    path = directory / f"{sha}{ext}"
-    if path.is_file():
-        return
-    directory.mkdir(parents=True, exist_ok=True)
-    temporary = directory / f".{uuid4().hex}.tmp"
+def _image_mime(data: bytes) -> str | None:
     try:
-        temporary.write_bytes(data)
-        try:
-            temporary.replace(path)
-        except PermissionError:
-            if not path.is_file():
-                raise
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def _unknown_media(db: Session, assigned: list[str], previous=()) -> str | None:
-    if not assigned:
+        with Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
+            mime = Image.MIME.get(image.format)
+            image.verify()
+            return mime
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
         return None
-    directory = _scoped_assets(_ASSETS)
-    for sha in assigned:
-        if sha not in previous and _find_asset(directory, sha) is None and not _referenced_media(db, sha):
-            return sha
+
+
+def stage_asset(storage: UCloudUS3ImageStorage, data: bytes, mime: str) -> str:
+    """手动提报只写 US3。同一环境、同一内容共用一个对象。"""
+    if not 0 < len(data) <= MAX_BYTES or mime not in ALLOWED_MIME or _image_mime(data) != mime:
+        raise ValueError("Invalid buyer image")
+    sha = hashlib.sha256(data).hexdigest()
+    key = _asset_key(storage, _asset_relative_path(sha))
+    if storage.head_object(key) != (mime, len(data)):
+        storage.upload_bytes(key, data, mime)
+    return sha
+
+
+@dataclass(frozen=True)
+class BuyerAsset:
+    mime: str
+    size: int
+    relative_path: str
+    path: Path | None = None
+    data: bytes | None = None
+
+
+def _us3_asset(storage: UCloudUS3ImageStorage, sha: str, *, download: bool) -> BuyerAsset | None:
+    relative = _asset_relative_path(sha)
+    key = _asset_key(storage, relative)
+    if not download:
+        info = storage.head_object(key)
+        if info is None:
+            return None
+        mime, size = info
+        if mime not in ALLOWED_MIME or not 0 < size <= MAX_BYTES:
+            raise US3ImageStorageError("Invalid buyer image metadata")
+        return BuyerAsset(mime, size, relative)
+
+    data = storage.download_bytes(key, max_bytes=MAX_BYTES)
+    if data is None:
+        return None
+    mime = _image_mime(data)
+    if not mime or mime not in ALLOWED_MIME or hashlib.sha256(data).hexdigest() != sha:
+        raise US3ImageStorageError("Invalid buyer image content")
+    return BuyerAsset(mime, len(data), relative, data=data)
+
+
+def get_asset(
+    db: Session, sha: str, storage: UCloudUS3ImageStorage | None, *, download: bool = False,
+) -> BuyerAsset | None:
+    """提报校验只取元数据；查看时取回原图并校验哈希。老图片沿用原有目录权限。"""
+    if not valid_asset_hash(sha):
+        return None
+    unavailable = None
+    if storage is not None:
+        try:
+            asset = _us3_asset(storage, sha, download=download)
+            if asset is not None:
+                return asset
+        except US3ImageStorageError as exc:
+            unavailable = exc
+    path = asset_path(db, sha)
+    if path is not None:
+        try:
+            return BuyerAsset(_ASSET_MIME[path.suffix], path.stat().st_size, f"assets/{path.name}", path=path)
+        except FileNotFoundError:
+            pass
+    if unavailable is not None:
+        raise unavailable
     return None
+
+
+def _resolve_media(
+    db: Session, assigned: list[str], storage: UCloudUS3ImageStorage | None,
+) -> tuple[dict[str, BuyerAsset], str | None]:
+    files = {}
+    for sha in assigned:
+        asset = get_asset(db, sha, storage)
+        if asset is None:
+            return {}, sha
+        files[sha] = asset
+    return files, None
 
 
 def _view(row: JbkBuyerSubmission) -> dict:
@@ -233,10 +309,11 @@ def create_draft(
     name: str | None,
     avatar: str | None,
     supplier_id: str | None = None,
+    storage: UCloudUS3ImageStorage | None = None,
 ) -> dict:
     """建草稿，附上已核对的供应商选项。"""
     media = _media_list(media_sha256 or [])
-    unknown_media = _unknown_media(db, media)
+    _, unknown_media = _resolve_media(db, media, storage)
     if unknown_media:
         return {"reason": "media_missing", "sha256": unknown_media}
     title = _clean_text(title, MAX_TITLE)
@@ -279,6 +356,7 @@ def update_draft(
     name: str | None,
     supplier_id: str | None = None,
     change_supplier: bool = False,
+    storage: UCloudUS3ImageStorage | None = None,
 ) -> dict:
     """改草稿。版本对不上直接拒，不覆盖别人刚改的。"""
     row = db.execute(
@@ -296,7 +374,8 @@ def update_draft(
         }
 
     media = _media_list(media_sha256) if media_sha256 is not None else None
-    unknown_media = _unknown_media(db, media or [], row.media_sha256 or [])
+    added = [sha for sha in media or [] if sha not in (row.media_sha256 or [])]
+    _, unknown_media = _resolve_media(db, added, storage)
     if unknown_media:
         return {"reason": "media_missing", "sha256": unknown_media}
     if change_supplier:
@@ -359,7 +438,7 @@ def delete_draft(
     """删草稿。已提交的不能删，提交结果要可追溯。
 
     权限全看，任何人都能删草稿；但已提交的永远删不掉。
-    删完顺手回收没有被任何来源引用的图片文件。
+    只回收无引用的旧本地上传。US3 对象可能被其它尚未保存的提报复用。
     """
     row = db.execute(
         select(JbkBuyerSubmission).where(JbkBuyerSubmission.draft_uuid == draft_uuid)
@@ -399,6 +478,7 @@ def copy_draft(
     open_id: str,
     name: str | None,
     avatar: str | None,
+    storage: UCloudUS3ImageStorage | None = None,
 ) -> dict:
     """复制成新草稿，原稿和它的来源关系都不动。"""
     row = db.execute(
@@ -415,6 +495,7 @@ def copy_draft(
         open_id=open_id,
         name=name,
         avatar=avatar,
+        storage=storage,
     )
 
 
@@ -430,6 +511,7 @@ def revise_submitted(
     name: str | None,
     supplier_id: str | None = None,
     change_supplier: bool = False,
+    storage: UCloudUS3ImageStorage | None = None,
 ) -> dict:
     """已经提交的提报要改：改内容、把来源版本加一、重新要人核对。
 
@@ -447,7 +529,7 @@ def revise_submitted(
         return {"reason": "revision_conflict", "current": row.revision}
 
     media = _media_list(media_sha256) if media_sha256 is not None else None
-    unknown_media = _unknown_media(db, media or [], row.media_sha256 or [])
+    files, unknown_media = _resolve_media(db, media or [], storage)
     if unknown_media:
         return {"reason": "media_missing", "sha256": unknown_media}
     if change_supplier:
@@ -469,6 +551,8 @@ def revise_submitted(
         select(JbkBuyerSource).where(JbkBuyerSource.source_key == row.source_key)
     ).scalar_one_or_none()
     if source is not None:
+        if media is not None:
+            _sync_source_media(db, source.source_key, files)
         media = list(row.media_sha256 or [])
         source.source_revision = row.revision
         source.content_hash = _content_hash(row, media)
@@ -477,11 +561,6 @@ def revise_submitted(
         source.media_count = len(media)
         source.requires_review = True
         source.record_updated_at_ms = int(_now().timestamp() * 1000)
-        # 旧图置为历史，新引用的重新点亮
-        for m in db.execute(
-            select(JbkBuyerMedia).where(JbkBuyerMedia.source_key == source.source_key)
-        ).scalars():
-            m.is_current = m.sha256 in media
 
     db.commit()
     db.refresh(row)
@@ -503,16 +582,25 @@ def _event_id(draft_uuid: str, request_id: str) -> str:
     return f"manual:{digest[:40]}"
 
 
-def _media_file(db: Session, sha256: str) -> tuple[str, str, int] | None:
-    """按 sha256 找回真实文件，返回 (mime, 扩展名, 字节数)。
-
-    上传时已经按真实类型落盘，这里不能假定一定是 jpeg。
-    """
-    path = asset_path(db, sha256)
-    if path is None:
-        return None
-    suffix = path.suffix
-    return _ASSET_MIME[suffix], suffix, path.stat().st_size
+def _sync_source_media(db: Session, source_key: str, files: dict[str, BuyerAsset]) -> None:
+    """提交和修订共用。保留历史记录，新增图片也进入待选款。"""
+    existing = {
+        row.sha256: row for row in db.scalars(
+            select(JbkBuyerMedia).where(JbkBuyerMedia.source_key == source_key)
+        )
+    }
+    for row in existing.values():
+        row.is_current = row.sha256 in files
+    for sha, asset in files.items():
+        row = existing.get(sha)
+        if row is None:
+            row = JbkBuyerMedia(
+                source_key=source_key, sha256=sha, image_key=f"manual:{sha[:16]}", is_current=True,
+            )
+            db.add(row)
+        row.mime_type = asset.mime
+        row.byte_size = asset.size
+        row.relative_path = asset.relative_path
 
 
 def submit_draft(
@@ -523,6 +611,7 @@ def submit_draft(
     request_id: str,
     open_id: str,
     name: str | None,
+    storage: UCloudUS3ImageStorage | None = None,
 ) -> dict:
     """提交草稿 → 生成一条手动来源，进现有待选款。
 
@@ -549,13 +638,9 @@ def submit_draft(
     # 草稿可以没图，提交不行（用户 2026-11-17：至少一张鞋款照片）
     if not media:
         return {"reason": "no_media"}
-    # 图片必须真能从磁盘读到，防止别的客户端塞个不存在的 sha 就提交了
-    files = {}
-    for sha in media:
-        metadata = _media_file(db, sha)
-        if metadata is None:
-            return {"reason": "media_missing", "sha256": sha}
-        files[sha] = metadata
+    files, unknown_media = _resolve_media(db, media, storage)
+    if unknown_media:
+        return {"reason": "media_missing", "sha256": unknown_media}
     if row.supplier is not None:
         supplier = suppliers.get(db, row.supplier.supplier_id)
         if supplier is None:
@@ -590,28 +675,7 @@ def submit_draft(
         db.add(source)
         db.flush()
 
-    for sha in media:
-        already = db.execute(
-            select(JbkBuyerMedia).where(
-                JbkBuyerMedia.source_key == source.source_key,
-                JbkBuyerMedia.sha256 == sha,
-            )
-        ).scalar_one_or_none()
-        if already is not None:
-            already.is_current = True
-            continue
-        mime, ext, size = files[sha]
-        db.add(
-            JbkBuyerMedia(
-                source_key=source.source_key,
-                sha256=sha,
-                image_key=f"manual:{sha[:16]}",
-                mime_type=mime,
-                byte_size=size,
-                relative_path=f"assets/{sha}{ext}",
-                is_current=True,
-            )
-        )
+    _sync_source_media(db, source.source_key, files)
 
     # 提交就分永久身份号（用户 2026-11-13：提交时由后端分配）。
     # 手动提报没有款号，先分号、款号留空，建档时再绑上。

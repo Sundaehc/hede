@@ -107,7 +107,19 @@ def build_overview(facts, alerts, alert_rules, supplier_rules, today, *, decisio
         confirmed = bool(replenishment_block(item["id"], decisions))
         live_performance = (recent["regular_7"] or 0) > 0 and (recent["regular_30"] or 0) > 0
         replenishment = []
-        if stock_usable and facts.get("stock_detail_available", True) and live_performance and item.get("launch_date") and not confirmed and core and supplier:
+        can_replenish = stock_usable and facts.get("stock_detail_available", True) and not confirmed
+        reason_to_replenish = "核心尺码现货不足以覆盖交期，建议按供应商配比复核补码"
+        if item["brand"] == "smiley":
+            computed = evaluate_replenishment(item, None)
+            common["grade"] = computed["grade"]
+            core = {size["name"] for size in computed["size_details"]}
+            if can_replenish:
+                issues.extend(computed["pending_reasons"])
+                reason_to_replenish = f'{computed["grade"]} · {computed["replenishment_reason"]}，已按码抵扣采购在途'
+                replenishment = [{"name": size["name"], "available": _units(size["available_quantity"]),
+                                  "quantity": size["suggested_quantity"]} for size in computed["size_details"]
+                                 if size["suggested_quantity"] > 0]
+        elif can_replenish and live_performance and item.get("launch_date") and core and supplier:
             # Use normal-channel demand so clearance sales cannot drive replenishment.
             listed_days = (sales_end - launch_day(item["launch_date"])).days + 1 if item.get("launch_date") else 0
             fact = {**item, "net_sales": recent["regular_30"], "observation_days": min(30, max(0, listed_days))}
@@ -115,7 +127,7 @@ def build_overview(facts, alerts, alert_rules, supplier_rules, today, *, decisio
             replenishment = [{"name": size["name"], "available": _units(size["available_quantity"]), "quantity": size["suggested_quantity"]}
                 for size in computed["size_details"] if size["name"] in core and size["name"] in item["explicit_sizes"]
                 and size["at_risk"] and size["suggested_quantity"] > 0]
-        if stock_usable and current > 0 and prior and not confirmed:
+        if stock_usable and current > 0 and prior and not confirmed and common.get("grade") not in ("动销", "爆款"):
             for kind in ("zero", "slow"):
                 candidate = evaluate_alert(prior, kind, resolve_rule(alert_rules, kind, season))
                 if not candidate["warning"]:
@@ -134,7 +146,7 @@ def build_overview(facts, alerts, alert_rules, supplier_rules, today, *, decisio
                                 "rule_age_days": candidate["rule_age_days"], "rule_rate": candidate["rule_rate"]})
                 break
         if replenishment:
-            actions.append({"kind": "replenish", "reason": "核心尺码现货不足以覆盖交期，建议按供应商配比复核补码",
+            actions.append({"kind": "replenish", "reason": reason_to_replenish,
                             "quantity": sum(size["quantity"] for size in replenishment), "sizes": replenishment,
                             "due_date": calculation_day.isoformat(), "channel": None})
         kinds = {action["kind"] for action in actions}
@@ -152,7 +164,8 @@ def build_overview(facts, alerts, alert_rules, supplier_rules, today, *, decisio
                         and not prior["sales_issues"] and not prior["inbound_issues"] else 0,
                     "historic_net": _units(prior["net_sales"]) if prior and not prior["sales_issues"] else 0,
                 })
-        if issues and (current != 0 or recent["regular_30"] or recent["clearance_30"] or actions):
+        if issues and (current != 0 or recent["regular_30"] or recent["clearance_30"] or actions
+                       or common.get("grade") in ("动销", "爆款")):
             actions.append({"kind": "review", "reason": "；".join(dict.fromkeys(issues)), "quantity": None, "sizes": [], "due_date": None, "channel": None})
         for action in actions:
             size_names = {size["name"] for size in action["sizes"]}

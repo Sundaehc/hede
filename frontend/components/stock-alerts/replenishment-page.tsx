@@ -33,6 +33,7 @@ import {
 } from "@/lib/stock-module-query"
 import type {
   ReplenishmentFilters,
+  ReplenishmentItem,
   SupplierReplenishmentSummary,
 } from "@/lib/stock-replenishment"
 import { cn } from "@/lib/utils"
@@ -53,6 +54,157 @@ const DEFAULT_FILTERS: ReplenishmentFilters = {
 }
 const formatter = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 })
 const number = (value: string | number) => formatter.format(Number(value))
+const filterField =
+  "flex min-w-0 flex-col gap-2 text-xs leading-4 text-muted-foreground focus-within:text-foreground [&>span]:font-medium"
+
+const smileyColumns = [
+  "商品 / 供应商",
+  "可售现货 / 采购在途",
+  "近 180 / 365 天净销",
+  "商品分级",
+  "补单依据",
+  "建议补单",
+  "分码明细（双）",
+]
+
+function SmileyRules() {
+  return (
+    <section
+      aria-label="笑脸补单规则"
+      className="rounded-2xl border bg-card/75 px-5 py-4 text-xs leading-5"
+    >
+      <div className="mb-3 flex flex-wrap items-baseline gap-x-4 gap-y-1">
+        <h2 className="text-sm font-semibold">笑脸商品分级与补单规则</h2>
+        <p className="text-muted-foreground">
+          每款只归一档。切货优先于滞销，爆款优先于动销。库存按可售现货计算，不含采购在途。
+        </p>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {[
+          ["切货", "近 365 天净销 ≤ 30 且库存＞100", "不补单"],
+          ["滞销", "近 365 天净销 ≤ 30", "不补单"],
+          [
+            "动销",
+            "近 180 天净销 ≥ 300",
+            "现货总数＜150 或任一配码现货＜10 时补单",
+          ],
+          ["爆款", "近 180 天净销 ≥ 500", "现货总数＜300 时补单"],
+        ].map(([grade, condition, action]) => (
+          <div key={grade}>
+            <strong className="mr-2 text-sm">{grade}</strong>
+            {condition}
+            <p className="mt-1 text-muted-foreground">{action}</p>
+          </div>
+        ))}
+      </div>
+      <p className="mt-3 border-t pt-3 text-muted-foreground">
+        <strong className="mr-3 font-medium text-foreground">目标配比</strong>
+        35 码 10% · 36 码 21% · 37 码 26% · 38 码 21% · 39 码 14% · 40 码 8%
+        <span className="mt-1 block">
+          动销按 150 双、爆款按 300
+          双分码，分别扣除同码现货和采购在途，只补有缺口的尺码。
+        </span>
+      </p>
+    </section>
+  )
+}
+
+function SmileyCells({ item }: { item: ReplenishmentItem }) {
+  const pending = item.pending_reasons.length > 0
+  return (
+    <>
+      <td className="p-3 text-right tabular-nums">
+        <p>{item.sales_180 == null ? "—" : number(item.sales_180)}</p>
+        <p className="mt-1 text-muted-foreground">
+          {item.sales_365 == null ? "—" : number(item.sales_365)}
+        </p>
+      </td>
+      <td className="p-3">
+        <span
+          className={cn(
+            "inline-block rounded-md bg-muted px-2 py-1 font-medium",
+            item.grade === "爆款" &&
+              "bg-orange-500/10 text-orange-800 dark:text-orange-300",
+            item.grade === "动销" &&
+              "bg-emerald-500/10 text-emerald-800 dark:text-emerald-300"
+          )}
+        >
+          {item.grade ?? "待核对"}
+        </span>
+      </td>
+      <td
+        className={cn(
+          "p-3 leading-5",
+          pending && "text-amber-800 dark:text-amber-300"
+        )}
+      >
+        {item.blocked_reason || item.replenishment_reason}
+      </td>
+      <td className="p-3 text-right tabular-nums">
+        <strong className="text-base">
+          {item.suggested_quantity == null
+            ? "—"
+            : `${number(item.suggested_quantity)} 双`}
+        </strong>
+        {!!item.target_quantity && !item.blocked_reason && (
+          <p className="mt-1 text-muted-foreground">
+            目标 {item.target_quantity} 双
+          </p>
+        )}
+      </td>
+      <td className="p-3">
+        {item.size_details.length ? (
+          <details>
+            <summary className="cursor-pointer font-medium text-primary">
+              查看 {item.size_details.length} 个尺码
+            </summary>
+            <table className="mt-2 w-full text-right leading-6 tabular-nums">
+              <thead className="text-muted-foreground">
+                <tr>
+                  {["尺码", "配比", "目标", "现货", "在途", "建议补"].map(
+                    (label) => (
+                      <th key={label} className="font-normal">
+                        {label}
+                      </th>
+                    )
+                  )}
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {item.size_details.map((size) => (
+                  <tr key={size.name}>
+                    <td>{size.name}</td>
+                    <td>{size.ratio}%</td>
+                    <td>{size.target_quantity ?? "—"}</td>
+                    <td
+                      className={cn(
+                        size.at_risk &&
+                          "font-semibold text-amber-700 dark:text-amber-300"
+                      )}
+                    >
+                      {size.available_quantity}
+                    </td>
+                    <td>{size.purchase_in_transit}</td>
+                    <td
+                      className={cn(
+                        size.suggested_quantity > 0 &&
+                          "font-semibold text-primary"
+                      )}
+                    >
+                      {size.suggested_quantity}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </details>
+        ) : (
+          "—"
+        )}
+      </td>
+    </>
+  )
+}
 
 function MinimumLabel({ summary }: { summary: SupplierReplenishmentSummary }) {
   if (summary.min_order_qty === null)
@@ -74,13 +226,26 @@ function MinimumLabel({ summary }: { summary: SupplierReplenishmentSummary }) {
 
 export function ReplenishmentPage() {
   const { hasPermission, user } = useAuth()
-  const canManage = canUseFeature(user, "/stock-alerts/replenishment", "rules", hasPermission("product.manage"))
-  const canViewDetail = canUseFeature(user, "/stock-alerts/overview", "detail", true)
+  const canViewDetail = canUseFeature(
+    user,
+    "/stock-alerts/overview",
+    "detail",
+    true
+  )
   const [filters, setFilters] = useSessionQueryState<ReplenishmentFilters>(
     "stock-alerts:replenishment:filters",
     DEFAULT_FILTERS
   )
   const [draft, setDraft] = useState(filters)
+  const smiley = filters.brand === "smiley"
+  const canManage =
+    !smiley &&
+    canUseFeature(
+      user,
+      "/stock-alerts/replenishment",
+      "rules",
+      hasPermission("product.manage")
+    )
   const options = useStockModuleOptions(getStockAlertOptions)
   const brands = options.data?.brands ?? []
   const optionsError = Boolean(options.error)
@@ -158,7 +323,9 @@ export function ReplenishmentPage() {
           </p>
           <h1 className="text-2xl font-semibold tracking-tight">补货建议</h1>
           <p className="mt-1.5 text-sm text-muted-foreground">
-            估算现有库存可售天数与尺码缺口，按供应商合计核对起订量。
+            {smiley
+              ? "按笑脸商品分级核对补单条件和各码缺口。"
+              : "估算现有库存可售天数与尺码缺口，按供应商合计核对起订量。"}
           </p>
         </div>
         <div className="flex gap-2">
@@ -190,7 +357,9 @@ export function ReplenishmentPage() {
             [
               "pending",
               "数据或规则待完善",
-              "核对商品资料、交期与尺码配比",
+              smiley
+                ? "核对日销覆盖、档案与分码库存"
+                : "核对商品资料、交期与尺码配比",
               SlidersHorizontal,
             ],
             ["all", "全部相关商品", "查看当前筛选范围内的商品", Boxes],
@@ -237,6 +406,7 @@ export function ReplenishmentPage() {
         </div>
       </div>
 
+      {smiley && <SmileyRules />}
       {canManage && (
         <section
           aria-label="供应商规则设置"
@@ -262,19 +432,22 @@ export function ReplenishmentPage() {
       )}
 
       <form
-        className="space-y-4 rounded-2xl border border-border/80 bg-card/75 p-4 shadow-xs backdrop-blur-xl"
+        className="@container space-y-4 rounded-2xl border border-border/80 bg-card/75 p-4 shadow-xs backdrop-blur-xl"
         onSubmit={(event) => {
           event.preventDefault()
           setFilters({
             ...draft,
             query: draft.query.trim(),
-            status: filters.status,
+            status:
+              draft.grade && draft.grade !== filters.grade
+                ? "all"
+                : filters.status,
             page: 1,
           })
         }}
       >
-        <div className="flex flex-wrap items-end gap-3">
-          <label className="min-w-36 flex-1 space-y-1.5 text-xs text-muted-foreground sm:w-44 sm:flex-none">
+        <div className="grid grid-cols-1 items-end gap-x-3 gap-y-4 @xs:grid-cols-2 @xl:grid-cols-3 @4xl:grid-cols-[11rem_13rem_8rem_minmax(0,1fr)_auto]">
+          <label className={filterField}>
             <span>品牌</span>
             <Select
               aria-label="品牌"
@@ -285,6 +458,7 @@ export function ReplenishmentPage() {
                   ...current,
                   brand: event.target.value,
                   supplier: "",
+                  grade: "",
                 }))
               }
             >
@@ -298,7 +472,7 @@ export function ReplenishmentPage() {
               ))}
             </Select>
           </label>
-          <label className="min-w-36 flex-1 space-y-1.5 text-xs text-muted-foreground sm:w-52 sm:flex-none">
+          <label className={filterField}>
             <span>供应商</span>
             <Select
               aria-label="供应商"
@@ -319,27 +493,53 @@ export function ReplenishmentPage() {
               ))}
             </Select>
           </label>
-          <label className="w-32 space-y-1.5 text-xs text-muted-foreground">
-            <span>销量统计</span>
-            <Select
-              aria-label="销量统计天数"
-              value={draft.window_days}
-              disabled={loading}
-              onChange={(event) =>
-                setDraft((current) => ({
-                  ...current,
-                  window_days: Number(event.target.value),
-                }))
-              }
-            >
-              {[7, 15, 30].map((days) => (
-                <option key={days} value={days}>
-                  近 {days} 天
-                </option>
-              ))}
-            </Select>
-          </label>
-          <label className="min-w-48 flex-1 space-y-1.5 text-xs text-muted-foreground">
+          {draft.brand === "smiley" ? (
+            <label className={filterField}>
+              <span>商品分级</span>
+              <Select
+                aria-label="商品分级"
+                value={draft.grade ?? ""}
+                disabled={loading}
+                onChange={(event) =>
+                  setDraft((current) => ({
+                    ...current,
+                    grade: event.target.value,
+                  }))
+                }
+              >
+                <option value="">全部分级</option>
+                {["爆款", "动销", "切货", "滞销", "未分级", "待核对"].map(
+                  (grade) => (
+                    <option key={grade} value={grade}>
+                      {grade}
+                    </option>
+                  )
+                )}
+              </Select>
+            </label>
+          ) : (
+            <label className={filterField}>
+              <span>销量统计</span>
+              <Select
+                aria-label="销量统计天数"
+                value={draft.window_days}
+                disabled={loading}
+                onChange={(event) =>
+                  setDraft((current) => ({
+                    ...current,
+                    window_days: Number(event.target.value),
+                  }))
+                }
+              >
+                {[7, 15, 30].map((days) => (
+                  <option key={days} value={days}>
+                    近 {days} 天
+                  </option>
+                ))}
+              </Select>
+            </label>
+          )}
+          <label className={cn(filterField, "@xl:col-span-2 @4xl:col-span-1")}>
             <span>商品搜索</span>
             <Input
               aria-label="商品搜索"
@@ -354,34 +554,39 @@ export function ReplenishmentPage() {
               }
             />
           </label>
-          <Button type="submit" disabled={loading}>
-            <Search className="size-4" aria-hidden="true" />
-            查询
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={loading}
-            onClick={resetFilters}
-          >
-            重置
-          </Button>
+          <div className="col-span-full flex justify-end gap-2 @xl:col-span-1">
+            <Button type="submit" size="lg" disabled={loading}>
+              <Search className="size-4" aria-hidden="true" />
+              查询
+            </Button>
+            <Button
+              type="button"
+              size="lg"
+              variant="ghost"
+              disabled={loading}
+              onClick={resetFilters}
+            >
+              重置
+            </Button>
+          </div>
         </div>
-        <label className="flex items-start gap-2 border-t border-border/60 pt-3 text-xs leading-5 text-muted-foreground">
-          <input
-            type="checkbox"
-            checked={draft.deduct_transit}
-            disabled={loading}
-            className="mt-0.5 size-4 shrink-0 accent-primary"
-            onChange={(event) =>
-              setDraft((current) => ({
-                ...current,
-                deduct_transit: event.target.checked,
-              }))
-            }
-          />
-          抵扣采购在途（假设全部能按时到货，勾选后点击查询）
-        </label>
+        {draft.brand !== "smiley" && (
+          <label className="flex items-start gap-2 border-t border-border/60 pt-3 text-xs leading-5 text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={draft.deduct_transit}
+              disabled={loading}
+              className="mt-0.5 size-4 shrink-0 accent-primary"
+              onChange={(event) =>
+                setDraft((current) => ({
+                  ...current,
+                  deduct_transit: event.target.checked,
+                }))
+              }
+            />
+            抵扣采购在途（假设全部能按时到货，勾选后点击查询）
+          </label>
+        )}
         {draft.brand !== filters.brand && (
           <p className="text-xs text-muted-foreground">
             切换品牌后请先查询，再选择该品牌的供应商。
@@ -458,7 +663,9 @@ export function ReplenishmentPage() {
                   </td>
                   <td className="px-4 py-2">{summary.pending_products} 项</td>
                   <td className="px-4 py-2">
-                    {canManage ? (
+                    {smiley ? (
+                      "笑脸分级"
+                    ) : canManage ? (
                       <Button
                         variant="ghost"
                         size="sm"
@@ -519,36 +726,61 @@ export function ReplenishmentPage() {
           </span>
           <span className="flex flex-wrap items-center gap-2">
             <CalendarDays className="size-3.5 shrink-0" aria-hidden="true" />
-            日销范围{" "}
+            {smiley ? "近 180 / 365 天净销" : "日销范围"}{" "}
             <span className="font-medium text-foreground tabular-nums">
-              {data?.sales_start ?? "—"} 至 {data?.sales_end ?? "—"}
+              {smiley ? "截至" : `${data?.sales_start ?? "—"} 至`}{" "}
+              {data?.sales_end ?? "—"}
             </span>
           </span>
           <span className="sm:ml-auto">
-            {filters.deduct_transit ? "已抵扣采购在途" : "未抵扣采购在途"}
+            {smiley || filters.deduct_transit
+              ? "已抵扣采购在途"
+              : "未抵扣采购在途"}
           </span>
         </div>
         {hasRows ? (
           <div className="h-[min(55vh,580px)] min-h-80 overflow-auto [scrollbar-gutter:stable]">
-            <table className="w-full min-w-[1400px] table-fixed text-left text-xs">
+            <table
+              className={cn(
+                "w-full table-fixed text-left text-xs",
+                smiley ? "min-w-[1200px]" : "min-w-[1400px]"
+              )}
+            >
               <thead className="sticky top-0 z-10 bg-muted text-muted-foreground">
                 <tr>
-                  {[
-                    "商品 / 供应商",
-                    "可售库存 / 采购在途",
-                    "近期净销 / 日均净销",
-                    "预计可售天数",
-                    "交期内可能缺货尺码",
-                    "建议补货",
-                    "供应商起订进度",
-                    "尺码补货明细（配比估算）",
-                  ].map((label, index) => (
+                  {(smiley
+                    ? smileyColumns
+                    : [
+                        "商品 / 供应商",
+                        "可售库存 / 采购在途",
+                        "近期净销 / 日均净销",
+                        "预计可售天数",
+                        "交期内可能缺货尺码",
+                        "建议补货",
+                        "供应商起订进度",
+                        "尺码补货明细（配比估算）",
+                      ]
+                  ).map((label, index) => (
                     <th
                       key={label}
                       className={cn(
                         "px-3 py-3 font-medium",
-                        index === 0 || index === 7 ? "w-56" : "w-40",
-                        [1, 2, 3, 5].includes(index) && "text-right"
+                        smiley
+                          ? [
+                              "w-56",
+                              "w-36",
+                              "w-36",
+                              "w-24",
+                              "w-48",
+                              "w-28",
+                              "w-72",
+                            ][index]
+                          : index === 0 || index === 7
+                            ? "w-56"
+                            : "w-40",
+                        ([1, 2, 5].includes(index) ||
+                          (!smiley && index === 3)) &&
+                          "text-right"
                       )}
                     >
                       {label}
@@ -605,118 +837,132 @@ export function ReplenishmentPage() {
                         在途 {number(item.purchase_in_transit)}
                       </p>
                     </td>
-                    <td className="px-3 py-3 text-right tabular-nums">
-                      <p>
-                        {number(item.net_sales)} /{" "}
-                        {item.daily_sales === null
-                          ? "—"
-                          : number(item.daily_sales)}
-                      </p>
-                      <p className="mt-1 text-muted-foreground">
-                        统计 {item.observation_days} 天 · 退回{" "}
-                        {number(item.sales_returns)}
-                      </p>
-                    </td>
-                    <td className="px-3 py-3 text-right tabular-nums">
-                      <p className="text-sm font-semibold">
-                        {item.stock_days === null
-                          ? item.daily_sales !== null &&
-                            Number(item.daily_sales) === 0
-                            ? "无正净销"
-                            : "待核对"
-                          : `${number(item.stock_days)} 天`}
-                      </p>
-                      <p className="mt-1 text-muted-foreground">
-                        交期{" "}
-                        {item.lead_days === null
-                          ? "未填"
-                          : `${item.lead_days} 天`}
-                      </p>
-                    </td>
-                    <td className="px-3 py-3 leading-6">
-                      {item.pending_reasons.length ? (
-                        "待完善后估算"
-                      ) : item.size_details.some((size) => size.at_risk) ? (
-                        <span className="font-medium text-amber-800 dark:text-amber-300">
-                          {item.size_details
-                            .filter((size) => size.at_risk)
-                            .map((size) => size.name)
-                            .join("、")}
-                        </span>
-                      ) : (
-                        "暂无"
-                      )}
-                    </td>
-                    <td className="px-3 py-3 text-right tabular-nums">
-                      <p className="text-base font-semibold">
-                        {item.suggested_quantity === null
-                          ? "—"
-                          : `${number(item.suggested_quantity)} 双`}
-                      </p>
-                      {item.cover_days !== null && (
-                        <p className="mt-1 text-muted-foreground">
-                          到货后备货 {item.cover_days} 天
-                        </p>
-                      )}
-                    </td>
-                    <td className="px-3 py-3 leading-6">
-                      {item.supplier_summary ? (
-                        <>
-                          <MinimumLabel summary={item.supplier_summary} />
-                          <p className="mt-1 text-muted-foreground">
-                            供应商合计{" "}
-                            {number(item.supplier_summary.suggested_quantity)}{" "}
-                            双
+                    {smiley ? (
+                      <SmileyCells item={item} />
+                    ) : (
+                      <>
+                        <td className="px-3 py-3 text-right tabular-nums">
+                          <p>
+                            {number(item.net_sales)} /{" "}
+                            {item.daily_sales === null
+                              ? "—"
+                              : number(item.daily_sales)}
                           </p>
-                        </>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    <td className="px-3 py-3 leading-5">
-                      {item.blocked_reason ? (
-                        <span className="text-muted-foreground">已停推</span>
-                      ) : item.pending_reasons.length ? (
-                        <p className="text-amber-800 dark:text-amber-300">
-                          {item.pending_reasons.join("；")}
-                        </p>
-                      ) : (
-                        <details>
-                          <summary className="cursor-pointer font-medium">
-                            查看 {item.size_details.length} 个尺码
-                          </summary>
-                          <div className="mt-2 space-y-2">
-                            {item.size_details.map((size) => (
-                              <div key={size.name} className="border-l-2 pl-2">
-                                <p>
-                                  <span className="font-medium">
-                                    {size.name}
-                                  </span>{" "}
-                                  · 建议 {number(size.suggested_quantity)} 双
-                                </p>
-                                <p className="text-muted-foreground">
-                                  库存 {number(size.available_quantity)} / 在途{" "}
-                                  {number(size.purchase_in_transit)} / 配比{" "}
-                                  {size.ratio}
-                                </p>
-                                <p
-                                  className={
-                                    size.at_risk
-                                      ? "text-amber-800 dark:text-amber-300"
-                                      : "text-muted-foreground"
-                                  }
-                                >
-                                  {size.stock_days === null
-                                    ? "无分配需求"
-                                    : `预计可售 ${number(size.stock_days)} 天`}
-                                  {size.at_risk && " · 交期内可能缺货"}
-                                </p>
+                          <p className="mt-1 text-muted-foreground">
+                            统计 {item.observation_days} 天 · 退回{" "}
+                            {number(item.sales_returns)}
+                          </p>
+                        </td>
+                        <td className="px-3 py-3 text-right tabular-nums">
+                          <p className="text-sm font-semibold">
+                            {item.stock_days === null
+                              ? item.daily_sales !== null &&
+                                Number(item.daily_sales) === 0
+                                ? "无正净销"
+                                : "待核对"
+                              : `${number(item.stock_days)} 天`}
+                          </p>
+                          <p className="mt-1 text-muted-foreground">
+                            交期{" "}
+                            {item.lead_days === null
+                              ? "未填"
+                              : `${item.lead_days} 天`}
+                          </p>
+                        </td>
+                        <td className="px-3 py-3 leading-6">
+                          {item.pending_reasons.length ? (
+                            "待完善后估算"
+                          ) : item.size_details.some((size) => size.at_risk) ? (
+                            <span className="font-medium text-amber-800 dark:text-amber-300">
+                              {item.size_details
+                                .filter((size) => size.at_risk)
+                                .map((size) => size.name)
+                                .join("、")}
+                            </span>
+                          ) : (
+                            "暂无"
+                          )}
+                        </td>
+                        <td className="px-3 py-3 text-right tabular-nums">
+                          <p className="text-base font-semibold">
+                            {item.suggested_quantity === null
+                              ? "—"
+                              : `${number(item.suggested_quantity)} 双`}
+                          </p>
+                          {item.cover_days !== null && (
+                            <p className="mt-1 text-muted-foreground">
+                              到货后备货 {item.cover_days} 天
+                            </p>
+                          )}
+                        </td>
+                        <td className="px-3 py-3 leading-6">
+                          {item.supplier_summary ? (
+                            <>
+                              <MinimumLabel summary={item.supplier_summary} />
+                              <p className="mt-1 text-muted-foreground">
+                                供应商合计{" "}
+                                {number(
+                                  item.supplier_summary.suggested_quantity
+                                )}{" "}
+                                双
+                              </p>
+                            </>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td className="px-3 py-3 leading-5">
+                          {item.blocked_reason ? (
+                            <span className="text-muted-foreground">
+                              已停推
+                            </span>
+                          ) : item.pending_reasons.length ? (
+                            <p className="text-amber-800 dark:text-amber-300">
+                              {item.pending_reasons.join("；")}
+                            </p>
+                          ) : (
+                            <details>
+                              <summary className="cursor-pointer font-medium">
+                                查看 {item.size_details.length} 个尺码
+                              </summary>
+                              <div className="mt-2 space-y-2">
+                                {item.size_details.map((size) => (
+                                  <div
+                                    key={size.name}
+                                    className="border-l-2 pl-2"
+                                  >
+                                    <p>
+                                      <span className="font-medium">
+                                        {size.name}
+                                      </span>{" "}
+                                      · 建议 {number(size.suggested_quantity)}{" "}
+                                      双
+                                    </p>
+                                    <p className="text-muted-foreground">
+                                      库存 {number(size.available_quantity)} /
+                                      在途 {number(size.purchase_in_transit)} /
+                                      配比 {size.ratio}
+                                    </p>
+                                    <p
+                                      className={
+                                        size.at_risk
+                                          ? "text-amber-800 dark:text-amber-300"
+                                          : "text-muted-foreground"
+                                      }
+                                    >
+                                      {size.stock_days === null
+                                        ? "无分配需求"
+                                        : `预计可售 ${number(size.stock_days)} 天`}
+                                      {size.at_risk && " · 交期内可能缺货"}
+                                    </p>
+                                  </div>
+                                ))}
                               </div>
-                            ))}
-                          </div>
-                        </details>
-                      )}
-                    </td>
+                            </details>
+                          )}
+                        </td>
+                      </>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -739,15 +985,21 @@ export function ReplenishmentPage() {
             }
             description={
               loading
-                ? "正在核对可售库存、近期净销及供应商规则。"
+                ? smiley
+                  ? "正在核对分级、现货和采购在途。"
+                  : "正在核对可售库存、近期净销及供应商规则。"
                 : error
                   ? "请稍后重试，或检查网络连接。"
                   : !data?.ready
-                    ? "库存和日销就绪后，将结合交期、起订量及尺码配比计算建议。"
+                    ? smiley
+                      ? "请核对库存快照和日销覆盖日期。"
+                      : "库存和日销就绪后，将结合交期、起订量及尺码配比计算建议。"
                     : hasSearch
                       ? "试试清除供应商或商品搜索条件，查看更大范围。"
                       : filters.status === "suggested"
-                        ? "先核对待完善商品，再补充供应商交期、合计起订量与尺码配比。"
+                        ? smiley
+                          ? "可切换到全部相关商品，查看分级及未补单原因。"
+                          : "先核对待完善商品，再补充供应商交期、合计起订量与尺码配比。"
                         : "可切换“全部相关商品”，或调整品牌和商品筛选条件。"
             }
           >
@@ -856,7 +1108,13 @@ export function ReplenishmentPage() {
           key={`${filters.brand}/${portfolioItem}`}
           brand={filters.brand}
           productId={portfolioItem}
-          manager={canUseFeature(user, "/stock-alerts/overview", "edit", hasPermission("product.manage"))}
+          initialTab={smiley ? "planning" : "stock"}
+          manager={canUseFeature(
+            user,
+            "/stock-alerts/overview",
+            "edit",
+            hasPermission("product.manage")
+          )}
           onClose={() => setPortfolioItem(null)}
           onChanged={() => setRevision((value) => value + 1)}
         />

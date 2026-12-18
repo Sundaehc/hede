@@ -64,8 +64,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex min-h-svh">
-      <SidebarNav />
-      <main className="min-w-0 flex-1 pl-14 [--page-tabs-height:2.75rem] md:pl-56">
+      <SidebarNav key={user.id} />
+      <main className="min-w-0 flex-1 [--page-tabs-height:2.75rem] md:pl-56 md:peer-data-[compact=true]/sidebar:pl-16">
         <SessionPageStateBoundary>
           <SessionQueryProvider key={user.id} userId={user.id}>
             <PageTabs key={user.id} />

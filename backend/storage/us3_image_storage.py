@@ -4,9 +4,12 @@ import json
 import logging
 import threading
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.error import HTTPError
 from urllib.parse import quote, urlparse
+from urllib.request import HTTPRedirectHandler, build_opener
 
 from config import BACKEND_ROOT
 from domain.sources import CBANNER_HEJIN_BRAND
@@ -24,6 +27,11 @@ MANUAL_BRAND_PREFIX = "supplier_brand_"
 
 class US3ImageStorageError(RuntimeError):
     pass
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
 
 
 @dataclass(frozen=True)
@@ -127,6 +135,8 @@ class UCloudUS3ImageStorage:
         self.bucket = bucket.strip()
         self.image_prefix = image_prefix.strip().strip("/")
         self.signed_url_expires = signed_url_expires
+        self.timeout_seconds = timeout_seconds
+        self._opener = build_opener(_NoRedirect())
         self.manifest_path = manifest_path
         self._manager = filemanager.FileManager(
             public_key.strip(),
@@ -190,6 +200,47 @@ class UCloudUS3ImageStorage:
             raise US3ImageStorageError(
                 f"US3 upload failed for {object_key}: HTTP {status_code}; {detail or 'unknown error'}"
             )
+
+    def upload_bytes(self, object_key: str, data: bytes, mime_type: str) -> None:
+        try:
+            _, response = self._manager.putstream(
+                self.bucket, object_key, BytesIO(data), mime_type=mime_type,
+            )
+        except Exception:
+            raise US3ImageStorageError("US3 upload failed") from None
+        if response.status_code not in SUCCESS_STATUS_CODES:
+            raise US3ImageStorageError(f"US3 upload failed: HTTP {response.status_code}")
+
+    def head_object(self, object_key: str) -> tuple[str, int] | None:
+        """Return content type and size. Only a confirmed 404 means missing."""
+        try:
+            _, response = self._manager.head_file(self.bucket, object_key)
+            if response.status_code == 404:
+                return None
+            if response.status_code == 200:
+                return response.content_type.partition(";")[0].strip().lower(), int(response.content_length)
+        except Exception:
+            raise US3ImageStorageError("US3 metadata request failed") from None
+        raise US3ImageStorageError(f"US3 metadata request failed: HTTP {response.status_code}")
+
+    def download_bytes(self, object_key: str, *, max_bytes: int) -> bytes | None:
+        # Never pass the signed URL to the browser or include it in exceptions.
+        try:
+            url = self.private_download_url(object_key, expires=60)
+            with self._opener.open(url, timeout=self.timeout_seconds) as response:
+                if response.status != 200:
+                    raise US3ImageStorageError("Unexpected US3 download status")
+                data = response.read(max_bytes + 1)
+        except HTTPError as exc:
+            exc.close()
+            if exc.code == 404:
+                return None
+            raise US3ImageStorageError(f"US3 download failed: HTTP {exc.code}") from None
+        except Exception:
+            raise US3ImageStorageError("US3 download failed") from None
+        if not data or len(data) > max_bytes:
+            raise US3ImageStorageError("Invalid US3 image size")
+        return data
 
     def has_synced_object(self, object_key: str) -> bool:
         self._reload_manifest_if_changed()

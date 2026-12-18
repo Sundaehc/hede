@@ -18,8 +18,8 @@ vi.mock("@/components/auth/auth-provider", () => ({
 
 afterEach(cleanup)
 
-test("shows reference color separately and recalculates the current color's stock after a manual size edit", async () => {
-  const plan: StockPlan = {
+function examplePlan(): StockPlan {
+  return {
     sku: "SKU-BLUE",
     color: "蓝",
     product_name: "单鞋",
@@ -66,6 +66,36 @@ test("shows reference color separately and recalculates the current color's stoc
       campaign_shortage: null,
     },
   }
+}
+
+test("smiley allocation shows all purchases separately from confirmed forecast arrivals", async () => {
+  getPlan.mockResolvedValueOnce({
+    ...examplePlan(),
+    basis: "smiley",
+    grade: "动销",
+    sales_180: 321,
+    sales_365: null,
+    recommended_total: 54,
+    sizes: ["34", "36", "37"],
+    weights: { "36": 21, "37": 26 },
+    suggested: { "36": 17, "37": 37 },
+    source_transit: { "36": 8 },
+    replenishment_reason: "现货 9 双＜150 双",
+  })
+  render(<StockPlanningPanel brand="smiley" productId={1} manager />)
+  expect(await screen.findByText("笑脸固定配比")).toBeInTheDocument()
+  expect(screen.queryByLabelText("配码参考")).not.toBeInTheDocument()
+  expect(screen.queryByText("维护品类配比")).not.toBeInTheDocument()
+  expect(screen.queryByLabelText("补单 34 码")).not.toBeInTheDocument()
+  const row = screen.getByRole("row", { name: /^36 / })
+  expect(within(row).getByText("21%")).toBeInTheDocument()
+  expect(within(row).getByText("8")).toBeInTheDocument()
+  expect(within(row).getByText("32")).toBeInTheDocument()
+  expect(screen.getByText(/配码合计 54 \/ 54 双/)).toBeInTheDocument()
+})
+
+test("shows reference color separately and recalculates the current color's stock after a manual size edit", async () => {
+  const plan = examplePlan()
   getPlan.mockResolvedValueOnce(plan).mockResolvedValueOnce({
     ...plan,
     total: 20,

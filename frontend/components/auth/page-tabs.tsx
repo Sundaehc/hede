@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation"
 import { FileText, LayoutGrid, LoaderCircle, Pin, X } from "lucide-react"
 
 import { useAuth } from "@/components/auth/auth-provider"
+import { MobileNavigation } from "@/components/sidebar-nav"
 import { PageTabStrip, type PageTab } from "@/components/auth/page-tab-strip"
 import { getPinnedPageTabs, setPageTabPinned } from "@/lib/api"
 import { getVisibleNavigation } from "@/lib/navigation"
@@ -141,11 +142,15 @@ export function PageTabs() {
 
   return (
     <header className="sticky top-0 z-[70] h-[var(--page-tabs-height,2.75rem)] border-b border-border/70 bg-card/95 shadow-[0_1px_0_0_rgb(0_0_0_/0.02)] backdrop-blur-sm">
-      <div className="flex h-full items-center gap-2 px-2 md:gap-3 md:px-4">
-        <div className="flex shrink-0 items-center gap-2 border-r border-border/70 pr-2 text-[11px] font-medium text-muted-foreground md:pr-3">
+      <div className="flex h-full items-center gap-2 pr-2 pl-1 md:gap-3 md:px-4">
+        <MobileNavigation key={pathname} />
+        <div className="hidden shrink-0 items-center gap-2 border-r border-border/70 pr-3 text-[11px] font-medium text-muted-foreground md:flex">
           <LayoutGrid aria-hidden="true" className="size-3.5 text-muted-foreground/65" strokeWidth={1.7} />
-          <span className="hidden sm:inline">赫德欢迎您</span>
+          <span>赫德欢迎您</span>
         </div>
+        {!tabs.length && <span className="max-w-[70vw] truncate text-sm font-medium md:hidden">
+          {byPath.get(pathname)?.label ?? "赫德商品运营中台"}
+        </span>}
         <PageTabStrip
           tabs={tabs}
           pathname={pathname}

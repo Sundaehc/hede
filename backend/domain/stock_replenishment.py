@@ -4,6 +4,8 @@ from decimal import Decimal
 from fractions import Fraction
 from math import ceil
 
+from domain.smiley_replenishment import smiley_plan
+
 
 def _number(value):
     return Decimal(str(value or 0))
@@ -17,6 +19,12 @@ def _days(stock, demand):
 
 
 def evaluate_replenishment(item, rule, *, deduct_transit=False):
+    if item.get("brand") == "smiley":
+        plan = smiley_plan(sales_180=item.get("sales_180"), sales_365=item.get("sales_365"),
+                           names=[size["name"] for size in item["sizes"]], available=item["available_quantity"],
+                           stock=item["stock_by_size"], transit=item["transit_by_size"],
+                           issues=item["issues"], size_issues=item["size_issues"])
+        return {**item, **plan}
     issues = list(item["issues"])
     daily = Fraction(max(_number(item["net_sales"]), Decimal(0))) / item["observation_days"] if item["observation_days"] else Fraction(0)
     stock_days = _days(item["available_quantity"], daily) if not issues else None
@@ -53,14 +61,18 @@ def evaluate_replenishment(item, rule, *, deduct_transit=False):
             "lead_days": rule["lead_days"] if rule else None, "cover_days": rule["cover_days"] if rule else None}
 
 
-def select_replenishment(facts, rules, *, supplier="", query="", status="suggested", page=1, page_size=25,
+def select_replenishment(facts, rules, *, supplier="", query="", status="suggested", grade="", page=1, page_size=25,
                          deduct_transit=False, blocked=None):
     # Blocked products must not contribute to the supplier's minimum-order quantities.
     blocked = blocked or {}
     evaluated = []
     for item in facts["items"]:
         if item["id"] in blocked:
-            evaluated.append({**item, "suggested_quantity": None, "pending_reasons": [],
+            graded = item
+            if item.get("brand") == "smiley":
+                graded = {**item, "grade": evaluate_replenishment(item, None)["grade"],
+                          "replenishment_reason": blocked[item["id"]]}
+            evaluated.append({**graded, "suggested_quantity": None, "pending_reasons": [],
                               "size_details": [], "blocked_reason": blocked[item["id"]],
                               "cover_days": None, "lead_days": None, "daily_sales": None, "stock_days": None})
         else:
@@ -84,6 +96,8 @@ def select_replenishment(facts, rules, *, supplier="", query="", status="suggest
     needle = query.strip().casefold()
     for item in evaluated:
         if supplier and item["supplier"] != supplier:
+            continue
+        if grade and item.get("grade") != grade:
             continue
         if needle and not any(needle in str(item.get(field) or "").casefold() for field in ("sku", "original_sku", "product_name", "color", "supplier")):
             continue

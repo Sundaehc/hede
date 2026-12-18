@@ -15,6 +15,7 @@ from api.page_access import feature_access
 from api.routes.auth import user_has_permission
 from api.routes.stock_alerts import _validate_brand
 from api.routes.stock_alert_tasks import _actor, _manager, _response
+from domain.smiley_replenishment import smiley_plan
 from domain.stock_phase_two import allocate, choose_weights, forecast, reliable_transit
 from domain.stock_portfolio import replenishment_block
 from storage.stock_alert_tasks import business_today
@@ -65,13 +66,6 @@ def _planning_result(conn, state, brand, product_id, today, need_by, total, camp
     sizes = facts["sizes"]
     block = replenishment_block(product_id, state.stock_operating.decisions(brand))
     sales_ok = facts["sales_complete"]
-    # Coverage compares absolute known movement with all movement so returns cannot hide missing sizes.
-    weights, basis = choose_weights(sizes, facts["sales"], facts["known_volume"], facts["sales_volume"],
-                                    sales_ok, facts["baseline"])
-    reference = facts["reference"]
-    if reference is not None:
-        weights = reference["weights"]
-        basis = reference["kind"] if weights else "manual"
     reliable = reliable_transit(sizes, facts["confirmations"], facts["source_transit"], today, need_by) if facts["stock_ready"] else {}
     from_stock = {size: facts["stock"].get(size, 0) + reliable.get(size, 0) for size in sizes}
     selected = conn.execute(select(CAMPAIGNS).where(CAMPAIGNS.c.brand == brand, CAMPAIGNS.c.id == campaign_id)).mappings().one_or_none() if campaign_id else None
@@ -82,7 +76,37 @@ def _planning_result(conn, state, brand, product_id, today, need_by, total, camp
     availability = sum(from_stock.values()) if facts["stock_ready"] else None
     demand["normal_shortage"] = max(0, demand["normal"] - availability) if demand["normal"] is not None and availability is not None else None
     demand["campaign_shortage"] = max(0, demand["campaign"] - availability) if demand["campaign"] is not None and availability is not None else None
-    suggested = allocate(sizes, weights, from_stock, total) if total is not None and not block and facts["stock_ready"] and sales_ok else None
+    grading = {}
+    if brand == "smiley":
+        issues = [facts["grading_issue"]] if facts.get("grading_issue") else []
+        if not facts["stock_ready"]:
+            issues.append("当日分码库存缺失或存在冲突")
+        plan = smiley_plan(sales_180=facts.get("sales_180"), sales_365=facts.get("sales_365"), names=sizes,
+                           available=sum(facts["stock"].values()), stock=facts["stock"],
+                           transit=facts["source_transit"], issues=issues)
+        basis = "smiley"
+        weights = {row["name"]: row["ratio"] for row in plan["size_details"]}
+        grading = {"grade": plan["grade"], "grade_end": facts.get("grade_end"), "sales_180": facts.get("sales_180"),
+                   "sales_365": facts.get("sales_365"), "recommended_total": None if block else plan["suggested_quantity"]}
+        if not plan["suggested_quantity"]:
+            block = block or plan["replenishment_reason"]
+        suggested = None
+        if not block:
+            grading["replenishment_reason"] = plan["replenishment_reason"]
+            if total is None or total == plan["suggested_quantity"]:
+                suggested = {row["name"]: row["suggested_quantity"] for row in plan["size_details"]}
+            else:
+                # The forecast above still counts only confirmed, timely arrivals.
+                inventory = {size: facts["stock"].get(size, 0) + facts["source_transit"].get(size, 0) for size in sizes}
+                suggested = allocate(sizes, weights, inventory, total)
+    else:
+        weights, basis = choose_weights(sizes, facts["sales"], facts["known_volume"], facts["sales_volume"],
+                                        sales_ok, facts["baseline"])
+        reference = facts["reference"]
+        if reference is not None:
+            weights = reference["weights"]
+            basis = reference["kind"] if weights else "manual"
+        suggested = allocate(sizes, weights, from_stock, total) if total is not None and not block and facts["stock_ready"] and sales_ok else None
     return {**{key: facts[key] for key in ("sku", "product_name", "category", "size_group", "sizes", "stock_date", "stock_ready",
              "sales_start", "cutoff", "sales_complete", "sales_days", "baseline", "orders", "known_volume", "sales_volume",
              "color", "season", "allocation_season", "allocation_seasons", "heel_group", "related_categories", "other_colors",
@@ -90,7 +114,7 @@ def _planning_result(conn, state, brand, product_id, today, need_by, total, camp
             "stock": facts["stock"], "sales": facts["sales"], "source_transit": facts["source_transit"],
             "today": today, "need_by": need_by, "total": total, "eligible_transit": reliable, "weights": weights, "basis": basis,
             "demand": demand, "suggested": suggested, "campaigns": campaigns(conn, brand, today), "selected_campaign": dict(selected) if selected else None,
-            "blocked_reason": block}
+            "blocked_reason": block, **grading}
 
 
 @router.get("/items/{product_id}")

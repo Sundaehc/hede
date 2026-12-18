@@ -6,12 +6,11 @@
 
 import csv
 import io
-import hashlib
 import json
 import stat
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -104,12 +103,11 @@ from jinbankuai.storage import archive, buyer_submission, meeting_workflow, pric
 from jinbankuai.storage.activity_log import list_activity, record_applied_item
 from jinbankuai.storage.db import get_db
 from jinbankuai.storage.models import JbkNodeLog, JbkStyle
+from storage.us3_image_storage import UCloudUS3ImageStorage, US3ImageStorageError
 
 TERMINAL_NODE = "入库上架"
 
 router = APIRouter()
-
-ASSETS_DIR = get_settings().buyer_assets_dir
 
 
 def _operator(request: Request) -> str | None:
@@ -1669,6 +1667,16 @@ def get_archive_request(request_id: str, db: Session = Depends(get_db)):
 # ---------------------------------------------------------------- 买手提报
 
 
+async def _buyer_storage(request: Request):
+    try:
+        yield getattr(request.app.state, "us3_image_storage", None)
+    except US3ImageStorageError:
+        raise HTTPException(status_code=502, detail="UCloud 图片存储访问失败，请稍后重试") from None
+
+
+BuyerStorage = Annotated[UCloudUS3ImageStorage | None, Depends(_buyer_storage)]
+
+
 @router.post(
     "/buyer-submissions/media",
     response_model=ApiResponse[dict],
@@ -1676,14 +1684,14 @@ def get_archive_request(request_id: str, db: Session = Depends(get_db)):
 )
 async def upload_buyer_media(
     request: Request,
+    storage: BuyerStorage,
     file: UploadFile = File(...),
 ):
-    """受控上传：只收图片、限制大小，按内容算 sha256 落盘。
-
-    同一个 sha256 重复上传只存一份，直接返回已有地址。
-    """
+    """上传至当前环境的 US3 目录；客户端只接收鉴权后的站内地址。"""
     _require_login(request)
     _require_write()
+    if storage is None:
+        raise HTTPException(status_code=503, detail="UCloud 图片存储未配置或初始化失败，请联系管理员")
 
     mime = (file.content_type or "").lower()
     if mime not in buyer_submission.ALLOWED_MIME:
@@ -1691,7 +1699,7 @@ async def upload_buyer_media(
             status_code=415,
             detail=f"只接收 JPEG/PNG/WebP，收到的是 {mime or '未知类型'}",
         )
-    data = await file.read()
+    data = await file.read(buyer_submission.MAX_BYTES + 1)
     if not data:
         raise HTTPException(status_code=400, detail="文件是空的")
     if len(data) > buyer_submission.MAX_BYTES:
@@ -1700,9 +1708,10 @@ async def upload_buyer_media(
             detail=f"单张不能超过 {buyer_submission.MAX_BYTES // (1024 * 1024)} MB",
         )
 
-    sha = hashlib.sha256(data).hexdigest()
-    ext = buyer_submission.ALLOWED_MIME[mime]
-    await run_in_threadpool(buyer_submission.stage_asset, sha, ext, data, assets_dir=ASSETS_DIR)
+    try:
+        sha = await run_in_threadpool(buyer_submission.stage_asset, storage, data, mime)
+    except ValueError:
+        raise HTTPException(status_code=415, detail="图片损坏或实际格式与上传类型不符") from None
 
     return ApiResponse(
         data={
@@ -1750,6 +1759,7 @@ def _check_buyer_submission_result(data: dict):
 def create_buyer_submission(
     body: BuyerSubmissionSaveRequest,
     request: Request,
+    storage: BuyerStorage,
     db: Session = Depends(get_db),
 ):
     """买手从登录 session 取，不接受前端传名字或 ID。"""
@@ -1757,6 +1767,7 @@ def create_buyer_submission(
     _require_write()
     data = buyer_submission.create_draft(
         db,
+        storage=storage,
         title=body.title,
         text=body.text,
         media_sha256=body.media_sha256,
@@ -1781,12 +1792,14 @@ def update_buyer_submission(
     draft_uuid: str,
     body: BuyerSubmissionUpdateRequest,
     request: Request,
+    storage: BuyerStorage,
     db: Session = Depends(get_db),
 ):
     user = _require_login(request)
     _require_write()
     data = buyer_submission.update_draft(
         db,
+        storage=storage,
         draft_uuid=draft_uuid,
         expected_revision=body.expected_revision,
         title=body.title,
@@ -1912,6 +1925,7 @@ def delete_buyer_submission(
 def copy_buyer_submission(
     draft_uuid: str,
     request: Request,
+    storage: BuyerStorage,
     db: Session = Depends(get_db),
 ):
     """原稿和它的来源关系都不动，新稿归属当前账号。"""
@@ -1919,6 +1933,7 @@ def copy_buyer_submission(
     _require_write()
     data = buyer_submission.copy_draft(
         db,
+        storage=storage,
         draft_uuid=draft_uuid,
         open_id=user.get("open_id") or "",
         name=user.get("name"),
@@ -1940,6 +1955,7 @@ def revise_buyer_submission(
     draft_uuid: str,
     body: BuyerSubmissionUpdateRequest,
     request: Request,
+    storage: BuyerStorage,
     db: Session = Depends(get_db),
 ):
     """改完来源版本加一、标成要重新核对；已有的同意记录保留不动。"""
@@ -1947,6 +1963,7 @@ def revise_buyer_submission(
     _require_write()
     data = buyer_submission.revise_submitted(
         db,
+        storage=storage,
         draft_uuid=draft_uuid,
         expected_revision=body.expected_revision,
         title=body.title,
@@ -1978,6 +1995,7 @@ def submit_buyer_submission(
     draft_uuid: str,
     body: BuyerSubmissionSubmitRequest,
     request: Request,
+    storage: BuyerStorage,
     db: Session = Depends(get_db),
 ):
     """提交成功才生成来源；同一 request_id 重复提交只产出一条。"""
@@ -1985,6 +2003,7 @@ def submit_buyer_submission(
     _require_write()
     data = buyer_submission.submit_draft(
         db,
+        storage=storage,
         draft_uuid=draft_uuid,
         expected_revision=body.expected_revision,
         request_id=body.request_id,
@@ -2035,11 +2054,23 @@ def _shoe_image_response(path: Path | None, *, thumbnail: bool, missing: str) ->
 
 
 @router.get("/buyer-assets/{sha256}", summary="买手图片")
-def buyer_asset(sha256: str, db: Session = Depends(get_db), thumbnail: bool = False):
+def buyer_asset(sha256: str, storage: BuyerStorage, db: Session = Depends(get_db), thumbnail: bool = False):
     if not buyer_submission.valid_asset_hash(sha256):
         raise HTTPException(status_code=400, detail="图片标识不合法")
-    path = buyer_submission.asset_path(db, sha256, assets_dir=ASSETS_DIR)
-    return _shoe_image_response(path, thumbnail=thumbnail, missing="图片不存在")
+    asset = buyer_submission.get_asset(db, sha256, storage, download=True)
+    if asset is None:
+        raise HTTPException(status_code=404, detail="图片不存在")
+    if asset.data is None:
+        response = _shoe_image_response(asset.path, thumbnail=thumbnail, missing="图片不存在")
+    else:
+        preview = style_images.thumbnail_bytes(asset.data) if thumbnail else None
+        response = Response(
+            preview or asset.data, media_type="image/webp" if preview else asset.mime,
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
+    response.headers["Cache-Control"] = "private, max-age=300"
+    response.headers["Vary"] = "Cookie, Authorization"
+    return response
 
 
 @router.get("/stocking-requests/goods-image", summary="备货申请按完整颜色货号取主图")

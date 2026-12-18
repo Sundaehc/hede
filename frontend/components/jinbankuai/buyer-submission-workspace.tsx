@@ -46,6 +46,7 @@ import {
   type BuyerSubmissionDraft,
 } from "@/lib/jinbankuai/buyer-submission-drafts"
 import { prepareBuyerDraftImage } from "@/lib/jinbankuai/buyer-submission-images"
+import { submittedBuyerAssetUrl } from "@/lib/jinbankuai/buyer-media"
 import { showRecordTime } from "@/lib/jinbankuai/style-detail"
 import { cn } from "@/lib/jinbankuai/utils"
 import { registerWorkspaceHistoryGuard, registerWorkspaceNavigationGuard } from "@/lib/jinbankuai/workspace-history-guard"
@@ -94,19 +95,17 @@ function draftName(draft: {
   )
 }
 
-/** Read the local draft near the viewport and create a URL only for its cover. */
+/** 已提报的封面优先使用服务器缩略图，草稿与离线回退才读取本机照片。 */
 function DraftCardCover({ scope, item }: { scope: string; item: BuyerDraftSummary }) {
   const ref = useRef<HTMLDivElement>(null)
-  const [visible, setVisible] = useState(false)
-  const [cover, setCover] = useState<string | false | null>(null)
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined")
+  const [remote, setRemote] = useState(() => submittedBuyerAssetUrl(item.submission, 0))
+  const [local, setLocal] = useState<string | false | null>(null)
+  const cover = remote ? `${remote}?thumbnail=true` : local
 
   useEffect(() => {
     const node = ref.current
-    if (!node) return
-    if (typeof IntersectionObserver === "undefined") {
-      setVisible(true)
-      return
-    }
+    if (!node || visible || remote) return
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) {
         setVisible(true)
@@ -115,39 +114,40 @@ function DraftCardCover({ scope, item }: { scope: string; item: BuyerDraftSummar
     }, { rootMargin: "80px" })
     observer.observe(node)
     return () => observer.disconnect()
-  }, [])
+  }, [visible, remote])
 
   useEffect(() => {
-    if (!visible) return
+    if (!visible || remote) return
     let active = true
     let objectUrl: string | null = null
     void getBuyerSubmissionDraft(scope, item.id).then((saved) => {
       if (!active) return
       if (saved.revision !== item.revision || saved.buyer?.open_id !== item.buyer?.open_id || !saved.images[0]) {
-        setCover(false)
+        setLocal(false)
         return
       }
       objectUrl = URL.createObjectURL(saved.images[0].blob)
-      setCover(objectUrl)
-    }).catch(() => { if (active) setCover(false) })
+      setLocal(objectUrl)
+    }).catch(() => { if (active) setLocal(false) })
     return () => {
       active = false
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [scope, item.id, item.revision, item.buyer?.open_id, visible])
+  }, [scope, item.id, item.revision, item.buyer?.open_id, visible, remote])
 
   return (
     <div ref={ref} className="grid size-full min-h-0 min-w-0">
       {cover === null ? <Skeleton aria-hidden="true" className="size-full" />
         : cover === false ? <ProductCardImagePlaceholder>鞋图加载失败</ProductCardImagePlaceholder>
-          : <ZoomableImage src={cover} alt={`${draftName(item)} 的封面`} loading="lazy" width={320} height={240}
-              className="size-full object-contain" onError={() => setCover(false)} />}
+          : <ZoomableImage src={cover} previewSrc={remote} alt={`${draftName(item)} 的封面`} loading="lazy" width={320} height={240}
+              className="size-full object-contain" onError={() => remote ? setRemote(null) : setLocal(false)} />}
     </div>
   )
 }
 
 function ImageTile({
   image,
+  assetUrl,
   index,
   busy,
   readOnly,
@@ -156,6 +156,7 @@ function ImageTile({
   onPreview,
 }: {
   image: BuyerDraftImage
+  assetUrl: string | null
   index: number
   busy: boolean
   readOnly: boolean
@@ -163,14 +164,18 @@ function ImageTile({
   onCover: () => void
   onPreview: (url: string) => void
 }) {
-  const [url, setUrl] = useState<string | null>(null)
-  useEffect(() => {
+  const [remoteFailed, setRemoteFailed] = useState(false)
+  const [local, setLocal] = useState<string | null>(null)
+  const remote = remoteFailed ? null : assetUrl
+  const url = remote ?? local
+  const attachPhoto = useCallback((element: HTMLLIElement | null) => {
+    if (!element || remote) return
     const value = URL.createObjectURL(image.blob)
-    setUrl(value)
+    setLocal(value)
     return () => URL.revokeObjectURL(value)
-  }, [image.blob])
+  }, [image.blob, remote])
   return (
-    <li className="min-w-0">
+    <li ref={attachPhoto} className="min-w-0">
       <div className="bg-muted group relative overflow-hidden rounded-lg">
         <button
           type="button"
@@ -181,7 +186,9 @@ function ImageTile({
         >
           {url && (
             <ZoomableImage
-              src={url}
+              src={remote ? `${remote}?thumbnail=true` : url}
+              previewSrc={url}
+              onError={() => { if (remote) setRemoteFailed(true) }}
               alt={image.name}
               className="size-full object-contain"
             />
@@ -231,7 +238,7 @@ export function BuyerSubmissionWorkspace({ scope, environment }: { scope: string
   const accountId = account?.open_id
   const accountStatus =
     session.status === "authenticated" ? "ready" : session.status
-  const [draft, setDraft] = useState<BuyerSubmissionDraft | null>(null)
+  const [draft, setDraft] = useState<BuyerSubmissionDraft>(emptyDraft)
   const [drafts, setDrafts] = useState<BuyerDraftSummary[]>([])
   const [unassigned, setUnassigned] = useState<{ owner: string; rows: BuyerDraftSummary[] } | null>(null)
   const [listLoading, setListLoading] = useState(true)
@@ -268,40 +275,40 @@ export function BuyerSubmissionWorkspace({ scope, environment }: { scope: string
     (draft.buyer?.open_id === account.open_id ||
       (!draft.buyer && draft.revision === 0))
 
-  const refreshDrafts = useCallback(async () => {
+  const loadDrafts = useCallback(() => {
     const sequence = ++listSequence.current
+    const current = () => mounted.current && sequence === listSequence.current
+    return listBuyerSubmissionDrafts(scope)
+      .then((rows) => { if (current()) setDrafts(rows) })
+      .catch((failure) => { if (current()) setListError(buyerDraftError(failure)) })
+      .finally(() => { if (current()) setListLoading(false) })
+  }, [scope])
+
+  function refreshDrafts() {
     setListLoading(true)
     setListError(null)
-    try {
-      const rows = await listBuyerSubmissionDrafts(scope)
-      if (mounted.current && sequence === listSequence.current) setDrafts(rows)
-    } catch (failure) {
-      if (mounted.current && sequence === listSequence.current)
-        setListError(buyerDraftError(failure))
-    } finally {
-      if (mounted.current && sequence === listSequence.current)
-        setListLoading(false)
-    }
-  }, [scope])
+    return loadDrafts()
+  }
 
   const refreshUnassigned = useCallback(async () => {
     if (!accountId) return
     const rows = await listUnassignedBuyerDrafts(accountId)
-    if (mounted.current) setUnassigned({ owner: accountId, rows })
+    if (mounted.current) {
+      setAssignmentError(null)
+      setUnassigned({ owner: accountId, rows })
+    }
   }, [accountId])
 
   useEffect(() => {
     mounted.current = true
-    setDraft(emptyDraft())
-    void refreshDrafts()
+    void loadDrafts()
     return () => {
       mounted.current = false
       listSequence.current += 1
     }
-  }, [refreshDrafts])
+  }, [loadDrafts])
 
   useEffect(() => {
-    setAssignmentError(null)
     void refreshUnassigned().catch((failure) => {
       if (mounted.current) setAssignmentError(buyerDraftError(failure))
     })
@@ -637,11 +644,11 @@ export function BuyerSubmissionWorkspace({ scope, environment }: { scope: string
       expectedRevision.current = saved.revision
       setDraft(saved)
       markDirty(false)
-      const media: string[] = []
-      for (const image of saved.images) media.push((await uploadBuyerSubmissionImage(image)).sha256)
+      const uploads = []
+      for (const image of saved.images) uploads.push(await uploadBuyerSubmissionImage(image))
       if ((await readAccount())?.open_id !== actor.open_id)
         throw new Error("飞书账号已切换，尚未创建服务端草稿")
-      const server = await createBuyerSubmissionDraft(saved.name, saved.text, media, saved.supplier?.id)
+      const server = await createBuyerSubmissionDraft(saved.name, saved.text, uploads.map((item) => item.sha256), saved.supplier?.id)
       if (saved.supplier && server.supplier?.id !== saved.supplier.id)
         throw new Error("服务端未保留选中的工厂，尚未提交；请核对后端版本或重新选择工厂")
       if ((await readAccount())?.open_id !== actor.open_id)
@@ -649,7 +656,13 @@ export function BuyerSubmissionWorkspace({ scope, environment }: { scope: string
       // 后端 event_id 当前含来源 UUID，需给 64 字段预留长度；保留 80 位随机性。
       const requestId = newBuyerDraftId().replaceAll("-", "").slice(0, 20)
       // 持久化请求标识后才发起提交，关闭页面后仍能核对结果。
-      saved = await saveBuyerSubmissionDraft(scope, { ...saved, submission: { request_id: requestId, server_id: server.draft_uuid, state: "pending" } }, saved.revision, actor)
+      saved = await saveBuyerSubmissionDraft(scope, {
+        ...saved,
+        submission: {
+          request_id: requestId, server_id: server.draft_uuid, state: "pending",
+          asset_urls: uploads.map((item) => item.url),
+        },
+      }, saved.revision, actor)
       expectedRevision.current = saved.revision
       setDraft(saved)
       await refreshDrafts()
@@ -944,7 +957,7 @@ export function BuyerSubmissionWorkspace({ scope, environment }: { scope: string
                 </ul>
               </section>
             )}
-            {assignmentError && <p role="alert" className="text-danger px-4 pb-4 text-sm break-words">{assignmentError}</p>}
+            {accountId && assignmentError && <p role="alert" className="text-danger px-4 pb-4 text-sm break-words">{assignmentError}</p>}
           </div>
         </section>
 
@@ -1183,8 +1196,9 @@ export function BuyerSubmissionWorkspace({ scope, environment }: { scope: string
                   >
                     {draft.images.map((image, index) => (
                       <ImageTile
-                        key={image.id}
+                        key={`${image.id}:${draft.submission?.state ?? "draft"}`}
                         image={image}
+                        assetUrl={submittedBuyerAssetUrl(draft.submission, index)}
                         index={index}
                         busy={busy}
                         readOnly={!canEdit}

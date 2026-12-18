@@ -112,6 +112,7 @@ beforeEach(() => {
     brands: [
       { value: "cbanner_mens", label: "千百度男鞋" },
       { value: "cbanner_womens", label: "千百度女鞋" },
+      { value: "smiley", label: "笑脸" },
     ],
   })
   load.mockResolvedValue(response())
@@ -123,9 +124,62 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+test("smiley grades use fixed windows and show the size target after purchases", async () => {
+  render(<ReplenishmentPage />)
+  await screen.findByText("A")
+  fireEvent.change(screen.getByLabelText("品牌"), {
+    target: { value: "smiley" },
+  })
+  expect(screen.queryByLabelText("销量统计天数")).not.toBeInTheDocument()
+  expect(screen.queryByRole("checkbox")).not.toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText("商品分级"), {
+    target: { value: "动销" },
+  })
+  const result = response()
+  const item = result.items[0]
+  Object.assign(item, {
+    sku: "SMILEY-1",
+    grade: "动销",
+    sales_180: 342,
+    sales_365: null,
+    target_quantity: 150,
+    suggested_quantity: 4,
+    replenishment_reason: "35 码现货＜10 双",
+  })
+  Object.assign(item.size_details[0], {
+    ratio: 10,
+    target_quantity: 15,
+    suggested_quantity: 4,
+  })
+  load.mockResolvedValue(result)
+  fireEvent.click(screen.getByRole("button", { name: "查询" }))
+  await screen.findByText("SMILEY-1")
+  expect(load.mock.calls[1][0]).toMatchObject({
+    brand: "smiley",
+    grade: "动销",
+    status: "all",
+  })
+  expect(screen.queryByText("设置供应商规则")).not.toBeInTheDocument()
+  const rules = screen.getByRole("region", { name: "笑脸补单规则" })
+  expect(rules).toHaveTextContent("切货优先于滞销，爆款优先于动销")
+  expect(rules).toHaveTextContent("切货近 365 天净销 ≤ 30 且库存＞100")
+  expect(rules).toHaveTextContent("滞销近 365 天净销 ≤ 30")
+  expect(rules).toHaveTextContent("动销近 180 天净销 ≥ 300")
+  expect(rules).toHaveTextContent("爆款近 180 天净销 ≥ 500")
+  expect(screen.getByText("已抵扣采购在途")).toBeInTheDocument()
+  expect(screen.getByText("342")).toBeInTheDocument()
+  expect(screen.getByText("35 码现货＜10 双")).toBeInTheDocument()
+  expect(screen.getByText("4 双")).toBeInTheDocument()
+  fireEvent.click(screen.getByText("查看 1 个尺码"))
+  expect(
+    screen.getByRole("row", { name: "35 10% 15 5 6 4" })
+  ).toBeInTheDocument()
+})
+
 test("keeps supplier MOQ as returned for the whole supplier rather than the visible item", async () => {
   render(<ReplenishmentPage />)
   await screen.findByText("A")
+  expect(screen.queryByLabelText("笑脸补单规则")).not.toBeInTheDocument()
   expect(screen.getByText("35 双")).toBeInTheDocument()
   expect(screen.getByText("供应商合计 70 双")).toBeInTheDocument()
   expect(screen.getAllByText("未达起订量，还差 30 双")).not.toHaveLength(0)

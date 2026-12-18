@@ -1047,7 +1047,7 @@ export function getServerBuyerSubmissionDraft(id: string) {
 export async function uploadBuyerSubmissionImage(image: { blob: Blob; name: string; type: string }) {
   const body = new FormData()
   body.append("file", new Blob([image.blob], { type: image.type }), image.name)
-  return request<{ sha256: string }>("/buyer-submissions/media", { method: "POST", headers: {}, body })
+  return request<{ sha256: string; url: string }>("/buyer-submissions/media", { method: "POST", headers: {}, body })
 }
 
 export function createBuyerSubmissionDraft(title: string, text: string, media: string[], supplierId?: string | null) {

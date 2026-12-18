@@ -27,6 +27,8 @@ export interface BuyerSubmissionDraft {
     request_id: string
     server_id: string
     state: "pending" | "submitted"
+    /** 按本机选图顺序保存服务端返回的站内地址，不保存 US3 临时签名。 */
+    asset_urls?: string[]
     source_record_uuid?: string | null
     /** 旧版未记录后端环境，只留本机记录，不能按当前环境回读或重发。 */
     legacy?: true

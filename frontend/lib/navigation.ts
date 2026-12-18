@@ -17,6 +17,13 @@ import {
   Activity,
   Sparkles,
   TrendingDown,
+  Boxes,
+  ShoppingBag,
+  ArrowLeftRight,
+  PackageOpen,
+  Layers3,
+  SlidersHorizontal,
+  Settings2,
 } from "lucide-react"
 
 import { hasProductGoodsDepartmentAccess } from "@/lib/product-goods-access"
@@ -26,6 +33,8 @@ import { NAV_ITEMS as JINBANKUAI_ITEMS } from "@/lib/jinbankuai/workspace-pages"
 export const NAV_ITEMS = [
   {
     section: "商品档案",
+    shortLabel: "商品",
+    icon: Boxes,
     items: [
       {
         href: "/products",
@@ -55,6 +64,8 @@ export const NAV_ITEMS = [
   },
   {
     section: "采购单管理",
+    shortLabel: "采购",
+    icon: ShoppingBag,
     items: [
       {
         href: "/purchase-orders",
@@ -72,6 +83,8 @@ export const NAV_ITEMS = [
   },
   {
     section: "进销存管理",
+    shortLabel: "进销存",
+    icon: ArrowLeftRight,
     items: [
       {
         href: "/inventory",
@@ -125,6 +138,8 @@ export const NAV_ITEMS = [
   },
   {
     section: "进",
+    shortLabel: "进",
+    icon: PackageOpen,
     items: JINBANKUAI_ITEMS.map(({ href, label, icon }) => ({
       href, label, icon,
       permission: ["/jinbankuai/flow-settings", "/jinbankuai/operation-logs", "/jinbankuai/purchase-requests"].includes(href)
@@ -133,6 +148,8 @@ export const NAV_ITEMS = [
   },
   {
     section: "存",
+    shortLabel: "存",
+    icon: Layers3,
     items: [
       { href: "/stock-alerts/overview", label: "库存经营总览", icon: Activity, permission: "product.view" },
       { href: "/stock-alerts/seasonal-analysis", label: "季度新品分析", icon: ChartNoAxesCombined, permission: "product.view" },
@@ -145,6 +162,8 @@ export const NAV_ITEMS = [
   },
   {
     section: "其他管理",
+    shortLabel: "其他",
+    icon: SlidersHorizontal,
     items: [
       {
         href: "/size-groups",
@@ -174,6 +193,8 @@ export const NAV_ITEMS = [
   },
   {
     section: "系统管理",
+    shortLabel: "系统",
+    icon: Settings2,
     items: [
       {
         href: "/admin",

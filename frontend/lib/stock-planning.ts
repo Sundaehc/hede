@@ -50,6 +50,12 @@ export type PlanFilters = {
   reference_product_id?: number
 }
 export type StockPlan = {
+  grade?: string
+  grade_end?: string | null
+  sales_180?: number | null
+  sales_365?: number | null
+  recommended_total?: number | null
+  replenishment_reason?: string
   sku: string
   product_name: string | null
   color: string | null
@@ -87,6 +93,7 @@ export type StockPlan = {
   baseline: Quantities | null
   legacy_baseline: Quantities | null
   basis:
+    | "smiley"
     | "same_product"
     | "category"
     | "other_color"

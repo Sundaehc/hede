@@ -1,18 +1,20 @@
-import { cleanup, render, screen, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { SidebarNav } from "@/components/sidebar-nav"
+import { MobileNavigation, SidebarNav } from "@/components/sidebar-nav"
 
-const { mockAuth } = vi.hoisted(() => ({
+const { mockAuth, navigation } = vi.hoisted(() => ({
+  navigation: { pathname: "/size-groups" },
   mockAuth: {
-    user: { role_code: "super_admin", department_code: "开发部" },
+    user: { role_code: "super_admin", department_code: "开发部" } as { id?: number; role_code: string; department_code: string },
     hasPermission: vi.fn<(permission: string) => boolean>(),
     logout: vi.fn(),
   },
 }))
 
 vi.mock("next/navigation", () => ({
-  usePathname: () => "/size-groups",
+  usePathname: () => navigation.pathname,
 }))
 
 vi.mock("@/components/auth/auth-provider", () => ({
@@ -25,14 +27,160 @@ vi.mock("@/components/theme-toggle", () => ({
 
 describe("SidebarNav management groups", () => {
   beforeEach(() => {
+    localStorage.clear()
+    navigation.pathname = "/size-groups"
     mockAuth.user = { role_code: "super_admin", department_code: "开发部" }
     mockAuth.hasPermission.mockReturnValue(true)
   })
 
   afterEach(cleanup)
 
-  it("uses a distinct icon for each visible 进 shortcut", () => {
+  function showAllSections() {
     render(<SidebarNav />)
+    fireEvent.click(screen.getByRole("button", { name: "展开全部" }))
+  }
+
+  it("opens the current section, follows detail routes and remembers manual expansion", () => {
+    const view = render(<SidebarNav />)
+    const section = (name: string) => screen.getByRole("button", { name })
+    expect(section("其他管理")).toHaveAttribute("aria-expanded", "true")
+    expect(section("存")).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(section("存"))
+    expect(screen.getByRole("link", { name: "补货建议" })).toBeVisible()
+    view.unmount()
+    navigation.pathname = "/jinbankuai/styles/shoe-1"
+    const next = render(<SidebarNav />)
+    expect(section("存")).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByRole("link", { name: "商品进度" })).toHaveAttribute("aria-current", "page")
+    fireEvent.click(section("展开全部"))
+    expect(screen.getByRole("link", { name: "定时任务" })).toBeVisible()
+    fireEvent.click(section("收起全部"))
+    expect(within(screen.getByRole("navigation")).queryAllByRole("link")).toHaveLength(0)
+    navigation.pathname = "/purchase-orders/41"
+    next.rerender(<SidebarNav />)
+    expect(screen.getByRole("link", { name: "采购单管理" })).toHaveAttribute("aria-current", "page")
+  })
+
+  it("searches only visible entries, supports keyboard selection and restores groups on clear", () => {
+    mockAuth.user = { role_code: "staff", department_code: "商品部" }
+    mockAuth.hasPermission.mockImplementation((p) => p === "product.view" || p === "jinbankuai.view")
+    render(<SidebarNav />)
+    const input = screen.getByRole("textbox", { name: "搜索菜单" })
+    for (const hidden of ["系统管理", "用户管理", "运营备货申请", "采购需求"]) {
+      fireEvent.change(input, { target: { value: hidden } })
+      expect(screen.getByText("没有匹配的菜单")).toBeVisible()
+    }
+    fireEvent.change(input, { target: { value: " 进 qc " } })
+    const link = screen.getByRole("link", { name: "登记QC" })
+    const visit = vi.fn((event: Event) => event.preventDefault())
+    link.addEventListener("click", visit)
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true })
+    expect(visit).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(visit).toHaveBeenCalledOnce()
+    expect(input).toHaveValue("")
+    expect(screen.getByRole("button", { name: "进" })).toHaveAttribute("aria-expanded", "false")
+    expect(screen.getByRole("link", { name: "尺码组管理" })).toHaveAttribute("aria-current", "page")
+  })
+
+  it("opens section links from the compact sidebar and preserves its width on reload", async () => {
+    const view = render(<SidebarNav />)
+    fireEvent.click(screen.getByRole("button", { name: "收起侧栏" }))
+    expect(screen.getByRole("complementary")).toHaveAttribute("data-compact", "true")
+    view.unmount()
+    render(<SidebarNav />)
+    fireEvent.click(screen.getByRole("button", { name: "进" }))
+    const menu = within(screen.getByRole("dialog", { name: "进" }))
+    expect(menu.getByRole("link", { name: "买手提报" })).toHaveAttribute("href", "/jinbankuai/buyer-submissions")
+    expect(menu.queryByRole("link", { name: "采购需求" })).not.toBeInTheDocument()
+    await userEvent.setup().keyboard("{Escape}")
+    fireEvent.click(screen.getByRole("button", { name: "展开侧栏" }))
+    expect(screen.getByRole("complementary")).toHaveAttribute("data-compact", "false")
+  })
+
+  it("keeps compact mode and expanded sections separate for each account", () => {
+    mockAuth.user.id = 1
+    const first = render(<SidebarNav key={1} />)
+    fireEvent.click(screen.getByRole("button", { name: "展开全部" }))
+    fireEvent.click(screen.getByRole("button", { name: "收起侧栏" }))
+    mockAuth.user.id = 2
+    first.rerender(<SidebarNav key={2} />)
+    expect(screen.getByRole("complementary")).toHaveAttribute("data-compact", "false")
+    expect(screen.getByRole("button", { name: "进" })).toHaveAttribute("aria-expanded", "false")
+    expect(screen.getByRole("button", { name: "其他管理" })).toHaveAttribute("aria-expanded", "true")
+  })
+
+  it("clears the search and reopens the current group when switching workspace tabs", () => {
+    const view = render(<SidebarNav />)
+    fireEvent.click(screen.getByRole("button", { name: "其他管理" }))
+    const input = screen.getByRole("textbox", { name: "搜索菜单" })
+    fireEvent.change(input, { target: { value: "采购" } })
+    navigation.pathname = "/jinbankuai/buyer-submissions"
+    view.rerender(<SidebarNav />)
+    expect(input).toHaveValue("")
+    expect(screen.getByRole("link", { name: "买手提报" })).toHaveAttribute("aria-current", "page")
+    navigation.pathname = "/size-groups"
+    view.rerender(<SidebarNav />)
+    expect(screen.getByRole("link", { name: "尺码组管理" })).toHaveAttribute("aria-current", "page")
+  })
+
+  it("clears mobile search on Escape before dismissing the drawer", async () => {
+    render(<MobileNavigation />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: "打开主菜单" }))
+    const input = screen.getByRole("textbox", { name: "搜索菜单" })
+    await user.type(input, "买手")
+    expect(screen.getByRole("link", { name: "买手提报" })).toBeVisible()
+    await user.keyboard("{Escape}")
+    expect(input).toHaveValue("")
+    expect(screen.getByRole("dialog")).toBeVisible()
+    await user.keyboard("{Escape}")
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+  })
+
+  it("releases the mobile dialog when the desktop sidebar takes over", async () => {
+    const desktop = Object.assign(new EventTarget(), { matches: false })
+    vi.stubGlobal("matchMedia", () => desktop)
+    try {
+      render(<><SidebarNav /><MobileNavigation /></>)
+      expect(screen.getByRole("complementary")).toHaveClass("hidden", "md:flex")
+      await userEvent.setup().click(screen.getByRole("button", { name: "打开主菜单" }))
+      expect(screen.getByRole("dialog")).toBeInTheDocument()
+      act(() => {
+        desktop.matches = true
+        desktop.dispatchEvent(new Event("change"))
+      })
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+      expect(screen.getByRole("navigation", { name: "功能导航" })).toBeVisible()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("uses the same permissions in the mobile menu and dismisses it on selection", async () => {
+    mockAuth.user = { role_code: "staff", department_code: "商品部" }
+    mockAuth.hasPermission.mockImplementation((permission) => permission === "product.view")
+    const user = userEvent.setup()
+    render(<MobileNavigation />)
+    const trigger = screen.getByRole("button", { name: "打开主菜单" })
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    await user.click(trigger)
+    const menu = within(screen.getByRole("dialog", { name: "主菜单" }))
+    expect(menu.queryByRole("button", { name: "系统管理" })).not.toBeInTheDocument()
+    expect(menu.getByRole("link", { name: "个人设置" })).toHaveAttribute("href", "/account-settings")
+    const link = menu.getByRole("link", { name: "颜色管理" })
+    expect(link).toHaveAttribute("href", "/color-barcodes")
+    link.addEventListener("click", (event) => event.preventDefault())
+    fireEvent.click(link)
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    await user.click(trigger)
+    await user.click(screen.getByRole("button", { name: "关闭主菜单" }))
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+  })
+
+  it("uses a distinct icon for each visible 进 shortcut", () => {
+    showAllSections()
 
     const group = screen.getByRole("heading", { name: /^进$/ }).parentElement!
     const links = within(group).getAllByRole("link")
@@ -45,7 +193,7 @@ describe("SidebarNav management groups", () => {
   })
 
   it("hides stocking requests and purchase demand from the 进 sidebar", () => {
-    render(<SidebarNav />)
+    showAllSections()
 
     const group = screen.getByRole("heading", { name: /^进$/ }).parentElement!
     expect(within(group).getByRole("link", { name: "商品进度" })).toBeInTheDocument()
@@ -54,7 +202,7 @@ describe("SidebarNav management groups", () => {
   })
 
   it("places stock warnings and replenishment in the dedicated 存 group", () => {
-    render(<SidebarNav />)
+    showAllSections()
     const incomingGroup = screen.getByRole("heading", { name: /^进$/ }).parentElement!
     const group = screen.getByRole("heading", { name: /^存$/ }).parentElement!
     expect(group.previousElementSibling).toBe(incomingGroup)
@@ -70,7 +218,7 @@ describe("SidebarNav management groups", () => {
   })
 
   it("places product settings in other management and keeps system entries separate", () => {
-    render(<SidebarNav />)
+    showAllSections()
 
     const otherGroup = screen.getByRole("heading", { name: "其他管理" }).parentElement!
     const systemGroup = screen.getByRole("heading", { name: "系统管理" }).parentElement!
@@ -109,6 +257,7 @@ describe("SidebarNav management groups", () => {
     )
 
     render(<SidebarNav />)
+    expect(screen.getByRole("button", { name: "进销存管理" })).toHaveAttribute("aria-expanded", "true")
 
     const history = screen.queryByRole("link", { name: "经营历程" })
     if (granted) expect(history).toHaveAttribute("href", "/inventory")
@@ -125,7 +274,7 @@ describe("SidebarNav management groups", () => {
       "purchase.view", "purchase.manage", "purchase.import", "purchase.export", "supplier.create", "supplier.manage",
     ])
     mockAuth.hasPermission.mockImplementation((permission) => permissions.has(permission))
-    render(<SidebarNav />)
+    showAllSections()
     for (const label of ["商品信息档案", "商品精细表", "商品货品表", "工厂渠道看板", "采购单管理", "采购明细",
       "经营历程", "商品进货明细", "商品销售明细", "供应商管理", "品牌管理", "仓库管理", "一般客户", "科目管理",
       "尺码组管理", "颜色管理", "辅助属性管理", "商品标签"]) {
@@ -141,7 +290,7 @@ describe("SidebarNav management groups", () => {
     mockAuth.user = { role_code: "staff", department_code: "运营部" }
     mockAuth.hasPermission.mockImplementation((permission) => permission === "product.view")
 
-    render(<SidebarNav />)
+    showAllSections()
 
     expect(screen.queryByRole("heading", { name: "其他管理" })).not.toBeInTheDocument()
     expect(screen.queryByRole("link", { name: "尺码组管理" })).not.toBeInTheDocument()
