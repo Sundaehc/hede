@@ -41,6 +41,19 @@ def test_defaults_survive_restarts_and_changes_are_isolated(repo):
         assert conn.scalar(select(BRAND_RULES.c.updated_by).where(BRAND_RULES.c.brand == SMILEY)) == 23
 
 
+def test_existing_mens_settings_get_extended_template_without_losing_overrides(repo):
+    settings = {**DEFAULTS[MEN], "sample": 75}
+    del settings["extended"]
+    with repo.engine.begin() as conn:
+        conn.execute(BRAND_RULES.update().where(BRAND_RULES.c.brand == MEN).values(settings=settings, version=9))
+    before = repo.get(MEN)
+    assert before["version"] == 9
+    assert before["values"] == {**settings, "extended": DEFAULTS[MEN]["extended"]}
+    before["values"]["extended"] = [16] * 10
+    repo.save(brand=MEN, values=before["values"], version=9, user_id=1)
+    assert repo.get(MEN)["values"]["extended"] == [16] * 10
+
+
 @pytest.mark.parametrize("brand,values", [
     (SMILEY, {"hot_sales": True}), (SMILEY, {"hot_sales": 250}),
     (SMILEY, {"ratios": [10, 20, 26, 21, 14, 8]}), (SMILEY, {"low_size": None}),

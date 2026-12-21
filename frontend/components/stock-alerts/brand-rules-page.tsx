@@ -129,13 +129,15 @@ function RuleEditor({
         <div
           className={cn(
             "grid gap-2",
-            row.length === 7
-              ? "grid-cols-4 md:grid-cols-7"
-              : row.length === 6
-                ? "grid-cols-3 md:grid-cols-6"
-                : row.length === 4
-                  ? "grid-cols-4"
-                  : "grid-cols-3"
+            row.length === 10
+              ? "grid-cols-5 lg:grid-cols-10"
+              : row.length === 7
+                ? "grid-cols-4 md:grid-cols-7"
+                : row.length === 6
+                  ? "grid-cols-3 md:grid-cols-6"
+                  : row.length === 4
+                    ? "grid-cols-4"
+                    : "grid-cols-3"
           )}
         >
           {row.map((value, i) => (

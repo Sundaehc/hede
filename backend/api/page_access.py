@@ -326,7 +326,7 @@ def api_feature(request: Request, page: str) -> str | None:
             return "copywriting"
         if "/quality-reports" in path:
             return "quality"
-        if path == "/export" and request.query_params.get("mode") == "price":
+        if path in {"/export", "/products/selection/export"} and request.query_params.get("mode") == "price":
             return "price_export"
         if path == "/import" or path.startswith("/import/"):
             return "import"

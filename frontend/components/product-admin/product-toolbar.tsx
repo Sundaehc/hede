@@ -16,7 +16,7 @@ import type { ProductImportValidation } from "@/lib/product-import-validation"
 import { ProductMultiOptionSelect } from "@/components/product-admin/product-multi-option-select"
 import { productAttributeFilter, productAttributeSummary } from "@/lib/product-attribute-filters"
 import { type ProductArchiveBrandKey } from "@/lib/brands"
-import { ApiError, assertProductExportAllowed, downloadProductExport, downloadProductImportTemplate, getProductImageRefreshStatus, importProducts, refreshProductImages, type ProductExportMode, type ProductExportProgress } from "@/lib/api"
+import { ApiError, assertProductExportAllowed, downloadProductExport, downloadProductImportTemplate, getProductImageRefreshStatus, importProducts, refreshProductImages, type ProductDeleteTarget, type ProductExportMode, type ProductExportProgress, type ProductExportSelection } from "@/lib/api"
 import type { ProductImageRefreshStatus } from "@/lib/types"
 
 type ProductToolbarProps = {
@@ -54,7 +54,8 @@ type ProductToolbarProps = {
   prefixValue: string
   skuPrefix: string
   isLoading: boolean
-  selectedIds?: Set<number>
+  selectedProducts?: ReadonlyMap<string, ProductDeleteTarget>
+  isSelectingAll?: boolean
   canExport?: boolean
   canExportPrices?: boolean
   canImport?: boolean
@@ -70,6 +71,17 @@ type ProductToolbarProps = {
   onOpenRecycleBin?: () => void
   onOpenBarcodeSearch?: () => void
   onMessage: (title: string, description: string) => void
+}
+
+function exportSelection(brand: ProductArchiveBrandKey, products: ProductToolbarProps["selectedProducts"]): ProductExportSelection | undefined {
+  if (!products?.size) return undefined
+  if (brand !== "all") return Array.from(products.values(), (product) => product.id)
+  const byBrand: Record<string, number[]> = Object.create(null)
+  for (const product of products.values()) {
+    const ids = byBrand[product.brand] ??= []
+    ids.push(product.id)
+  }
+  return { selected_by_brand: byBrand }
 }
 
 function currentShanghaiDateValue() {
@@ -93,7 +105,8 @@ export function ProductToolbar({
   prefixValue,
   skuPrefix,
   isLoading,
-  selectedIds,
+  selectedProducts,
+  isSelectingAll = false,
   canExport = true,
   canExportPrices = false,
   canImport = true,
@@ -204,19 +217,19 @@ export function ProductToolbar({
       onMessage("导出时间段无效", "不能选择未来日期")
       return
     }
-    const ids = !isActivityExport && brand !== "all" && selectedIds && selectedIds.size > 0 ? Array.from(selectedIds) : undefined
-    const exportYear = isActivityExport ? undefined : year || undefined
-    const exportQuery = !isActivityExport && !ids ? query || undefined : undefined
-    const exportSkuPrefix = !isActivityExport && !ids ? skuPrefix || undefined : undefined
-    const exportAttributes = !isActivityExport && !ids && (attributes?.season || attributes?.productName || supplierSearch?.applied)
+    const selection = isActivityExport ? undefined : exportSelection(brand, selectedProducts)
+    const exportYear = isActivityExport || (brand === "all" && selection) ? undefined : year || undefined
+    const exportQuery = !isActivityExport && !selection ? query || undefined : undefined
+    const exportSkuPrefix = !isActivityExport && !selection ? skuPrefix || undefined : undefined
+    const exportAttributes = !isActivityExport && !selection && (attributes?.season || attributes?.productName || supplierSearch?.applied)
       ? { season: attributes?.season || undefined, productName: attributes?.productName || undefined, ...(supplierSearch?.applied ? { supplierName: supplierSearch.applied } : {}) }
       : undefined
     await runExport(async (signal) => {
       setExportingMode(isActivityExport ? (mode ? "range_with_sizes" : "range") : (mode ?? "default"))
       setExportProgress({ phase: "preparing", loaded: 0, total: null, percent: null })
-      await assertProductExportAllowed(brand, ids, mode, exportActivityDateStart, exportActivityDateEnd, exportYear, exportQuery, exportSkuPrefix, exportAttributes, signal)
+      await assertProductExportAllowed(brand, selection, mode, exportActivityDateStart, exportActivityDateEnd, exportYear, exportQuery, exportSkuPrefix, exportAttributes, signal)
       signal.throwIfAborted()
-      await downloadProductExport(brand, ids, mode, (progress) => {
+      await downloadProductExport(brand, selection, mode, (progress) => {
         if (!signal.aborted) setExportProgress(progress)
       }, exportActivityDateStart, exportActivityDateEnd, exportYear, exportQuery, exportSkuPrefix, exportAttributes, signal)
     }, (error) => {
@@ -287,7 +300,8 @@ export function ProductToolbar({
   }
 
   const searchRows = Math.min(3, value.split("\n").length)
-  const hasSelection = brand !== "all" && selectedIds && selectedIds.size > 0
+  const selectedCount = selectedProducts?.size ?? 0
+  const selectionExportDisabled = isLoading || isSelectingAll || exporting
   const canUseBrandTemplate = brand !== "all"
   const showImport = canImport && canUseBrandTemplate
   const showActions = canExport || canExportPrices || onCreate || showImport
@@ -300,7 +314,7 @@ export function ProductToolbar({
         : null
   const defaultExportLabel = exportingMode === "default" && exportStatusText
     ? exportStatusText
-    : hasSelection ? `导出选中 (${selectedIds!.size})` : query || skuPrefix || year || attributes?.season || attributes?.productName || supplierSearch?.applied ? "导出搜索结果" : "导出 Excel"
+    : selectedCount ? `导出选中 (${selectedCount})` : query || skuPrefix || year || attributes?.season || attributes?.productName || supplierSearch?.applied ? "导出搜索结果" : "导出 Excel"
   const sizeExportLabel = exportingMode === "with_sizes" && exportStatusText ? exportStatusText : "带尺码导出"
   const priceExportLabel = exportingMode === "price" && exportStatusText ? exportStatusText : "物价导出"
   const activityExportLabel = exportingMode === "range" && exportStatusText ? exportStatusText : "导出记录"
@@ -484,19 +498,19 @@ export function ProductToolbar({
             {canExport || canExportPrices ? (
               <div role="group" aria-label="数据导出" className="flex min-w-0 flex-wrap items-center gap-1.5">
                 {canExport ? (
-                  <Button type="button" variant="outline" size="sm" onClick={() => void handleExport()} disabled={isLoading || exporting} className="h-8 cursor-pointer gap-1.5 rounded-md px-2.5 shadow-none">
+                  <Button type="button" variant="outline" size="sm" onClick={() => void handleExport()} disabled={selectionExportDisabled} className="h-8 cursor-pointer gap-1.5 rounded-md px-2.5 shadow-none">
                     <FileSpreadsheet aria-hidden="true" />
                     {defaultExportLabel}
                   </Button>
                 ) : null}
                 {canExportPrices ? (
-                  <Button type="button" variant="outline" size="sm" onClick={() => void handleExport("price")} disabled={isLoading || exporting} className="h-8 cursor-pointer gap-1.5 rounded-md px-2.5 shadow-none" title="导出货号、商品全名、主供应商、预设售价（成本）、工厂货号；优先导出勾选商品，否则导出当前筛选结果">
+                  <Button type="button" variant="outline" size="sm" onClick={() => void handleExport("price")} disabled={selectionExportDisabled} className="h-8 cursor-pointer gap-1.5 rounded-md px-2.5 shadow-none" title="导出货号、商品全名、主供应商、预设售价（成本）、工厂货号；优先导出勾选商品，否则导出当前筛选结果">
                     <BadgeDollarSign aria-hidden="true" />
                     {priceExportLabel}
                   </Button>
                 ) : null}
                 {canExport && canUseBrandTemplate ? (
-                  <Button type="button" variant="outline" size="sm" onClick={() => void handleExport("with_sizes")} disabled={isLoading || exporting} className="h-8 cursor-pointer gap-1.5 rounded-md px-2.5 shadow-none">
+                  <Button type="button" variant="outline" size="sm" onClick={() => void handleExport("with_sizes")} disabled={selectionExportDisabled} className="h-8 cursor-pointer gap-1.5 rounded-md px-2.5 shadow-none">
                     <Ruler aria-hidden="true" />
                     {sizeExportLabel}
                   </Button>

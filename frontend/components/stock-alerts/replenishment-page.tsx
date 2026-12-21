@@ -44,7 +44,7 @@ import { ReplenishmentSupplierPicker } from "./replenishment-supplier-picker"
 import { StockListState, StockStatusCard } from "./workspace-ui"
 import { StockProductPhoto } from "./stock-product-photo"
 import { StockPortfolioDetail } from "./stock-portfolio-panel"
-import { BrandCells, BrandRules } from "./brand-rules"
+import { BrandCells, BrandRules, SizeAllocation } from "./brand-rules"
 
 const DEFAULT_FILTERS: ReplenishmentFilters = {
   brand: "cbanner_mens",
@@ -67,7 +67,7 @@ const smileyColumns = [
   "商品分级",
   "补单依据",
   "建议补单",
-  "分码明细（双）",
+  "建议配码（双）",
 ]
 
 function SmileyRules({ values }: { values: BrandRuleValues }) {
@@ -85,14 +85,22 @@ function SmileyRules({ values }: { values: BrandRuleValues }) {
       </div>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[
-          ["切货", `近 365 天净销 ≤ ${values.slow_sales} 且库存＞${values.clear_stock}`, "不补单"],
+          [
+            "切货",
+            `近 365 天净销 ≤ ${values.slow_sales} 且库存＞${values.clear_stock}`,
+            "不补单",
+          ],
           ["滞销", `近 365 天净销 ≤ ${values.slow_sales}`, "不补单"],
           [
             "动销",
             `近 180 天净销 ≥ ${values.active_sales}`,
             `现货总数＜${values.active_target} 或任一配码现货＜${values.low_size} 时补单`,
           ],
-          ["爆款", `近 180 天净销 ≥ ${values.hot_sales}`, `现货总数＜${values.hot_target} 时补单`],
+          [
+            "爆款",
+            `近 180 天净销 ≥ ${values.hot_sales}`,
+            `现货总数＜${values.hot_target} 时补单`,
+          ],
         ].map(([grade, condition, action]) => (
           <div key={grade}>
             <strong className="mr-2 text-sm">{grade}</strong>
@@ -105,14 +113,21 @@ function SmileyRules({ values }: { values: BrandRuleValues }) {
         <strong className="mr-3 font-medium text-foreground">目标配比</strong>
         {ratios.map((ratio, i) => `${35 + i} 码 ${ratio}%`).join(" · ")}
         <span className="mt-1 block">
-          动销按 {values.active_target} 双、爆款按 {values.hot_target} 双分码，分别扣除同码现货和采购在途，只补有缺口的尺码。
+          动销按 {values.active_target} 双、爆款按 {values.hot_target}{" "}
+          双分码，分别扣除同码现货和采购在途，只补有缺口的尺码。
         </span>
       </p>
     </section>
   )
 }
 
-function SmileyCells({ item }: { item: ReplenishmentItem }) {
+function SmileyCells({
+  item,
+  open,
+}: {
+  item: ReplenishmentItem
+  open?: () => void
+}) {
   const pending = item.pending_reasons.length > 0
   return (
     <>
@@ -154,10 +169,20 @@ function SmileyCells({ item }: { item: ReplenishmentItem }) {
             目标 {item.target_quantity} 双
           </p>
         )}
+        {open && (
+          <button
+            type="button"
+            className="mt-1 block w-full text-right text-primary hover:underline"
+            onClick={open}
+          >
+            复核与配码
+          </button>
+        )}
       </td>
       <td className="p-3">
-        {item.size_details.length ? (
-          <details>
+        <SizeAllocation item={item} brand="smiley" />
+        {item.size_details.length > 0 && (
+          <details className="mt-2">
             <summary className="cursor-pointer font-medium text-primary">
               查看 {item.size_details.length} 个尺码
             </summary>
@@ -201,8 +226,6 @@ function SmileyCells({ item }: { item: ReplenishmentItem }) {
               </tbody>
             </table>
           </details>
-        ) : (
-          "—"
         )}
       </td>
     </>
@@ -330,18 +353,22 @@ export function ReplenishmentPage() {
           </p>
           <h1 className="text-2xl font-semibold tracking-tight">补货建议</h1>
           <p className="mt-1.5 text-sm text-muted-foreground">
-            {branded
-              ? "按品牌分级试算整款补量，核实供货与销售条件后再配码。"
-              : smiley
-                ? "按笑脸商品分级核对补单条件和各码缺口。"
-                : "估算现有库存可售天数与尺码缺口，按供应商合计核对起订量。"}
+            {branded || smiley
+              ? "清单按品牌规则预配各码。点击「复核与配码」，按采购审核量重新分配、调整并复制。"
+              : "估算现有库存可售天数与尺码缺口，按供应商合计核对起订量。"}
           </p>
         </div>
         <div className="flex gap-2">
           {(smiley || branded) && (
             <Button asChild size="lg" variant="outline">
-              <Link href={{ pathname: "/stock-alerts/brand-rules", query: { brand: filters.brand } }}>
-                <Settings2 />规则管理
+              <Link
+                href={{
+                  pathname: "/stock-alerts/brand-rules",
+                  query: { brand: filters.brand },
+                }}
+              >
+                <Settings2 />
+                规则管理
               </Link>
             </Button>
           )}
@@ -430,7 +457,13 @@ export function ReplenishmentPage() {
       </div>
 
       {smiley && data?.brand_rules && <SmileyRules values={data.brand_rules} />}
-      {branded && data?.brand_rules && <BrandRules brand={filters.brand} label={brandLabel} values={data.brand_rules} />}
+      {branded && data?.brand_rules && (
+        <BrandRules
+          brand={filters.brand}
+          label={brandLabel}
+          values={data.brand_rules}
+        />
+      )}
       {canManage && (
         <section
           aria-label="供应商规则设置"
@@ -801,6 +834,7 @@ export function ReplenishmentPage() {
                           : "商品分级",
                         "补单依据",
                         "整款试算",
+                        "建议配码（双）",
                         "待核事项",
                       ]
                     : smiley
@@ -820,19 +854,30 @@ export function ReplenishmentPage() {
                       key={label}
                       className={cn(
                         "px-3 py-3 font-medium",
-                        smiley || branded
+                        branded
                           ? [
-                              "w-56",
-                              "w-36",
-                              "w-36",
-                              "w-24",
-                              "w-48",
+                              "w-52",
                               "w-28",
-                              "w-72",
+                              "w-28",
+                              "w-20",
+                              "w-44",
+                              "w-24",
+                              "w-96",
+                              "w-56",
                             ][index]
-                          : index === 0 || index === 7
-                            ? "w-56"
-                            : "w-40",
+                          : smiley
+                            ? [
+                                "w-56",
+                                "w-36",
+                                "w-36",
+                                "w-24",
+                                "w-48",
+                                "w-28",
+                                "w-96",
+                              ][index]
+                            : index === 0 || index === 7
+                              ? "w-56"
+                              : "w-40",
                         ([1, 2, 5].includes(index) ||
                           (!smiley && !branded && index === 3)) &&
                           "text-right"
@@ -912,7 +957,14 @@ export function ReplenishmentPage() {
                         }
                       />
                     ) : smiley ? (
-                      <SmileyCells item={item} />
+                      <SmileyCells
+                        item={item}
+                        open={
+                          canViewDetail
+                            ? () => setPortfolioItem(item.id)
+                            : undefined
+                        }
+                      />
                     ) : (
                       <>
                         <td className="px-3 py-3 text-right tabular-nums">
@@ -1126,7 +1178,10 @@ export function ReplenishmentPage() {
           </StockListState>
         )}
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 text-xs text-muted-foreground">
-          <span>分码需求为配比估算；建议仅供采购核对，不自动生成采购单。</span>
+          <span>
+            {branded || smiley ? "配码为试算结果" : "分码需求按配比估算"}
+            ，仅供采购核对，不自动生成采购单。
+          </span>
           {(data?.total ?? 0) > 0 && (
             <div className="flex items-center gap-3">
               <Button

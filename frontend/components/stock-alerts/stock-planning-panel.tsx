@@ -535,10 +535,9 @@ export function StockPlanningPanel({
 
   const smiley = plan.basis === "smiley"
   const branded = plan.basis === "brand"
-  const totalSent =
-    branded && brand !== "cbanner_mens"
-      ? plan.recommended_total
-      : (plan.total ?? plan.recommended_total)
+  const preview =
+    (branded || smiley) && (!plan.total || !!plan.requires_verification)
+  const totalSent = plan.total ?? plan.recommended_total
   const allocationTransit =
     plan.allocation_transit ??
     (smiley ? plan.source_transit : plan.eligible_transit)
@@ -592,11 +591,7 @@ export function StockPlanningPanel({
     [plan.reference.label, plan.reference.color].filter(Boolean).join(" · ")
   const quantityInput = (
     <label className={planningField}>
-      {branded
-        ? brand === "eblan"
-          ? "首单总量（双）"
-          : "采购审核量（双）"
-        : "补单总量（双）"}
+      {branded || smiley ? "采购审核量（双）" : "补单总量（双）"}
       <Input
         inputMode="numeric"
         type="number"
@@ -604,7 +599,7 @@ export function StockPlanningPanel({
         max="1000000"
         step="1"
         value={total}
-        disabled={smiley && !!plan.blocked_reason}
+        disabled={smiley && !!plan.blocked_reason && !plan.recommended_total}
         placeholder={
           plan.recommended_total ? `建议 ${plan.recommended_total}` : undefined
         }
@@ -741,8 +736,13 @@ export function StockPlanningPanel({
           }}
         >
           {branded ? (
-            <TrialFields brand={brand} values={plan.brand_rules}>
-              {brand === "cbanner_womens" ? referenceInputs : quantityInput}
+            <TrialFields
+              brand={brand}
+              values={plan.brand_rules}
+              sizes={plan.sizes}
+            >
+              {brand === "cbanner_womens" && referenceInputs}
+              {quantityInput}
             </TrialFields>
           ) : (
             !smiley && (
@@ -811,7 +811,13 @@ export function StockPlanningPanel({
                 ) : (
                   <Calculator aria-hidden="true" />
                 )}
-                {loading ? "正在试算…" : total ? "生成配码" : "试算需求"}
+                {loading
+                  ? "正在试算…"
+                  : total
+                    ? "生成配码"
+                    : (branded || smiley) && !!plan.suggested
+                      ? "重新试算配码"
+                      : "试算需求"}
               </Button>
             </div>
           </div>
@@ -924,7 +930,7 @@ export function StockPlanningPanel({
           {plan.sales_start &&
             (plan.sales_complete
               ? "（非清仓净销）"
-              : smiley
+              : smiley || branded
                 ? "（数据缺日，暂停需求预测）"
                 : "（数据缺日，暂停自动配码）")}
           {!plan.stock_ready &&
@@ -941,7 +947,7 @@ export function StockPlanningPanel({
                   {adjust
                     ? "手动配码"
                     : plan.suggested
-                      ? basisText[plan.basis]
+                      ? (plan.allocation_basis ?? basisText[plan.basis])
                       : plan.reference &&
                           !Object.keys(plan.reference.weights).length
                         ? "参考款色样本不足，可改选或手调"
@@ -949,6 +955,17 @@ export function StockPlanningPanel({
                 </span>
               </div>
               <p className={muted}>
+                {preview && (
+                  <span className="mb-1 block font-medium text-foreground">
+                    {plan.total
+                      ? "当前按审核量预配。"
+                      : "当前按整款建议量预配。"}
+                    {plan.requires_verification &&
+                      "请核实并勾选正常齐码销售日。"}
+                    {plan.total ? "重新生成后" : "输入采购审核量并重新生成后"}
+                    ，可逐码调整并复制。
+                  </span>
+                )}
                 {branded ? (
                   "核对分码权重及整款合计。补后库存为当前在仓、计入在途与本次补量之和。"
                 ) : smiley ? (
@@ -985,7 +1002,11 @@ export function StockPlanningPanel({
                       {plan.reference?.kind === "other_color" && (
                         <th>参考色净销</th>
                       )}
-                      <th>{smiley ? "采购在途" : "可抵扣在途"}</th>
+                      <th>
+                        {smiley || (branded && brand === "eblan")
+                          ? "采购在途"
+                          : "可抵扣在途"}
+                      </th>
                       <th>本次补单</th>
                       <th>补后库存</th>
                     </tr>
@@ -1037,7 +1058,7 @@ export function StockPlanningPanel({
                             max="1000000"
                             step="1"
                             value={adjusted[size]}
-                            disabled={loading}
+                            disabled={loading || preview || needsTrial}
                             onChange={(event) => {
                               setCopied(false)
                               setAdjust({
@@ -1077,9 +1098,10 @@ export function StockPlanningPanel({
                   disabled={
                     loading ||
                     needsTrial ||
+                    preview ||
                     !balance ||
                     !plan.stock_ready ||
-                    (!smiley && !plan.sales_complete)
+                    (!smiley && !branded && !plan.sales_complete)
                   }
                   onClick={async () => {
                     try {

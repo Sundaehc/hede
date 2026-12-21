@@ -53,6 +53,124 @@ def test_women_initial_days_decline_and_late_shipment():
     assert result["suggested_quantity"] == 0
 
 
+@pytest.mark.parametrize("brand", [WOMEN, EBLAN])
+def test_size_sales_batch_matches_single_style_and_list_preview(monkeypatch, brand):
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from sqlalchemy import create_engine, inspect, text
+    from api.routes import stock_phase_two as api
+    from domain.stock_alerts import ArchiveMatcher
+    from domain.stock_brand_rules import DEFAULTS
+    from storage import brand_replenishment_facts as metrics, stock_replenishment_facts as store
+    from storage.stock_phase_two import _size_sales
+
+    today = date(2026, 12, 21)
+    products = [dict(id=i, sku=f"W{i}", size_range="G", launch_date="2026-11-21",
+                     product_name="女单鞋", season_category="冬", brand=brand, supplier_name="厂商") for i in [1, 2]]
+    names = [str(n) for n in range(220, 251, 5)]
+    sizes = [dict(name=n, barcode=n) for n in names]
+    matcher = ArchiveMatcher(products, {"G": set(names)})
+    monkeypatch.setattr(store, "_catalog", lambda *args, **kwargs: (products, {"G": sizes}))
+    monkeypatch.setattr(metrics, "_receipts", lambda *args: ({k: 90 for k in matcher.products}, set()))
+    with create_engine("sqlite://").connect() as conn:
+        conn.exec_driver_sql("""CREATE TABLE jst_full_stock (
+            sync_date date, product_code text, style_code text, size text, available_qty int,
+            purchase_in_transit_qty int, actual_stock_qty int, order_occupy_qty int, purchase_warehouse_stock_qty int)""")
+        conn.exec_driver_sql("""CREATE TABLE factory_channel_sales_daily_summaries (
+            sales_date date, brand text, match_status text, channel_group text, product_code text,
+            quantity int, return_quantity int, gross_quantity int)""")
+        conn.exec_driver_sql("""CREATE TABLE jst_daily_sales (sales_date date, product_code text,
+            style_code text, color_spec text, barcode text, channel text, net_sales_quantity int)""")
+        conn.exec_driver_sql("""CREATE TABLE vip_daily_sales (sales_date date, goods_code text,
+            style_code text, size_name text, barcode text, sales_quantity int, return_quantity int)""")
+        dates = [dict(day=today - timedelta(days=i), brand=brand) for i in range(1, 31)]
+        for table in ("jst_daily_sales", "vip_daily_sales"):
+            conn.execute(text(f"INSERT INTO {table} (sales_date) VALUES (:day)"), dates)
+        conn.execute(text("""INSERT INTO factory_channel_sales_daily_summaries (sales_date,brand,match_status)
+            VALUES (:day,:brand,'date_marker')"""), dates)
+        for sku in ("W1", "W2"):
+            conn.execute(text("""INSERT INTO factory_channel_sales_daily_summaries VALUES
+                (:day,:brand,'matched','traditional',:sku,10,0,10)"""), [dict(row, sku=sku) for row in dates[:7]])
+            conn.execute(text("""INSERT INTO jst_full_stock VALUES
+                ('2026-12-21',:sku,:sku,:size,0,0,0,0,0)"""), [dict(sku=sku, size=n) for n in names])
+        conn.exec_driver_sql("""UPDATE jst_full_stock SET available_qty=-3,order_occupy_qty=3
+            WHERE product_code='W1' AND size='225'""")
+        conn.exec_driver_sql("""INSERT INTO vip_daily_sales VALUES
+            ('2026-12-20','W1','W1','36',null,20,2)""")
+        if brand == EBLAN:
+            conn.exec_driver_sql("INSERT INTO vip_daily_sales VALUES ('2026-12-19','W1','W1','36',null,1,1)")
+            conn.exec_driver_sql("INSERT INTO jst_daily_sales VALUES ('2026-12-19','W1','W1','黑;230',null,'唯品',1)")
+        conn.exec_driver_sql("""INSERT INTO jst_daily_sales VALUES
+            ('2026-12-20','W1','W1','黑;230',null,'唯品',100),
+            ('2026-12-20','W1','W1','黑;235',null,'天猫',30),
+            ('2026-12-20','W1','W1','黑;240',null,'拼多多清仓',200),
+            ('2026-12-20','W2','W2','白;240',null,'唯品',15)""")
+        if brand == WOMEN:
+            conn.exec_driver_sql("DELETE FROM vip_daily_sales WHERE sales_date='2026-12-01'")
+            conn.exec_driver_sql("INSERT INTO jst_daily_sales VALUES ('2026-12-01','W1','W1','黑;240',null,'天猫',99)")
+        facts = store._load(conn, None, brand, today, 30, allocation_rules=DEFAULTS[brand])
+        source = facts["items"][0]["brand_metrics"]
+        single = _size_sales(conn, inspect(conn), matcher, (brand, 1), sizes, ["W1"], today)
+        expected = {"230": 18 if brand == EBLAN else 20, "235": 30}
+        assert single["sales"] == expected
+        assert source["size_sales_days"] == (30 if brand == EBLAN else 29)
+        assert source["size_sales"] == dict.fromkeys(names, 0) | expected
+        assert facts["items"][1]["brand_metrics"]["size_sales"]["240"] == 15
+        rows = {r["id"]: r for r in select_replenishment(facts, {}, status="all")["items"]}
+        plan = rows[1]
+        split = plan["preview_allocation"] if brand == WOMEN else plan["allocation"]
+        assert split["225"] == 3 and sum(split.values()) == plan["suggested_quantity"]
+        assert plan["size_details"][1]["order_shortage"] == 3
+        if brand == EBLAN:
+            assert all(split[n] >= 1 for n in ("230", "235", "240"))
+        else:
+            assert split["240"] == 0 and plan["allocation"] is None
+        assert sum(brand_plan(facts["items"][0], verified=True, total=60)["allocation"].values()) == 60
+        assert brand_plan(facts["items"][0], total=999)["allocation"] is None
+        detail = dict.fromkeys(("sku", "product_name", "category", "size_group", "baseline", "orders", "color",
+                               "season", "allocation_season", "allocation_seasons", "heel_group", "related_categories",
+                               "other_colors", "reference", "legacy_baseline"))
+        detail.update(single, sizes=names, stock_date=today, stock_ready=True, stock={"225": -3}, source_transit={},
+                      confirmations=[], brand_item=facts["items"][0], grade_end=facts["sales_end"])
+        monkeypatch.setattr(api, "_load", lambda *args, **kwargs: detail)
+        monkeypatch.setattr(api, "campaigns", lambda *args: [])
+        state = SimpleNamespace(stock_operating=SimpleNamespace(decisions=lambda brand: {}))
+        preview = api._planning_result(None, state, brand, 1, today, today, None, None, {})
+        assert preview["suggested"] == split
+        assert preview["requires_verification"] == (brand == WOMEN)
+        assert preview["allocation_basis"] == plan["allocation_basis"]
+        approved = api._planning_result(None, state, brand, 1, today, today, 60, None, {}, trial={"verified": True})
+        assert not approved["requires_verification"] and sum(approved["suggested"].values()) == 60
+        assert approved["total"] == 60 and approved["recommended_total"] == plan["suggested_quantity"]
+
+
+def test_womens_sample_and_brand_specific_limits():
+    item = shoe(WOMEN, 0, size_sales={"230": 30, "235": 60})
+    item.update(sizes=[{"name": "230"}, {"name": "235"}], stock_by_size={})
+    assert brand_plan(item, total=59, verified=True)["allocation"] is None
+    assert brand_plan(item, total=60)["preview_allocation"] == {"230": 20, "235": 40}
+    assert brand_plan(item, total=60, verified=True)["allocation"] == {"230": 20, "235": 40}
+    assert brand_plan(item, total=60, verified=True, reference={})["allocation"] is None
+    assert brand_plan(item, total=60, verified=True, reference={"230": 3, "235": 1})["allocation"] == {"230": 45, "235": 15}
+    item["brand_metrics"].pop("size_sales")
+    pending = brand_plan(item)
+    assert not pending["allocation"] and any("样本" in issue for issue in pending["pending_reasons"])
+
+
+def test_eblan_fallback_and_same_size_transit_before_core_replenishment():
+    names = [str(n) for n in range(220, 251, 5)]
+    item = shoe(EBLAN, -5, transit=3, order_holds_checked=True, core=0, size_sales_issue="无分码净销")
+    item.update(sizes=[{"name": n} for n in names], stock_by_size={"230": -5}, transit_by_size={"230": 3})
+    plan = brand_plan(item, total=5)
+    assert "品类模板" in plan["allocation_basis"]
+    assert plan["allocation"]["230"] == 3 and plan["allocation"]["235"] == 1 and plan["allocation"]["240"] == 1
+    assert not brand_plan(item, total=4)["allocation"]
+    item["brand_metrics"]["core"] = None
+    assert not brand_plan(item)["allocation"]
+    item["brand_metrics"].update(core=0, style="其他")
+    assert not brand_plan(item)["allocation"]
+
+
 def test_mens_approval_quantity_and_pack():
     assert mens_demand(70, 70, 7) == 5.5
     assert mens_demand(70, 0, 7) == 10
@@ -89,6 +207,145 @@ def test_mens_grading_protection_and_risk():
     flags, missing, rate = price_review(100, 200, 199, 201, "-19.28", 100)
     assert flags == ["到手价"] and not missing and rate == Decimal("-0.0964")
     assert price_review(100, 200, 199, 201, "-19.26", 100)[2] is None
+
+
+def test_mens_allocation_uses_actual_sizes_and_separate_approved_quantity():
+    names = [str(n) for n in range(240, 286, 5)]
+    weights = dict(zip(names, [43, 95, 209, 247, 273, 170, 98, 0, 0, 0]))
+    stock = dict(zip(names, [19, 17, 45, 45, 43, 15, 13, 0, 0, 0]))
+    item = shoe(MEN, sum(stock.values()), original="B", shipped=weights, net7=156, vip7=4,
+                shipment_days=354, shipment_window=365, order_holds_checked=True)
+    item.update(sizes=[{"name": n} for n in names], stock_by_size=stock)
+    trial = brand_plan(item)
+    assert trial["suggested_quantity"] == 155
+    assert list(trial["allocation"].values()) == [0, 13, 30, 35, 39, 24, 14, 0, 0, 0]
+    assert "354 天" in trial["allocation_basis"]
+    assert any("缺 11 天" in line for line in trial["rule_notes"])
+    listing = select_replenishment({"items": [item]}, {})["items"][0]
+    assert listing["allocation"] == trial["allocation"] and "brand_metrics" not in listing
+    assert sum(brand_plan(item, total=100)["allocation"].values()) == 100
+    assert brand_plan(item, total=156)["allocation"] is None
+    assert brand_plan(item, total=39)["allocation"] is None
+    assert brand_plan(item, total=99, box=10)["allocation"] is None
+    assert brand_plan(item, template="standard")["allocation"] is None
+    extended = brand_plan(item, template="extended", total=100)
+    assert extended["allocation"]["285"] > 0 and sum(extended["allocation"].values()) == 100
+    assert not first_order(MEN, names, "", 100)
+    item["brand_metrics"]["shipped"] = dict.fromkeys(names, 1)
+    assert brand_plan(item)["allocation"] is None
+    item["brand_metrics"]["style_shipped"] = weights
+    assert brand_plan(item)["allocation"] == trial["allocation"]
+    item["brand_metrics"]["stale_stock"] = True
+    assert brand_plan(item)["allocation"] is None
+
+
+def test_mens_commitments_are_reserved_once_and_only_against_same_size_confirmations():
+    item = shoe(MEN, 4, transit=4, original="B", shipped={"240": 0, "245": 100}, order_holds_checked=True)
+    item.update(sizes=[{"name": "240"}, {"name": "245"}], stock_by_size={"240": -6, "245": 10})
+    plan = brand_plan(item, daily=10)
+    assert plan["suggested_quantity"] == 76 and plan["allocation"] == {"240": 6, "245": 70}
+    item["brand_metrics"]["arrivals"] = [{"day": 10, "sizes": {"240": 4}}]
+    partial = brand_plan(item, daily=10)
+    assert partial["suggested_quantity"] == 72 and partial["allocation"] == {"240": 2, "245": 70}
+    assert partial["size_details"][0]["order_shortage"] == 2
+    item["purchase_in_transit"] = "6"
+    item["brand_metrics"]["arrivals"] = [{"day": 15, "sizes": {"240": 6}}]
+    covered = brand_plan(item, daily=10)
+    assert covered["allocation"] == {"240": 0, "245": 70}
+    assert "order_shortage" not in covered["size_details"][0]
+    item["brand_metrics"]["arrivals"] = [{"day": 16, "sizes": {"240": 6}}]
+    assert brand_plan(item, daily=10)["allocation"]["240"] == 6
+    item["brand_metrics"]["arrivals"] = [{"day": 10, "sizes": {"245": 4}}]
+    assert brand_plan(item, daily=10)["allocation"]["240"] == 6
+    item["brand_metrics"]["order_holds_checked"] = False
+    assert brand_plan(item, daily=10)["allocation"] is None
+    item["brand_metrics"]["order_holds_checked"] = True
+    item["stock_by_size"]["245"] = 11
+    assert brand_plan(item, daily=10)["allocation"] is None
+
+
+def test_mens_surplus_other_sizes_cannot_cancel_held_orders_or_bypass_minimum():
+    item = shoe(MEN, 190, original="B", month=500, shipped={"240": 0, "245": 100}, order_holds_checked=True)
+    item.update(sizes=[{"name": "240"}, {"name": "245"}], stock_by_size={"240": -50, "245": 240})
+    plan = brand_plan(item, daily=10, remaining=21)
+    assert plan["gap"] == 50 and plan["allocation"] == {"240": 50, "245": 0}
+    assert brand_plan(item, daily=10, minimum=60)["suggested_quantity"] == 0
+    assert brand_plan(item, daily=10, remaining=21, box=12)["suggested_quantity"] == 0
+    rejected = brand_plan(item, daily=10, total=40)
+    assert not rejected["allocation"] and any("订单占用缺口 50" in reason for reason in rejected["pending_reasons"])
+
+
+def test_mens_plan_previews_the_same_sizes_as_list_without_30_day_forecast(monkeypatch):
+    from types import SimpleNamespace
+    from api.routes import stock_phase_two as api
+
+    today = date(2026, 12, 21)
+    names = [str(n) for n in range(240, 286, 5)]
+    item = shoe(MEN, 0, net7=70, original="B", shipped=dict.fromkeys(names, 10))
+    item.update(sizes=[{"name": n} for n in names], stock_by_size={})
+    facts = dict.fromkeys(("sku", "product_name", "category", "size_group", "sales_start", "cutoff", "baseline",
+                          "orders", "known_volume", "sales_volume", "color", "season", "allocation_season",
+                          "allocation_seasons", "heel_group", "related_categories", "other_colors", "reference",
+                          "legacy_baseline"))
+    facts.update(sizes=names, stock_date=today, stock_ready=True, stock={}, source_transit={}, sales={},
+                 sales_total=0, sales_days=30, sales_complete=False, confirmations=[], brand_item=item, grade_end=today)
+    monkeypatch.setattr(api, "_load", lambda *args, **kwargs: facts)
+    monkeypatch.setattr(api, "campaigns", lambda *args: [])
+    state = SimpleNamespace(stock_operating=SimpleNamespace(decisions=lambda brand: {}))
+    preview = api._planning_result(None, state, MEN, 1, today, today, None, None, {})
+    assert preview["total"] is None and preview["recommended_total"] == 70
+    assert preview["suggested"] == select_replenishment({"items": [item]}, {})["items"][0]["allocation"]
+    assert preview["demand"]["normal"] is None
+    approved = api._planning_result(None, state, MEN, 1, today, today, 50, None, {}, trial={"template": "extended"})
+    assert approved["total"] == sum(approved["suggested"].values()) == 50
+    assert approved["allocation_basis"] == "指定特大码补单模板"
+    assert approved["weights"]["285"] == 3
+
+
+def test_mens_list_reads_valid_shipment_days_and_does_not_mix_styles(monkeypatch):
+    from datetime import timedelta
+    from sqlalchemy import create_engine, text
+    from storage import stock_replenishment_facts as store
+    from domain.stock_brand_rules import DEFAULTS
+
+    today = date(2026, 12, 21)
+    products = [dict(id=i, sku=f"M{i}", size_range="G", launch_date="2026-01-01",
+                     product_level="B", brand=MEN, supplier_name="厂商") for i in [1, 2, 3]]
+    groups = {"G": [{"name": n, "barcode": n} for n in ("240", "245")]}
+    monkeypatch.setattr(store, "_catalog", lambda *args, **kwargs: (products, groups))
+    with create_engine("sqlite://").connect() as conn:
+        conn.exec_driver_sql("""CREATE TABLE jst_full_stock (
+            sync_date date, product_code text, style_code text, size text, available_qty int,
+            purchase_in_transit_qty int, actual_stock_qty int, order_occupy_qty int, purchase_warehouse_stock_qty int)""")
+        conn.exec_driver_sql("""CREATE TABLE factory_channel_sales_daily_summaries (
+            sales_date date, brand text, match_status text, channel_group text, product_code text,
+            quantity int, return_quantity int, gross_quantity int)""")
+        conn.exec_driver_sql("""CREATE TABLE jst_daily_sales (sales_date date, product_code text,
+            style_code text, color_spec text, barcode text, channel text, shipped_quantity int)""")
+        conn.exec_driver_sql("CREATE TABLE vip_daily_sales (sales_date date)")
+        dates = [{"day": (today - timedelta(days=i)).isoformat()} for i in range(1, 355)]
+        for table in ("jst_daily_sales", "vip_daily_sales"):
+            conn.execute(text(f"INSERT INTO {table} (sales_date) VALUES (:day)"), dates)
+        conn.execute(text("""INSERT INTO factory_channel_sales_daily_summaries (sales_date,brand,match_status)
+            VALUES (:day,'cbanner_mens','date_marker')"""), dates)
+        for sku in ("M1", "M2", "M3"):
+            conn.execute(text("""INSERT INTO factory_channel_sales_daily_summaries VALUES
+                ('2026-12-20','cbanner_mens','matched','traditional',:sku,70,0,70)"""), {"sku": sku})
+        conn.exec_driver_sql("""INSERT INTO jst_full_stock VALUES
+            ('2026-12-21','M1','M1','240',-6,0,0,6,1), ('2026-12-21','M1','M1','245',10,0,10,0,0),
+            ('2026-12-21','M2','M2','240',2,0,2,0,0), ('2026-12-21','M3','M3','240',-2,0,1,1,0)""")
+        conn.exec_driver_sql("""INSERT INTO jst_daily_sales VALUES
+            ('2026-01-05','M1','M1','黑;245',null,'天猫',100),
+            ('2026-11-04','M1','M1','黑;240',null,'拼多多清仓',200),
+            ('2026-11-04','M1','M1','黑;240',null,'VMI',200),
+            ('2026-11-04','M2','M2','白;240',null,'天猫',45),
+            ('2026-11-05','M2','M2','白;999',null,'天猫',15)""")
+        facts = store._load(conn, None, MEN, today, 30, allocation_rules=DEFAULTS[MEN])
+        rows = {r["id"]: r for r in select_replenishment(facts, {}, status="all")["items"]}
+        assert rows[1]["allocation"] == {"240": 5, "245": 70}
+        assert rows[1]["allocation_basis"] == "本款发货 100 双 · 覆盖 354 天"
+        assert rows[2]["allocation"] is None and any("映射" in s for s in rows[2]["pending_reasons"])
+        assert rows[3]["suggested_quantity"] is None and rows[3]["allocation"] is None
 
 
 def test_shoe_size_templates_and_approved_distribution():

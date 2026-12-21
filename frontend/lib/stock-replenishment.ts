@@ -59,6 +59,9 @@ export type SupplierReplenishmentSummary = {
 }
 
 export type ReplenishmentItem = {
+  allocation?: Record<string, number> | null
+  preview_allocation?: Record<string, number>
+  allocation_basis?: string | null
   original_grade?: string | null
   rule_notes?: string[]
   warehouse_stock?: number
@@ -99,6 +102,7 @@ export type ReplenishmentItem = {
     target_quantity?: number | null
     stock_days: string | null
     at_risk: boolean
+    order_shortage?: number
     suggested_quantity: number
   }>
 }

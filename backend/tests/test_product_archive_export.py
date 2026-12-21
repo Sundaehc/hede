@@ -133,8 +133,12 @@ def archive_export_client(monkeypatch, request):
         engine.dispose()
 
 
-def _export(fixture, **params):
-    response = fixture.client.get("/export", params={"brand": fixture.brand, **params})
+def _export(fixture, *, selected_by_brand=None, **params):
+    params = {"brand": fixture.brand, **params}
+    if selected_by_brand is None:
+        response = fixture.client.get("/export", params=params)
+    else:
+        response = fixture.client.post("/products/selection/export", params=params, json={"selected_by_brand": selected_by_brand})
     assert response.status_code == 200, response.text
     workbook = load_workbook(io.BytesIO(response.content), data_only=True)
     try:
@@ -232,6 +236,59 @@ def test_overview_search_includes_custom_brands(archive_export_client, params, e
 def test_all_brand_price_export_includes_new_brand(archive_export_client):
     result = _export(archive_export_client, brand="all", mode="price", year="2026")
     assert {row["货号"] for row in result.rows} == {"HJ-001", "HJ-002", "EB-001"}
+
+
+@pytest.mark.parametrize("params", [{}, {"mode": "price"}])
+def test_overview_selection_keeps_brand_and_id_and_skips_deleted_rows(archive_export_client, params, monkeypatch):
+    fixture = archive_export_client
+    header = "货号" if params else import_export.EXPORT_LABELS["sku"]
+    result = _export(fixture, brand="all", selected_by_brand={fixture.brand: [1]}, **params)
+    assert [row[header] for row in result.rows] == ["HJ-001"]
+    if not params:
+        assert result.rows[0]["品牌"] == fixture.label
+
+    monkeypatch.setattr(import_export, "LOOKUP_CHUNK_SIZE", 1)
+    result = _export(fixture, brand="all", selected_by_brand={
+        fixture.brand: [1, 3, 4, 1], "eblan": [1],
+    }, **params)
+    skus = [row[header] for row in result.rows]
+    assert sorted(skus) == ["EB-001", "HJ-001", "HJ-OLD"]
+    assert skus.index("HJ-OLD") < skus.index("HJ-001")
+    log = fixture.log.call_args.kwargs["after_data"]
+    assert log["selected_count"] == 4
+    assert log["exported_rows"] == 3
+
+    result = _export(fixture, brand="all", selected_by_brand={fixture.brand: [3, 999]}, **params)
+    assert result.rows == []
+
+
+def test_large_overview_selection_is_batched_and_stays_within_one_brand(archive_export_client):
+    result = _export(archive_export_client, brand="all", selected_by_brand={"eblan": list(range(1, 80_580))})
+    assert [row[import_export.EXPORT_LABELS["sku"]] for row in result.rows] == ["EB-001"]
+    assert archive_export_client.log.call_args.kwargs["after_data"]["selected_count"] == 80_579
+
+
+def test_invalid_overview_selection_never_falls_back_to_all_products(archive_export_client):
+    fixture = archive_export_client
+    for selected in ({}, {"eblan": []}, {"eblan": [0]}, {"eblan": [True]}, {"eblan": [1], "unknown": [1]}):
+        response = fixture.client.post("/products/selection/export?brand=all", json={"selected_by_brand": selected})
+        assert response.status_code in (400, 422)
+    for query in ("brand=all&mode=with_sizes", "brand=eblan"):
+        response = fixture.client.post(f"/products/selection/export?{query}", json={"selected_by_brand": {"eblan": [1]}})
+        assert response.status_code == 422
+    assert fixture.client.get("/export?brand=all&ids=1").status_code == 400
+    fixture.log.assert_not_called()
+
+
+def test_overview_selection_respects_cost_visibility(archive_export_client):
+    fixture = archive_export_client
+    fixture.user["department_code"] = "客服部"
+    result = _export(fixture, brand="all", selected_by_brand={"eblan": [1]})
+    assert len(result.rows) == 1
+    assert import_export.EXPORT_LABELS["cost"] not in result.rows[0]
+    assert "女码出货价" not in result.rows[0]
+    response = fixture.client.post("/products/selection/export?brand=all&mode=price", json={"selected_by_brand": {"eblan": [1]}})
+    assert response.status_code == 403
 
 
 def test_custom_brand_size_export_does_not_use_other_brand_profile_data(archive_export_client, monkeypatch):

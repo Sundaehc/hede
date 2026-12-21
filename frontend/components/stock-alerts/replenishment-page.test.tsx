@@ -112,6 +112,7 @@ beforeEach(() => {
     brands: [
       { value: "cbanner_mens", label: "千百度男鞋" },
       { value: "cbanner_womens", label: "千百度女鞋" },
+      { value: "eblan", label: "伊伴" },
       { value: "smiley", label: "笑脸" },
     ],
   })
@@ -123,6 +124,107 @@ beforeEach(() => {
   save.mockResolvedValue({ message: "已保存" })
 })
 afterEach(cleanup)
+
+test("男鞋清单列出十码、零发货尺码、样本来源及合计", async () => {
+  const data = response()
+  data.brand_grades = ["B"]
+  const item = data.items[0]
+  const quantities = [0, 13, 30, 35, 39, 24, 14, 0, 0, 0]
+  item.suggested_quantity = 155
+  item.allocation_basis = "本款发货 1135 双 · 覆盖 354 天"
+  item.size_details = quantities.map((quantity, i) => ({
+    ...item.size_details[0],
+    name: String(240 + i * 5),
+    ratio: i < 7 ? 1 : 0,
+    order_shortage: i === 5 ? 2 : undefined,
+    suggested_quantity: quantity,
+  }))
+  item.allocation = Object.fromEntries(
+    item.size_details.map((row) => [row.name, row.suggested_quantity])
+  )
+  load.mockResolvedValue(data)
+  render(<ReplenishmentPage />)
+  const grid = within(await screen.findByRole("group", { name: "A 建议配码" }))
+  expect(grid.getAllByRole("term")).toHaveLength(10)
+  expect(
+    grid.getAllByRole("definition").map((el) => Number(el.textContent))
+  ).toEqual(quantities)
+  expect(grid.getByText(item.allocation_basis)).toBeVisible()
+  expect(grid.getByText("合计 155 双")).toBeVisible()
+  expect(grid.getByText("已含订单欠货 265 码 2 双")).toBeVisible()
+  expect(grid.getByText(/275、280、285 码无发货记录/)).toBeVisible()
+  expect(screen.getByRole("button", { name: "复核与配码" })).toBeEnabled()
+})
+
+test.each([
+  ["cbanner_womens", "一般", "本款分码净销 · 29 天 · 正净销 80 双"],
+  ["eblan", "B", "品类模板 · 优先补齐 36–38 码"],
+])("%s 清单直接预配，保留零补量的毫米码及来源", async (brand, grade, basis) => {
+  render(<ReplenishmentPage />)
+  await screen.findByText("A")
+  fireEvent.change(screen.getByLabelText("品牌"), { target: { value: brand } })
+  const data = response()
+  data.brand_grades = [grade]
+  const item = data.items[0]
+  const quantities = [0, 5, 10, 20, 15, 8, 2]
+  item.grade = grade
+  item.sku = "B-01"
+  item.suggested_quantity = 60
+  item.allocation_basis = basis
+  item.size_details = quantities.map((quantity, i) => ({
+    ...item.size_details[0],
+    name: String(220 + i * 5),
+    ratio: i,
+    suggested_quantity: quantity,
+  }))
+  const allocation = Object.fromEntries(
+    item.size_details.map((row) => [row.name, row.suggested_quantity])
+  )
+  if (brand === "eblan") item.allocation = allocation
+  else item.preview_allocation = allocation
+  load.mockResolvedValue(data)
+  fireEvent.click(screen.getByRole("button", { name: "查询" }))
+  const grid = within(
+    await screen.findByRole("group", { name: "B-01 建议配码" })
+  )
+  expect(grid.getAllByRole("term").map((el) => el.textContent)).toEqual([
+    "220",
+    "225",
+    "230",
+    "235",
+    "240",
+    "245",
+    "250",
+  ])
+  expect(
+    grid.getAllByRole("definition").map((el) => Number(el.textContent))
+  ).toEqual(quantities)
+  expect(grid.getByText("合计 60 双")).toBeVisible()
+  expect(grid.getByText(basis)).toBeVisible()
+  expect(grid.queryByText(/无发货记录/)).not.toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "复核与配码" })).toBeEnabled()
+})
+
+test("男鞋样本不足提示待确认，停补款不展示配码", async () => {
+  const data = response()
+  data.brand_grades = ["B"]
+  const item = data.items[0]
+  item.pending_reasons = ["本款发货 20 双，未达 30 双"]
+  data.items.push({
+    ...item,
+    id: 2,
+    sku: "B",
+    suggested_quantity: 0,
+    pending_reasons: [],
+  })
+  load.mockResolvedValue(data)
+  render(<ReplenishmentPage />)
+  const status = await screen.findByText("配码待确认")
+  expect(status.parentElement).toHaveTextContent("本款发货 20 双，未达 30 双")
+  expect(
+    screen.queryByRole("group", { name: /建议配码/ })
+  ).not.toBeInTheDocument()
+})
 
 test("品牌试评保留原等级，切换等级查看全部并隐藏合计起订规则", async () => {
   const data = response()
@@ -166,8 +268,14 @@ test("smiley grades use fixed windows and show the size target after purchases",
   })
   const result = response()
   result.brand_rules = {
-    slow_sales: 30, clear_stock: 100, hot_sales: 500, active_sales: 300,
-    active_target: 155, hot_target: 310, low_size: 10, ratios: [11, 20, 26, 21, 14, 8],
+    slow_sales: 30,
+    clear_stock: 100,
+    hot_sales: 500,
+    active_sales: 300,
+    active_target: 155,
+    hot_target: 310,
+    low_size: 10,
+    ratios: [11, 20, 26, 21, 14, 8],
   }
   const item = result.items[0]
   Object.assign(item, {
@@ -205,6 +313,10 @@ test("smiley grades use fixed windows and show the size target after purchases",
   expect(screen.getByText("342")).toBeInTheDocument()
   expect(screen.getByText("35 码现货＜10 双")).toBeInTheDocument()
   expect(screen.getByText("4 双")).toBeInTheDocument()
+  const grid = within(screen.getByRole("group", { name: "SMILEY-1 建议配码" }))
+  expect(grid.getByText("合计 4 双")).toBeVisible()
+  expect(grid.getByText("笑脸固定配比")).toBeVisible()
+  expect(screen.getByRole("button", { name: "复核与配码" })).toBeEnabled()
   fireEvent.click(screen.getByText("查看 1 个尺码"))
   expect(
     screen.getByRole("row", { name: "35 10% 15 5 6 4" })

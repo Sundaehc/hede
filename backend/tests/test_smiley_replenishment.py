@@ -193,5 +193,12 @@ def test_smiley_trial_balances_all_transit_while_forecast_uses_only_confirmed(mo
     assert plan["eligible_transit"]["35"] == 0 and plan["demand"]["normal_shortage"] == 5
     manual = trial(85)["suggested"]
     assert sum(manual.values()) == 85 and manual["35"] == manual["34"] == 0
+    facts["stock"]["35"] = -15
+    held = trial(None)
+    assert held["suggested"]["35"] == 20
+    assert held["allocation_basis"] == "笑脸固定配比"
+    assert trial(4)["suggested"] is None
+    assert trial(5)["suggested"]["35"] == 5
+    assert sum(trial(75)["suggested"].values()) == 75
     facts.update(sales_180=10, sales_365=30)
     assert trial(85)["suggested"] is None and trial(85)["blocked_reason"] == "滞销不补单"

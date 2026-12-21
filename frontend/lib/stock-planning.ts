@@ -77,6 +77,8 @@ export type StockPlan = {
   rule_notes?: string[]
   pending_reasons?: string[]
   allocation_stock?: Quantities
+  allocation_basis?: string | null
+  requires_verification?: boolean
   allocation_transit?: Quantities
   warehouse_stock?: number
   daily_sales?: string | null
@@ -85,6 +87,7 @@ export type StockPlan = {
     name: string
     at_risk: boolean
     shortage: number
+    order_shortage?: number
     variance?: number
   }>
   grade?: string

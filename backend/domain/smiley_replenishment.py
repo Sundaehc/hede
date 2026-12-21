@@ -70,6 +70,8 @@ def smiley_plan(*, sales_180, sales_365, names, available, stock, transit, issue
         details.append({"name": name, "ratio": ratio, "available_quantity": str(on_hand),
                         "purchase_in_transit": str(incoming), "target_quantity": targets.get(name),
                         "suggested_quantity": shortage, "at_risk": name in low, "daily_demand": None, "stock_days": None})
+        if triggered and on_hand + incoming < 0:
+            details[-1]["order_shortage"] = -on_hand - incoming
     if pending:
         reason = "；".join(pending)
     elif not target:
@@ -81,6 +83,8 @@ def smiley_plan(*, sales_180, sales_365, names, available, stock, transit, issue
         if not quantity:
             reason += "，现货和采购在途已覆盖各码目标"
     return {"grade": grade, "target_quantity": target, "replenishment_reason": reason,
+            "allocation_basis": "笑脸固定配比" if quantity else None,
+            "allocation": {row["name"]: row["suggested_quantity"] for row in details} if quantity else None,
             "suggested_quantity": None if pending else quantity, "size_details": details,
             "pending_reasons": list(dict.fromkeys(pending)), "lead_days": None, "cover_days": None,
             "daily_sales": None, "stock_days": None}

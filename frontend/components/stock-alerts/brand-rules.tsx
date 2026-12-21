@@ -40,7 +40,7 @@ function describeRules(brand: string, r: BrandRuleValues) {
       ["一般", turnover("active") + "较差款不追单。"],
       [
         "先整款，后分码",
-        `同货号同色 ${r.minimum} 双起订，正价期 ≤${r.stop_days} 天停补。分码只预警，近 3 天日销下降 ≥${r.trend}% 暂缓。`,
+        `同货号同色 ${r.minimum} 双起订，正价期 ≤${r.stop_days} 天停补。按分码净销预配，须核实齐码销售日。近 3 天日销下降 ≥${r.trend}% 暂缓。`,
       ],
     ]
   }
@@ -94,6 +94,107 @@ export function BrandRules({
         ))}
       </div>
     </section>
+  )
+}
+
+export function SizeAllocation({
+  item,
+  brand,
+}: {
+  item: ReplenishmentItem
+  brand: string
+}) {
+  const rows = item.size_details
+  const smiley = brand === "smiley"
+  const total = rows.reduce((sum, row) => sum + row.suggested_quantity, 0)
+  if (!item.suggested_quantity || item.blocked_reason) {
+    if (
+      smiley &&
+      item.suggested_quantity == null &&
+      !item.blocked_reason &&
+      item.pending_reasons.length
+    )
+      return <span className="text-muted-foreground">配码待确认</span>
+    return <span className="text-muted-foreground">—</span>
+  }
+  if (
+    (!smiley && !item.allocation && !item.preview_allocation) ||
+    total !== item.suggested_quantity
+  ) {
+    return (
+      <div className="space-y-1 text-muted-foreground">
+        <p className="font-medium text-foreground">配码待确认</p>
+        <p>
+          {item.pending_reasons.find((reason) =>
+            /库存|在仓|尺码|分码|发货|模板|样本|核心码|订单占用/.test(reason)
+          ) ?? "请核对分码库存、配比及补量"}
+        </p>
+      </div>
+    )
+  }
+  const missing =
+    brand === "cbanner_mens" ? rows.filter((row) => row.ratio === 0) : []
+  const held = rows.filter((row) => row.order_shortage)
+  const columns =
+    rows.length > 10 ||
+    (rows.length > 5 &&
+      rows.some((row) => row.name.length > 4 || row.suggested_quantity > 999))
+      ? Math.min(5, Math.ceil(rows.length / 2))
+      : rows.length
+  return (
+    <div
+      role="group"
+      aria-label={item.sku + " 建议配码"}
+      className="space-y-1.5 tabular-nums"
+    >
+      <dl
+        className="grid gap-px overflow-hidden rounded-lg border bg-border text-center"
+        style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+      >
+        {rows.map((row) => (
+          <div
+            key={row.name}
+            className="min-w-0 bg-card"
+            title={`${row.name} 码 · 在仓 ${row.available_quantity} 双 · 计入在途 ${row.purchase_in_transit} 双 · 建议补 ${row.suggested_quantity} 双`}
+          >
+            <dt className="bg-muted/70 py-1 text-[11px] text-muted-foreground">
+              {row.name}
+            </dt>
+            <dd
+              className={cn(
+                "py-1 font-semibold",
+                row.suggested_quantity
+                  ? "text-primary"
+                  : "font-normal text-muted-foreground"
+              )}
+            >
+              {row.suggested_quantity}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <div className="flex flex-wrap justify-between gap-1 text-[11px] text-muted-foreground">
+        <span>
+          {item.allocation_basis ??
+            (smiley ? "笑脸固定配比" : "按整款建议量预配")}
+        </span>
+        <span>合计 {total} 双</span>
+      </div>
+      {held.length > 0 && (
+        <p className="text-[11px] text-muted-foreground">
+          已含订单欠货{" "}
+          {held
+            .map((row) => `${row.name} 码 ${row.order_shortage} 双`)
+            .join("、")}
+        </p>
+      )}
+      {missing.length > 0 && (
+        <p className="text-[11px] text-muted-foreground">
+          {missing.map((row) => row.name).join("、")}{" "}
+          码无发货记录，需核对应售尺码
+        </p>
+      )}
+    </div>
   )
 }
 
@@ -151,6 +252,9 @@ export function BrandCells({
           </button>
         )}
       </td>
+      <td className="px-3 py-3">
+        <SizeAllocation item={item} brand={brand} />
+      </td>
       <td className="px-3 py-3 leading-5 text-muted-foreground">
         {item.pending_reasons.length
           ? item.pending_reasons.join("，")
@@ -205,13 +309,21 @@ const check =
 export function TrialFields({
   brand,
   values,
+  sizes,
   children,
 }: {
   brand: string
   values?: BrandRuleValues | null
+  sizes: string[]
   children: ReactNode
 }) {
   const mens = brand === "cbanner_mens"
+  const matchesRange = (count: number) =>
+    sizes.length === count &&
+    Array.from({ length: count }, (_, i) => i).every(
+      (i) =>
+        sizes.includes(String(240 + 5 * i)) || sizes.includes(String(38 + i))
+    )
   const womens = brand === "cbanner_womens"
   const minimum = values?.minimum ?? (mens ? 40 : 60)
   const sHorizon = Number(values?.s_horizon ?? 30)
@@ -232,7 +344,7 @@ export function TrialFields({
         className={cn(
           "grid min-w-0 grid-cols-1 items-end gap-3 @max-[22rem]:gap-2.5",
           womens
-            ? "@min-[15rem]:grid-cols-[0.84fr_1.16fr] @min-[44rem]:grid-cols-[1fr_1.15fr_0.85fr_1.5fr]"
+            ? "@min-[15rem]:grid-cols-2 @min-[46rem]:grid-cols-[1fr_1fr_0.85fr_1.5fr_1.1fr] @max-[46rem]:[&>label:last-child]:col-span-full"
             : mens
               ? "@min-[15rem]:grid-cols-2 @min-[46rem]:grid-cols-4 @min-[48rem]:grid-cols-[1fr_1fr_1.2fr_1fr_1fr]"
               : "@min-[15rem]:grid-cols-2 @min-[46rem]:grid-cols-5 @max-[46rem]:[&>label:last-child]:col-span-full"
@@ -278,7 +390,7 @@ export function TrialFields({
               ["lead", "交期（天）", String(values?.lead ?? 15)],
               ["box", "箱规（双）", String(values?.box ?? 1)],
               ["safety", "期末安全量", "0"],
-              ["backlog", "已确认欠单", "0"],
+              ["backlog", "额外欠单（不含占用）", "0"],
               ["daily", "核实日销", "近7天参考"],
               ["margin", "原毛利率（%）", "待核实"],
             ].map(([name, label, hint]) => (
@@ -325,11 +437,19 @@ export function TrialFields({
               />
             </label>
             <label className={planningField}>
-              指定 38–44 模板
+              补单配码模板
               <Select name="template">
-                <option value="">未指定</option>
-                <option value="standard">标准</option>
-                <option value="cotton">棉鞋</option>
+                <option value="">按实际发货</option>
+                {matchesRange(10) ? (
+                  <option value="extended">特大码 240–285</option>
+                ) : (
+                  matchesRange(7) && (
+                    <>
+                      <option value="standard">标准 38–44</option>
+                      <option value="cotton">棉鞋 38–44</option>
+                    </>
+                  )
+                )}
               </Select>
             </label>
           </>
@@ -409,7 +529,10 @@ export function TrialFields({
 
 export function TrialSummary({ plan }: { plan: StockPlan }) {
   const [expanded, setExpanded] = useState(false)
-  const risks = plan.size_details?.filter((s) => s.at_risk || s.variance) ?? []
+  const risks =
+    plan.size_details?.filter(
+      (s) => s.at_risk || s.variance || s.order_shortage
+    ) ?? []
   const pending = plan.pending_reasons ?? []
   const notes = plan.rule_notes ?? []
   const blocked = Boolean(plan.blocked_reason)
@@ -517,6 +640,9 @@ export function TrialSummary({ plan }: { plan: StockPlan }) {
       {risks.map((s) => (
         <p key={s.name} className="text-xs leading-5">
           <strong className="mr-2">{s.name} 码</strong>
+          {s.order_shortage
+            ? `订单欠货 ${s.order_shortage} 双，优先保留该码补量。 `
+            : null}
           {s.at_risk &&
             (s.shortage
               ? "预计缺 " + s.shortage + " 双，优先调拨或催交"

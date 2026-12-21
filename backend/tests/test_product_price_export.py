@@ -42,6 +42,7 @@ def price_export_client(monkeypatch):
             Column("supplier_name", Text),
             Column("cost", Numeric(18, 2)),
             Column("factory_sku", Text),
+            Column("remark", Text),
             Column("year", Text),
             Column("created_at", DateTime),
             Column("last_imported_at", DateTime),
@@ -129,21 +130,21 @@ def _export(fixture, **params):
     return load_workbook(io.BytesIO(response.content), data_only=True)
 
 
-def test_price_export_has_only_five_requested_columns_and_archive_cost(price_export_client):
+def test_price_export_has_archive_cost_and_remark(price_export_client):
     workbook = _export(price_export_client)
     try:
         assert workbook.sheetnames == ["物价"]
         assert list(workbook.active.values) == [
-            ("货号", "商品全名", "主供应商", "预设售价", "工厂货号"),
-            ("000123", "000123", None, None, None),
-            ("ER741079D35", "ER741079D35白黑色", "168（伊伴女鞋）", 0, "828-2"),
-            ("ER741079D24", "ER741079D24白色", "168（伊伴女鞋）", 110.25, "00828"),
+            ("货号", "商品全名", "主供应商", "预设售价", "工厂货号", "备注"),
+            ("000123", "000123", None, None, None, None),
+            ("ER741079D35", "ER741079D35白黑色", "168（伊伴女鞋）", 0, "828-2", None),
+            ("ER741079D24", "ER741079D24白色", "168（伊伴女鞋）", 110.25, "00828", None),
         ]
         assert workbook.active["A2"].number_format == "@"
         assert workbook.active["E4"].number_format == "@"
         assert workbook.active["D4"].data_type == "n"
         assert workbook.active.freeze_panes == "A2"
-        assert workbook.active.auto_filter.ref == "A1:E4"
+        assert workbook.active.auto_filter.ref == "A1:F4"
     finally:
         workbook.close()
     price_export_client.log.assert_called_once()
@@ -162,7 +163,7 @@ def test_price_export_respects_filters_selection_and_deleted_records(price_expor
     workbook = _export(price_export_client, **params)
     try:
         assert [row[0] for row in list(workbook.active.values)[1:]] == expected
-        assert workbook.active.max_column == 5
+        assert workbook.active.max_column == 6
     finally:
         workbook.close()
 
@@ -172,8 +173,9 @@ def test_price_export_all_brands_includes_custom_brand(price_export_client):
     try:
         rows = list(workbook.active.values)
         assert [row[0] for row in rows[1:]] == ["ER741079D35", "ER741079D24", "MANUAL-001"]
-        assert rows[-1] == ("MANUAL-001", "MANUAL-001蓝色", "自定义品牌供应商", 88.5, "00001")
-        assert workbook.active.max_column == 5
+        assert rows[0][5:] == ("女码出货价", "男码出货价", "备注")
+        assert rows[-1] == ("MANUAL-001", "MANUAL-001蓝色", "自定义品牌供应商", 88.5, "00001", None, None, None)
+        assert workbook.active.max_column == 8
     finally:
         workbook.close()
 
@@ -213,14 +215,35 @@ def test_price_export_rejects_invalid_parameters(price_export_client, params):
 def test_price_export_reuses_existing_export_permission():
     assert required_permission_for_request("GET", "/export") == "product.export"
     assert required_permission_for_request("HEAD", "/export") == "product.export"
+    assert required_permission_for_request("POST", "/products/selection/export") == "product.export"
+
+
+def test_price_only_permission_allows_overview_selection_but_not_regular_export(price_export_client):
+    fixture = price_export_client
+    fixture.user["permissions"] = ["product.price_export"]
+    body = {"selected_by_brand": {"manual_brand": [1]}}
+    url = "/products/selection/export?brand=all"
+    assert fixture.client.post(url, json=body).status_code == 403
+    response = fixture.client.post(f"{url}&mode=price", json=body)
+    assert response.status_code == 200
+    workbook = load_workbook(io.BytesIO(response.content), data_only=True)
+    try:
+        assert list(workbook.active.values)[1:] == [
+            ("MANUAL-001", "MANUAL-001蓝色", "自定义品牌供应商", 88.5, "00001", None, None, None),
+        ]
+    finally:
+        workbook.close()
+    fixture.user["page_access"] = {"/products:price_export": "deny"}
+    assert fixture.client.post(f"{url}&mode=price", json=body).status_code == 403
+    fixture.log.assert_called_once()
 
 
 def test_finance_can_export_selected_prices_with_archive_cost(finance_price_export_client):
     workbook = _export(finance_price_export_client, ids="1")
     try:
         assert list(workbook.active.values) == [
-            ("货号", "商品全名", "主供应商", "预设售价", "工厂货号"),
-            ("ER741079D24", "ER741079D24白色", "168（伊伴女鞋）", 110.25, "00828"),
+            ("货号", "商品全名", "主供应商", "预设售价", "工厂货号", "备注"),
+            ("ER741079D24", "ER741079D24白色", "168（伊伴女鞋）", 110.25, "00828", None),
         ]
     finally:
         workbook.close()
@@ -233,14 +256,16 @@ def test_finance_price_export_preflight_succeeds(finance_price_export_client):
     finance_price_export_client.log.assert_not_called()
 
 
-@pytest.mark.parametrize("method", ["get", "head"])
+@pytest.mark.parametrize("method", ["get", "head", "post"])
 @pytest.mark.parametrize("query", [
     "", "&mode=", "&mode=with_sizes", "&mode=unknown", "&mode=PRICE", "&mode=price%20",
     "&mode=price&mode=with_sizes", "&mode=price&mode=",
 ])
 def test_finance_cannot_bypass_price_only_export_permission(finance_price_export_client, method, query):
-    response = getattr(finance_price_export_client.client, method)(f"/export?brand=eblan{query}")
-    assert response.status_code == 403
+    finance_price_export_client.user["permissions"] = ["product.price_export"]
+    url = "/products/selection/export?brand=all" if method == "post" else "/export?brand=eblan"
+    response = getattr(finance_price_export_client.client, method)(f"{url}{query}")
+    assert response.status_code == (400 if query.count("mode=") > 1 else 403)
     finance_price_export_client.log.assert_not_called()
 
 

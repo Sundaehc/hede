@@ -61,6 +61,30 @@ test("shows every color error with archive labels, copies all pages and allows a
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
 })
 
+test("shows invalid archive dates with Excel row, SKU, original values and accepted formats", async () => {
+  const detail: ProductImportValidation = {
+    code: "product_validation",
+    message: "发现 1 行商品资料有误，本次未导入任何数据。首单时间和上市时间可留空，填写时请使用有效日期，例如 2026-12-21、2026/12/21 或 2026年12月21日。",
+    total: 1,
+    errors: [{
+      row_number: 8, product_code: "SKU-008", brand: "cbanner_mens", summary: "商品资料",
+      reason: "首单时间“2026-02-30”不是有效日期，请核对年月日；上市时间“2026.12.21”日期格式不正确",
+    }],
+  }
+  const actual = await vi.importActual<typeof import("@/lib/api")>("@/lib/api")
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ detail }), { status: 400 }))
+  importMock.mockImplementationOnce(actual.importProducts)
+  const callbacks = props()
+  const { container } = render(<ProductToolbar {...callbacks} />)
+  upload(container)
+  const dialog = within(await screen.findByRole("dialog", { name: "商品档案导入未完成" }))
+  expect(dialog.getByText(detail.message)).toBeInTheDocument()
+  const row = dialog.getByRole("row", { name: /SKU-008/ })
+  expect(within(row).getByRole("cell", { name: "8" })).toBeInTheDocument()
+  expect(within(row).getByText(detail.errors[0].reason)).toBeInTheDocument()
+  expect(callbacks.onImportComplete).not.toHaveBeenCalled()
+})
+
 test("keeps ordinary import errors readable and does not claim success", async () => {
   importMock.mockRejectedValueOnce(new ApiError(400,"第 2 行导入失败：供应商不一致"))
   const callbacks = props()

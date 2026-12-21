@@ -36,13 +36,14 @@ def list_replenishment(request: Request, brand: str = Query(min_length=1, max_le
         raise HTTPException(422, "请选择当前品牌的商品分级")
     if window_days not in {7, 15, 30}:
         raise HTTPException(status_code=400, detail="销量统计天数请选择 7、15 或 30 天")
-    facts = load_replenishment_facts(request.app.state.repository, brand, window_days=window_days, refresh=refresh)
     state = request.app.state
+    brand_rules = read_brand_rules(getattr(state, "stock_brand_rules", None), brand)
+    facts = load_replenishment_facts(state.repository, brand, window_days=window_days, refresh=refresh,
+                                     allocation_rules=brand_rules if brand in GRADES else None)
     operating = getattr(state, "stock_operating", None)
     decisions = operating.decisions(brand) if operating else {}
     blocked = {item["id"]: reason for item in facts["items"]
                if (reason := replenishment_block(item["id"], decisions))}
-    brand_rules = read_brand_rules(getattr(state, "stock_brand_rules", None), brand)
     result = select_replenishment(facts, state.stock_replenishment_rules.list_rules(brand), blocked=blocked,
         supplier=supplier, query=query, grade=grade, status=status,
         page=page, page_size=page_size, deduct_transit=deduct_transit, brand_rules=brand_rules)

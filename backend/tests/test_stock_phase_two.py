@@ -27,6 +27,10 @@ def test_vip_display_size_uses_archive_barcode_and_rejects_conflicts():
     product = {"barcode_base": "SKU01"}
     assert _size_from_source(sizes, "35", "SKU01225", product, explicit=True) == "225"
     assert _size_from_source(sizes, "230", "SKU01225", product, explicit=True) is None
+    assert _size_from_source(sizes, "35", "SKU", product, explicit=True, match_eu=True) == "225"
+    assert _size_from_source(sizes, "36", "SKU01225", product, explicit=True, match_eu=True) is None
+    combined = [{"name": "225-230", "barcode": "225-230"}]
+    assert _size_from_source(combined, "35-36", "SKU", product, explicit=True, match_eu=True) == "225-230"
 
 
 def test_allocation_rounds_in_size_order_and_keeps_existing_stock():

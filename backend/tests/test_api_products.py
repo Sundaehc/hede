@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 from contextlib import nullcontext
+from datetime import date, datetime, time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -36,6 +37,8 @@ def test_product_import_template_workbook_contains_headers_and_guidance():
     assert "图片" not in headers
     assert "实际导入品牌由页面当前选中的Tab决定" in workbook["填写说明"]["C2"].value
     assert workbook["填写说明"]["C3"].value.startswith("黄色表头")
+    instructions = {row[0]: row[2] for row in workbook["填写说明"].values}
+    assert "2026年12月21日" in instructions["首单时间 / 上市时间"]
     assert len(worksheet.data_validations.dataValidation) == 1
 
 
@@ -142,6 +145,111 @@ def test_product_import_allows_missing_color_code_only_for_ns(
         assert response.status_code == 200, response.text
         assert response.json()["created"] == 1
         assert repository.create_product.call_args.args[1]["color_code"] is None
+
+
+@pytest.fixture
+def date_import(monkeypatch):
+    repository = Mock()
+    repository.engine.begin.return_value = nullcontext()
+    repository.find_by_sku.return_value = None
+    repository.create_product.return_value = {"id": 1}
+    repository.update_product.return_value = {"id": 1}
+    repository.product_identity_id.return_value = None
+    monkeypatch.setattr(import_export, "get_image_matcher", lambda *_: None)
+    monkeypatch.setattr(import_export, "_finish_product_import", Mock())
+    app = FastAPI()
+    app.state.repository = repository
+    app.include_router(import_export.router)
+
+    def upload(rows, date_headers=("首单时间", "上市时间")):
+        workbook = Workbook()
+        worksheet = workbook.active
+        worksheet.title = "商品资料"
+        worksheet.append(["货号", "颜色", "颜色代码", *date_headers])
+        for row in rows:
+            worksheet.append(row)
+        buffer = io.BytesIO()
+        workbook.save(buffer)
+        workbook.close()
+        return TestClient(app).post(
+            "/import?brand=cbanner_mens", files={"file": ("dates.xlsx", buffer.getvalue())},
+        )
+
+    return repository, upload
+
+
+def test_product_import_reports_every_invalid_date_before_writing(date_import):
+    repository, upload = date_import
+    response = upload([
+        ["OK-1", "黑色", "01", "2026-12-21", None],
+        ["BAD-1", "黑色", "01", "2026-02-29", "2026 年 12 月 21 日"],
+        ["BAD-2", "黑色", None, "预计2026-12-21", "2026-12-21abc"],
+        ["BAD-3", "黑色", "01", "2026/13/01", "2026年4月31日"],
+    ])
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert detail["code"] == "product_validation"
+    assert detail["total"] == 3
+    assert "本次未导入任何数据" in detail["message"]
+    assert "2026-12-21、2026/12/21 或 2026年12月21日" in detail["message"]
+    errors = detail["errors"]
+    assert [(row["row_number"], row["product_code"]) for row in errors] == [(3, "BAD-1"), (4, "BAD-2"), (5, "BAD-3")]
+    assert errors[0]["summary"] == "商品资料"
+    assert "首单时间“2026-02-29”不是有效日期" in errors[0]["reason"]
+    assert "上市时间“2026 年 12 月 21 日”日期格式不正确" in errors[0]["reason"]
+    assert "颜色代码不能为空" in errors[1]["reason"]
+    assert "预计2026-12-21" in errors[1]["reason"]
+    assert "2026-12-21abc" in errors[1]["reason"]
+    assert errors[2]["reason"].count("不是有效日期") == 2
+    repository.engine.begin.assert_not_called()
+    repository.create_product.assert_not_called()
+    repository.update_product.assert_not_called()
+    repository.mark_products_imported.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid", [
+    "2026.12.21", "2026/12-21", "2026-12-211", "2026-12-21 25:00", time(12, 30), 20261221,
+])
+def test_product_import_rejects_malformed_dates_under_field_names(date_import, invalid):
+    repository, upload = date_import
+    response = upload([["BAD", "黑色", "01", None, invalid]], date_headers=("first_order_time", "launch_date"))
+    assert response.status_code == 400
+    reason = response.json()["detail"]["errors"][0]["reason"]
+    assert "上市时间" in reason and "日期格式不正确" in reason
+    repository.engine.begin.assert_not_called()
+
+
+def test_product_import_accepts_excel_dates_chinese_dates_and_valid_timestamps(date_import):
+    repository, upload = date_import
+    response = upload([
+        ["A", "黑色", "01", "2026-12-21", "2026年12月21日"],
+        ["B", "黑色", "01", "2024年2月29日", "2026/5/1 12:00:00"],
+        ["C", "黑色", "01", date(2026, 3, 5), datetime(2026, 4, 6, 9, 30)],
+        ["D", "黑色", "01", "2026-1-2T10:00:00", "2026/7/9"],
+        ["E", "黑色", "01", None, "  "],
+    ])
+    assert response.status_code == 200, response.text
+    records = [call.args[1] for call in repository.create_product.call_args_list]
+    assert [(record["first_order_time"], record["launch_date"]) for record in records] == [
+        ("2026-12-21", "2026-12-21"), ("2024-02-29", "2026-05-01"), ("2026-03-05", "2026-04-06"),
+        ("2026-01-02", "2026-07-09"), (None, None),
+    ]
+
+
+def test_product_import_keeps_blank_dates_on_update_and_accepts_corrected_file(date_import):
+    repository, upload = date_import
+    repository.find_by_sku.return_value = {
+        "id": 1, "sku": "A", "source_workbook": "test", "source_sheet": "商品资料", "source_row_number": "2",
+        "first_order_time": "2025-01-01", "launch_date": "2025-02-01",
+    }
+    assert upload([["A", "黑色", "01", "2026年2月30日", None]]).status_code == 400
+    repository.update_product.assert_not_called()
+    response = upload([["A", "黑色", "01", "2026年2月28日", None]])
+    assert response.status_code == 200, response.text
+    repository.update_product.assert_called_once()
+    record = repository.update_product.call_args.args[2]
+    assert record["first_order_time"] == "2026-02-28"
+    assert record["launch_date"] == "2025-02-01"
 
 
 def test_import_products_keeps_heel_height_fields_separate(

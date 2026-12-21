@@ -6,8 +6,8 @@ import { ProductAdminPage } from "@/components/product-admin/product-admin-page"
 import { clearSessionQueryStates } from "@/lib/session-query-state"
 import type { ProductListItem } from "@/lib/types"
 
-const { listMock, selectionMock, deleteMock, canManage } = vi.hoisted(() => ({
-  listMock: vi.fn(), selectionMock: vi.fn(), deleteMock: vi.fn(), canManage: { value: true },
+const { listMock, selectionMock, deleteMock, exportMock, canManage } = vi.hoisted(() => ({
+  listMock: vi.fn(), selectionMock: vi.fn(), deleteMock: vi.fn(), exportMock: vi.fn(), canManage: { value: true },
 }))
 
 vi.mock("@/components/auth/auth-provider", () => ({
@@ -22,6 +22,8 @@ vi.mock("@/lib/api", async () => ({
   listProducts: listMock,
   listProductSelectionIds: selectionMock,
   batchDeleteProducts: deleteMock,
+  assertProductExportAllowed: async () => undefined,
+  downloadProductExport: exportMock,
   listProductArchiveBrands: async () => ({ items: [{ id: 99, code: "new_brand", name: "新增品牌", sort_order: 99 }] }),
   getProductSearchOptions: async () => ({ years: ["2025", "2026"], seasons: [], product_names: [] }),
   getProductImageRefreshStatus: async () => ({ in_progress: false }),
@@ -72,6 +74,52 @@ async function nextPage(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByLabelText("Go to next page"))
   await waitFor(() => expect(screen.getByRole("checkbox", { name: "选择商品 SKU-2" })).toBeEnabled())
 }
+
+test("overview exports only the checked rows across pages even when brands share an ID", async () => {
+  const user = await openPage()
+  await user.click(screen.getByRole("checkbox", { name: "选择商品 SKU-1" }))
+  await user.click(screen.getByRole("button", { name: "导出选中 (1)" }))
+  await waitFor(() => expect(exportMock).toHaveBeenCalledOnce())
+  expect(exportMock.mock.calls[0].slice(0, 3)).toEqual(["all", { selected_by_brand: { cbanner_mens: [1] } }, undefined])
+
+  await nextPage(user)
+  await user.click(screen.getByRole("checkbox", { name: "选择商品 SKU-2" }))
+  await user.click(screen.getByRole("button", { name: "导出选中 (2)" }))
+  const both = { selected_by_brand: { cbanner_mens: [1], cbanner_womens: [1] } }
+  await waitFor(() => expect(exportMock).toHaveBeenCalledTimes(2))
+  expect(exportMock.mock.calls[1].slice(0, 3)).toEqual(["all", both, undefined])
+  await user.click(screen.getByRole("button", { name: "物价导出" }))
+  await waitFor(() => expect(exportMock).toHaveBeenCalledTimes(3))
+  expect(exportMock.mock.calls[2].slice(0, 3)).toEqual(["all", both, "price"])
+
+  await user.click(screen.getByRole("button", { name: "导出记录" }))
+  await waitFor(() => expect(exportMock).toHaveBeenCalledTimes(4))
+  expect(exportMock.mock.calls[3][1]).toBeUndefined()
+  expect(exportMock.mock.calls[3][4]).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+  await user.click(screen.getByRole("button", { name: "清空选择" }))
+  expect(screen.getByRole("button", { name: "导出 Excel" })).toBeEnabled()
+})
+
+test("overview export respects select-all and subsequent exclusions, then restores search on clear", async () => {
+  const user = await openPage()
+  await user.type(screen.getByRole("textbox", { name: "包含搜索" }), "SKU")
+  await user.click(screen.getByRole("button", { name: "搜索" }))
+  await waitFor(() => expect(screen.getByRole("button", { name: "全选筛选结果" })).toBeEnabled())
+  await user.click(screen.getByRole("button", { name: "全选筛选结果" }))
+  await user.click(await screen.findByRole("button", { name: "导出选中 (3)" }))
+  await waitFor(() => expect(exportMock).toHaveBeenCalledOnce())
+  expect(exportMock.mock.calls[0][1]).toEqual({ selected_by_brand: { cbanner_mens: [1], cbanner_womens: [1], new_brand: [99] } })
+  expect(exportMock.mock.calls[0][7]).toBeUndefined()
+  await user.click(screen.getByRole("checkbox", { name: "选择商品 SKU-1" }))
+  await user.click(screen.getByRole("button", { name: "导出选中 (2)" }))
+  await waitFor(() => expect(exportMock).toHaveBeenCalledTimes(2))
+  expect(exportMock.mock.calls[1][1]).toEqual({ selected_by_brand: { cbanner_womens: [1], new_brand: [99] } })
+  await user.click(screen.getByRole("button", { name: "清空选择" }))
+  await user.click(screen.getByRole("button", { name: "导出搜索结果" }))
+  await waitFor(() => expect(exportMock).toHaveBeenCalledTimes(3))
+  expect(exportMock.mock.calls[2][1]).toBeUndefined()
+  expect(exportMock.mock.calls[2][7]).toBe("SKU")
+})
 
 test("cross-page selection keeps the same numeric ID in different brands and confirms a fixed snapshot", async () => {
   const user = await openPage()
@@ -136,6 +184,8 @@ test("repeating the same search clears selection and ignores a late select-all r
   await user.click(screen.getByRole("checkbox", { name: "选择商品 SKU-1" }))
   await user.click(screen.getByRole("button", { name: "全选筛选结果" }))
   expect(screen.getByRole("button", { name: "正在全选..." })).toBeDisabled()
+  expect(screen.getByRole("button", { name: "导出选中 (1)" })).toBeDisabled()
+  expect(screen.getByRole("button", { name: "物价导出" })).toBeDisabled()
   expect(screen.getByRole("checkbox", { name: "选择商品 SKU-1" })).toBeDisabled()
   await user.click(screen.getByRole("button", { name: "搜索" }))
   await act(async () => resolve({ items: [{ brand: "cbanner_mens", id: 1 }], total: 1 }))

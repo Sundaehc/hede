@@ -61,7 +61,8 @@ test("price export sends current filters without size expansion", async () => {
 
 test("price export prefers selected product IDs", async () => {
   const user = userEvent.setup()
-  render(<ProductToolbar {...toolbarProps()} selectedIds={new Set([7, 9])} />)
+  const selectedProducts = new Map([7, 9].map((id) => [`eblan:${id}`, { brand: "eblan", id }]))
+  render(<ProductToolbar {...toolbarProps()} selectedProducts={selectedProducts} />)
   await user.click(screen.getByRole("button", { name: "物价导出" }))
 
   await waitFor(() => expect(mockDownload).toHaveBeenCalledWith(
@@ -79,7 +80,7 @@ test.each([
 
 test("price-only permission allows selected export without general export controls", async () => {
   const user = userEvent.setup()
-  render(<ProductToolbar {...toolbarProps()} canExport={false} selectedIds={new Set([7])} />)
+  render(<ProductToolbar {...toolbarProps()} canExport={false} selectedProducts={new Map([["eblan:7", { brand: "eblan", id: 7 }]])} />)
   expect(screen.queryByRole("button", { name: /^(导出 Excel|导出搜索结果|导出选中|带尺码导出)/ })).not.toBeInTheDocument()
   expect(screen.queryByLabelText("导出开始日期")).not.toBeInTheDocument()
   expect(screen.queryByRole("button", { name: "新增商品" })).not.toBeInTheDocument()
@@ -120,6 +121,30 @@ test("price export supports overview and disables duplicate downloads", async ()
 test("price export URL serializes price mode and filters", () => {
   const url = new URL(buildProductExportUrl("eblan", undefined, "price", undefined, undefined, "2026", " ER ", " ER7 "), "http://localhost")
   expect(Object.fromEntries(url.searchParams)).toEqual({ brand: "eblan", mode: "price", year: "2026", query: "ER", sku_prefix: "ER7" })
+})
+
+test.each([undefined, "price"] as const)("overview selection uses a JSON body without retrying as a full export (%s)", async (mode) => {
+  const api = await vi.importActual<typeof import("@/lib/api")>("@/lib/api")
+  const selection = { selected_by_brand: { eblan: [1], cbanner_mens: [1, 2] } }
+  const suffix = mode ? "&mode=price" : ""
+  const fetchMock = vi.spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(new Response(null, { status: 200 }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ detail: "无效品牌" }), { status: 400 }))
+  try {
+    await api.assertProductExportAllowed("all", selection, mode)
+    await expect(api.downloadProductExport("all", selection, mode)).rejects.toThrow("无效品牌")
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenNthCalledWith(1, `/api/export?brand=all${suffix}`, expect.objectContaining({ method: "HEAD" }))
+    expect(fetchMock).toHaveBeenNthCalledWith(2, `/api/products/selection/export?brand=all${suffix}`, expect.objectContaining({
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(selection),
+    }))
+    expect(() => buildProductExportUrl("all", [1])).toThrow("品牌")
+  } finally {
+    fetchMock.mockRestore()
+  }
 })
 
 test("groups exports, product maintenance, and activity dates without changing actions", async () => {

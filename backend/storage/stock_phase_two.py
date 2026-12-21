@@ -4,18 +4,19 @@ from datetime import timedelta
 from decimal import Decimal
 import re
 
-from sqlalchemy import BigInteger, CheckConstraint, Column, Date, DateTime, Index, JSON, Numeric, Table, Text, func, inspect, select, text
+from sqlalchemy import BigInteger, CheckConstraint, Column, Date, DateTime, Index, JSON, Numeric, Table, Text, bindparam, func, inspect, select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from domain.factory_channel_sales import is_clearance_channel, platform_name, shop_channel_key
-from domain.brand_grading import GRADES, MEN
+from domain.brand_grading import EBLAN, GRADES, MEN, WOMEN
+from domain.brand_replenishment import eu_size
 from domain.stock_alerts import ArchiveMatcher, code, launch_day
 from domain.stock_phase_two import allocation_heel, allocation_seasons, arrival_status, choose_weights
 from domain.stock_portfolio import group_key
 from storage.seasonal_analysis_facts import _indexed_sales_codes
 from storage.stock_alert_facts import _sales_dates, _stock_sales_dates
 from storage.stock_operating_rules import META
-from storage.stock_replenishment_facts import UNEXPLAINED_NEGATIVE, _catalog, smiley_sales
+from storage.stock_replenishment_facts import _catalog, negative_stock_check, smiley_sales
 
 BASELINES = Table("stock_size_baselines", META,
     Column("brand", Text, primary_key=True), Column("category", Text, primary_key=True),
@@ -89,9 +90,13 @@ def _live_matcher(connection, repository, inspector, *, allocation=False):
         for name, sizes in groups.items()}), groups
 
 
-def _size_from_source(sizes, spec, value, product, *, explicit=False):
+def _size_from_source(sizes, spec, value, product, *, explicit=False, match_eu=False):
     entered = code(spec)
     explicit_matches = {size["name"] for size in sizes if entered and entered in {code(size["name"]), size["barcode"]}}
+    if match_eu and not explicit_matches and entered:
+        # VIP displays EU labels even when the archive and stock use millimetres.
+        explicit_matches = {size["name"] for size in sizes
+                            if "-".join(eu_size(part) for part in size["name"].split("-")) == entered}
     if not explicit and not explicit_matches and entered:
         # Color/spec sometimes contains more than one numeric token. Only a unique
         # configured size may be used and any barcode disagreement stays unknown.
@@ -109,77 +114,98 @@ def _size_from_source(sizes, spec, value, product, *, explicit=False):
 
 
 def _size_sales(connection, inspector, matcher, key, sizes, codes, today):
+    return _size_sales_batch(connection, inspector, matcher, {key: sizes}, today, codes=codes)[key]
+
+
+def _size_sales_batch(connection, inspector, matcher, sizes_by_key, today, *, codes=None):
+    """Read both channels once per brand. Keep dates, VIP deduplication and volumes per SKU."""
+    if not sizes_by_key:
+        return {}
+    brand = next(iter(sizes_by_key))[0]
     sources = ("jst_daily_sales", "vip_daily_sales")
-    empty = {"sales_start": None, "cutoff": None, "sales": {}, "sales_total": 0, "sales_complete": False,
-             "sales_days": 0, "known_volume": 0, "sales_volume": 0}
+    samples = {key: dict(sales_start=None, cutoff=None, sales={}, sales_total=0, sales_complete=False,
+                         sales_days=0, covered_days=0, known_volume=0, sales_volume=0) for key in sizes_by_key}
     if not all(inspector.has_table(name) for name in sources):
-        return empty
+        return samples
+
+    def common_dates(start, end):
+        jst, vip = ({launch_day(d) for d in _sales_dates(connection, name, end, start)} for name in sources)
+        return jst & vip
 
     yesterday = today - timedelta(days=1)
     window = timedelta(days=29)
     first = yesterday - window
-    jst_dates, vip_dates = (set(_sales_dates(connection, table, yesterday, first)) for table in sources)
-    common_days = jst_dates & vip_dates
+    common_days = common_dates(first, yesterday)
     if not common_days:
-        return empty
-
+        return samples
     end = max(common_days)
-    launch = launch_day(matcher.products[key].get("launch_date"))
-    start = max(end - window, launch) if launch else end - window
-    if start > end:
-        return {**empty, "cutoff": end}
-    if start < first:
-        # Late feeds shift the window back. Verify the additional days before using it.
-        earlier_jst, earlier_vip = (
-            set(_sales_dates(connection, table, first - timedelta(days=1), start)) for table in sources
-        )
-        common_days.update(earlier_jst & earlier_vip)
-    days = (end - start).days + 1
-    covered = sum(start <= day <= end for day in common_days) == days
+    if end - window < first:
+        common_days.update(common_dates(end - window, first - timedelta(days=1)))
+    for key, sample in samples.items():
+        launch = launch_day(matcher.products[key].get("launch_date"))
+        start = max(end - window, launch) if launch else end - window
+        sample["cutoff"] = end
+        if start <= end:
+            days = (end - start).days + 1
+            covered = sum(start <= day <= end for day in common_days)
+            sample.update(sales_start=start, sales_days=days, covered_days=covered, sales_complete=covered == days)
+    earliest = min((s["sales_start"] for s in samples.values() if s["sales_start"]), default=None)
+    if not earliest:
+        return samples
     mappings = {}
     if inspector.has_table("product_goods_shop_channel_mappings"):
         mappings = {shop_channel_key(shop): platform_name(channel) for shop, channel in connection.execute(text(
-            "SELECT shop_name, channel FROM product_goods_shop_channel_mappings WHERE brand=:brand"), {"brand": key[0]})}
-    product = matcher.products[key]
-    params = {"start": start, "end": end, "codes": codes}
-    sales = defaultdict(int)
-    total, volume, known = 0, 0, 0
+            "SELECT shop_name, channel FROM product_goods_shop_channel_mappings WHERE brand=:brand"), {"brand": brand})}
+    if codes is None:
+        codes = _indexed_sales_codes(matcher, sizes_by_key, matcher.source_codes(sizes_by_key))
+    params = {"start": earliest, "end": end, "codes": codes}
     vip_days = set()
+
+    def add(day, goods, style, spec, barcode, quantity, *, is_vip, channel=None):
+        key = matcher.resolve(barcode or goods, goods, style)
+        sample = samples.get(key)
+        day = launch_day(day)
+        if not sample or not sample["sales_start"] or day < sample["sales_start"]:
+            return
+        if brand in (WOMEN, EBLAN) and day not in common_days:
+            return
+        if is_vip:
+            vip_days.add((key, day))
+        else:
+            platform = platform_name(channel, mappings)
+            if is_clearance_channel(channel, platform) or (platform == "唯品" and (key, day) in vip_days):
+                return
+        if not quantity:
+            return
+        qty = int(quantity)
+        sample["sales_total"] += qty
+        sample["sales_volume"] += abs(qty)
+        size = _size_from_source(sizes_by_key[key], spec, barcode or goods, matcher.products[key],
+                                 explicit=is_vip, match_eu=is_vip and brand in (WOMEN, EBLAN))
+        if size is not None:
+            sample["sales"][size] = sample["sales"].get(size, 0) + qty
+            sample["known_volume"] += abs(qty)
+
     vip_net = "sum(sales_quantity)"
-    if key[0] == "eblan" and "return_quantity" in {c["name"] for c in inspector.get_columns("vip_daily_sales")}:
+    if brand == EBLAN and "return_quantity" in {c["name"] for c in inspector.get_columns("vip_daily_sales")}:
         vip_net = "sum(coalesce(sales_quantity, 0) - coalesce(return_quantity, 0))"
-    rows = connection.execute(text(f"""SELECT sales_date, goods_code, style_code, size_name, barcode, {vip_net}
+    vip_sql = text(f"""SELECT sales_date, goods_code, style_code, size_name, barcode, {vip_net}
         FROM vip_daily_sales WHERE sales_date BETWEEN :start AND :end
-        AND (goods_code=ANY(:codes) OR style_code=ANY(:codes))
-        GROUP BY sales_date, goods_code, style_code, size_name, barcode"""), params)
-    for day, goods, style, spec, barcode, quantity in rows:
-        if not quantity or matcher.resolve(barcode or goods, goods, style) != key:
-            continue
-        vip_days.add(day)
-        total += int(quantity)
-        volume += abs(int(quantity))
-        if (size := _size_from_source(sizes, spec, barcode or goods, product, explicit=True)) is not None:
-            sales[size] += int(quantity)
-            known += abs(int(quantity))
-    rows = connection.execute(text("""SELECT sales_date, product_code, style_code, color_spec, channel, barcode, sum(net_sales_quantity)
+        AND (goods_code IN :codes OR style_code IN :codes)
+        GROUP BY sales_date, goods_code, style_code, size_name, barcode
+        HAVING {vip_net} <> 0 OR sum(sales_quantity) > 0""").bindparams(bindparam("codes", expanding=True))
+    for row in connection.execute(vip_sql, params):
+        add(*row, is_vip=True)
+    jst_sql = text("""SELECT sales_date, product_code, style_code, color_spec, barcode, sum(net_sales_quantity), channel
         FROM jst_daily_sales WHERE sales_date BETWEEN :start AND :end
-        AND (product_code=ANY(:codes) OR style_code=ANY(:codes))
-        AND coalesce(channel,'') NOT ILIKE '%采购%' AND coalesce(channel,'') NOT ILIKE '%-公司'
-        AND coalesce(channel,'') NOT ILIKE '%VMI%'
-        GROUP BY sales_date, product_code, style_code, color_spec, channel, barcode"""), params)
-    for day, goods, style, spec, channel, barcode, quantity in rows:
-        if not quantity or matcher.resolve(barcode or goods, goods, style) != key:
-            continue
-        platform = platform_name(channel, mappings)
-        if is_clearance_channel(channel, platform) or (platform == "唯品" and day in vip_days):
-            continue
-        total += int(quantity)
-        volume += abs(int(quantity))
-        if (size := _size_from_source(sizes, spec, barcode or goods, product)) is not None:
-            sales[size] += int(quantity)
-            known += abs(int(quantity))
-    return {"sales_start": start, "cutoff": end, "sales": dict(sales), "sales_total": total,
-            "sales_complete": covered, "sales_days": days, "known_volume": known, "sales_volume": volume}
+        AND (product_code IN :codes OR style_code IN :codes)
+        AND coalesce(channel,'') NOT LIKE '%采购%' AND coalesce(channel,'') NOT LIKE '%-公司'
+        AND upper(coalesce(channel,'')) NOT LIKE '%VMI%'
+        GROUP BY sales_date, product_code, style_code, color_spec, channel, barcode
+        HAVING sum(net_sales_quantity) <> 0""").bindparams(bindparam("codes", expanding=True))
+    for day, goods, style, spec, barcode, qty, channel in connection.execute(jst_sql, params):
+        add(day, goods, style, spec, barcode, qty, is_vip=False, channel=channel)
+    return samples
 
 
 def _order_progress(connection, inspector, matcher, brand, groups, today, *, product_id=None, shortlist=None):
@@ -326,33 +352,45 @@ def _order_progress(connection, inspector, matcher, brand, groups, today, *, pro
     return list(orders.values())
 
 
-def _mens_shipments(connection, inspector, matcher, key, sizes, codes, today):
-    """Only indexed, single-style reads. Require the whole year and known sizes."""
+def _mens_shipments(connection, inspector, matcher, keys, groups, today, *, dates=None):
+    """One indexed aggregate for the candidate styles. Never extrapolate missing days."""
+    if not keys:
+        return {}
     first = today.replace(year=today.year - 1, day=28 if (today.month, today.day) == (2, 29) else today.day)
     end = today - timedelta(days=1)
-    if len(_sales_dates(connection, "jst_daily_sales", end, first)) != (today - first).days:
-        return {}, "近一年聚水潭日销有缺日，年度配码待核"
+    if dates is None:
+        dates = _sales_dates(connection, "jst_daily_sales", end, first)
+    days = sum(first <= launch_day(d) <= end for d in dates)
+    sizes = {k: groups.get(matcher.products[k].get("size_range"), []) for k in keys}
+    samples = {k: {"shipped": {s["name"]: 0 for s in sizes[k]}, "shipment_days": days,
+                   "shipment_window": (today - first).days} for k in keys}
+    if not days:
+        return samples
     mappings = {}
     if inspector.has_table("product_goods_shop_channel_mappings"):
         mappings = {shop_channel_key(shop): platform_name(channel) for shop, channel in connection.execute(text(
-            "SELECT shop_name, channel FROM product_goods_shop_channel_mappings WHERE brand=:brand"), {"brand": key[0]})}
-    weights = {s["name"]: 0 for s in sizes}
-    rows = connection.execute(text("""SELECT product_code,style_code,color_spec,barcode,channel,sum(shipped_quantity)
+            "SELECT shop_name, channel FROM product_goods_shop_channel_mappings WHERE brand=:brand"), {"brand": MEN})}
+    codes = _indexed_sales_codes(matcher, keys, matcher.source_codes(keys))
+    statement = text("""SELECT product_code,style_code,color_spec,barcode,channel,sum(shipped_quantity)
         FROM jst_daily_sales WHERE sales_date BETWEEN :first AND :end
-        AND (product_code=ANY(:codes) OR style_code=ANY(:codes)) AND shipped_quantity>0
-        AND coalesce(channel,'') NOT ILIKE '%采购%' AND coalesce(channel,'') NOT ILIKE '%-公司'
-        AND coalesce(channel,'') NOT ILIKE '%VMI%' GROUP BY product_code,style_code,color_spec,barcode,channel"""),
-        {"first": first, "end": end, "codes": codes})
+        AND (product_code IN :codes OR style_code IN :codes) AND shipped_quantity>0
+        AND coalesce(channel,'') NOT LIKE '%采购%' AND coalesce(channel,'') NOT LIKE '%-公司'
+        AND upper(coalesce(channel,'')) NOT LIKE '%VMI%' GROUP BY product_code,style_code,color_spec,barcode,channel
+        """).bindparams(bindparam("codes", expanding=True))
+    rows = connection.execute(statement, {"first": first, "end": end, "codes": codes})
     for goods, style, spec, barcode, channel, qty in rows:
-        if matcher.resolve(barcode or goods, goods, style) != key:
+        key = matcher.resolve(barcode or goods, goods, style)
+        if key not in samples or is_clearance_channel(channel, platform_name(channel, mappings)):
             continue
-        if is_clearance_channel(channel, platform_name(channel, mappings)):
-            continue
-        name = _size_from_source(sizes, spec, barcode or goods, matcher.products[key])
+        name = _size_from_source(sizes[key], spec, barcode or goods, matcher.products[key])
         if name is None:
-            return {}, "发货尺码无法唯一映射"
-        weights[name] += int(qty)
-    return weights, None
+            samples[key]["sample_warning"] = "发货尺码无法唯一映射，请核对商品编码和规格"
+        else:
+            samples[key]["shipped"][name] += int(qty)
+    for sample in samples.values():
+        if sample.get("sample_warning"):
+            sample["shipped"] = {}
+    return samples
 
 
 def arrival_board(connection, repository, brand, today, scope):
@@ -442,7 +480,7 @@ def _allocation_references(connection, inspector, matcher, key, sizes, scope, to
 
 def planning_facts(connection, repository, brand, product_id, today, *, show_orders=True, full=True,
                    include_confirmations=True, season=None, reference_category=None, reference_product_id=None,
-                   style_sku=None, sample_min=30):
+                   style_sku=None, sample_min=30, read_mens_sample=True):
     inspector = inspect(connection)
     matcher, groups = _live_matcher(connection, repository, inspector, allocation=full or not include_confirmations)
     key = (brand, product_id)
@@ -472,7 +510,8 @@ def planning_facts(connection, repository, brand, product_id, today, *, show_ord
     stock_rows, unassigned_stock = 0, False
     if inspector.has_table("jst_full_stock"):
         stock_date = connection.execute(text("SELECT max(sync_date) FROM jst_full_stock")).scalar()
-        negative_check = UNEXPLAINED_NEGATIVE if brand == "smiley" else "0"
+        can_verify_orders = brand == "smiley" or brand in GRADES
+        negative_check = negative_stock_check({c["name"] for c in inspector.get_columns("jst_full_stock")}) if can_verify_orders else "0"
         for goods, style, spec, available, inbound, invalid in connection.execute(text(f"""SELECT product_code, style_code, size,
                 sum(available_qty), sum(purchase_in_transit_qty), {negative_check} FROM jst_full_stock
                 WHERE sync_date=:day AND (product_code=ANY(:codes) OR style_code=ANY(:codes))
@@ -487,7 +526,7 @@ def planning_facts(connection, repository, brand, product_id, today, *, show_ord
             if invalid:
                 unassigned_stock = True
             elif (size and available is not None and available == int(available)
-                  and (available >= 0 or brand == "smiley")
+                  and (available >= 0 or can_verify_orders)
                   and (inbound is None or (inbound >= 0 and inbound == int(inbound)))):
                 stock[size] += int(available)
                 if inbound is not None:
@@ -503,21 +542,20 @@ def planning_facts(connection, repository, brand, product_id, today, *, show_ord
         batch = load_brand(connection, repository, brand, today, 30)
         item = next((i for i in batch["items"] if i["id"] == product_id), None)
         result.update(brand_item=item, grade_end=batch.get("sales_end"))
-        if item and brand == MEN and sizes:
-            shipped, warning = _mens_shipments(connection, inspector, matcher, key, sizes, codes, today)
-            item["brand_metrics"]["shipped"] = shipped
-            result["sample_warning"] = warning
-            if style_sku and sum(shipped.values()) < sample_min:
+        if item and brand == MEN and sizes and read_mens_sample:
+            sample = _mens_shipments(connection, inspector, matcher, [key], groups, today)[key]
+            item["brand_metrics"].update(sample)
+            if style_sku and sum(sample["shipped"].values()) < sample_min:
                 matches = [k for k, row in matcher.products.items() if k != key and k[0] == brand
                            and code(row.get("sku")) == code(style_sku) and row.get("size_range") == group
                            and row.get("product_name") == product.get("product_name") and product.get("product_name")]
                 if len(matches) != 1:
                     return {"reference_error": "请指定同品牌、相同品名与尺码段的唯一参考货号"}
                 ref = matches[0]
-                ref_codes = _indexed_sales_codes(matcher, (ref,), matcher.source_codes((ref,)))
-                sample, error = _mens_shipments(connection, inspector, matcher, ref, sizes, ref_codes, today)
-                item["brand_metrics"]["style_shipped"] = sample
-                result["sample_warning"] = error
+                reference = _mens_shipments(connection, inspector, matcher, [ref], groups, today)[ref]
+                item["brand_metrics"]["style_shipped"] = reference["shipped"]
+                if reference.get("sample_warning"):
+                    item["brand_metrics"]["sample_warning"] = "参考款" + reference["sample_warning"]
     if brand == "smiley":
         references = {"baseline": None, "legacy_baseline": None, "reference": None,
                       "other_colors": [], "related_categories": []}

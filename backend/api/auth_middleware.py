@@ -64,6 +64,10 @@ def required_permission_for_request(
         return "product.view" if method in {"GET", "HEAD"} else "product.manage"
     if path == "/products/barcodes/export":
         return "product.export"
+    if path == "/products/selection/export":
+        if method == "POST" and export_mode == "price":
+            return ("product.export", "product.price_export")
+        return "product.export"
     if path.startswith("/products"):
         if method == "PUT" and re.fullmatch(r"/products/[^/]+/[0-9]+", path):
             return ("product.manage", "product.edit")
@@ -124,7 +128,7 @@ async def auth_middleware(request: Request, call_next):
         return await call_next(request)
     if any(path == public or path.startswith(public + "/") for public in PUBLIC_PATHS):
         return await call_next(request)
-    if path == "/export" and len(request.query_params.getlist("mode")) > 1:
+    if path in {"/export", "/products/selection/export"} and len(request.query_params.getlist("mode")) > 1:
         return JSONResponse({"detail": "导出模式只能指定一次"}, status_code=400)
 
     repository = getattr(request.app.state, "auth_repository", None)

@@ -12,6 +12,7 @@ from sqlalchemy import inspect, select, text
 
 from domain.size_group_schema import SIZE_GROUPS_TABLE, SIZE_GROUP_ITEMS_TABLE
 from domain.brand_grading import EBLAN, GRADES, MEN, WOMEN
+from domain.brand_replenishment import brand_plan, size_sales_metrics
 from storage.brand_replenishment_facts import attach_metrics
 from domain.excluded_skus import not_excluded_sku_condition
 from domain.product_defaults import apply_product_defaults
@@ -25,6 +26,12 @@ UNEXPLAINED_NEGATIVE = """max(CASE WHEN available_qty < 0 AND (
     actual_stock_qty >= 0 AND order_occupy_qty > actual_stock_qty
     AND available_qty = actual_stock_qty - order_occupy_qty
 ) IS NOT TRUE THEN 1 ELSE 0 END)"""
+
+
+def negative_stock_check(columns):
+    if {"actual_stock_qty", "order_occupy_qty"} <= columns:
+        return UNEXPLAINED_NEGATIVE
+    return "max(CASE WHEN available_qty < 0 THEN 1 ELSE 0 END)"
 
 
 def _catalog(connection, repository, brand=None, *, overview=False, inspector=None, allocation=False,
@@ -162,7 +169,7 @@ def smiley_sales(connection, end, launches_by_sku, *, covered=None, single_sku=N
 
 
 def _load(connection, repository, brand, today, window_days, *, overview=False, shared=None,
-          use_aligned_snapshot=False):
+          use_aligned_snapshot=False, allocation_rules=None):
     inspector = inspect(connection)
     products, groups = _catalog(connection, repository, overview=overview, inspector=inspector, display_brand=brand)
     matcher = ArchiveMatcher(products, {name: {size["barcode"] for size in sizes if size["barcode"]} for name, sizes in groups.items()})
@@ -196,12 +203,12 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
     warehouses, warehouse_sizes = defaultdict(Decimal), defaultdict(Decimal)
     branded = brand in GRADES and "gross_quantity" in {
         c["name"] for c in inspector.get_columns("factory_channel_sales_daily_summaries")}
+    stock_columns = {c["name"] for c in inspector.get_columns("jst_full_stock")}
     warehouse_sql = "0"
-    if branded and brand != EBLAN and not historical_stock and "purchase_warehouse_stock_qty" in {
-            c["name"] for c in inspector.get_columns("jst_full_stock")}:
+    if branded and brand != EBLAN and not historical_stock and "purchase_warehouse_stock_qty" in stock_columns:
         warehouse_sql = "sum(purchase_warehouse_stock_qty)"
     seen, size_mismatches, unmatched = set(), defaultdict(lambda: defaultdict(dict)), 0
-    explicit_sizes, unexplained_negative_stock = defaultdict(set), set()
+    explicit_sizes, unexplained_negative_stock, order_holds = defaultdict(set), set(), set()
     size_names, size_barcodes = defaultdict(set), defaultdict(set)
     for group, sizes in groups.items():
         for size in sizes:
@@ -209,11 +216,11 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
             if size["barcode"]:
                 size_names[group, size["barcode"]].add(size["name"])
                 size_barcodes[group, size["barcode"]].add(size["name"])
-    negative_stock_check = UNEXPLAINED_NEGATIVE if overview or brand == "smiley" or branded else "0"
+    negative_sql = negative_stock_check(stock_columns) if overview or brand == "smiley" or branded else "0"
     stock_query = """SELECT product_code, NULL, NULL, available_qty, 0, 0, 0
         FROM jst_daily_stock WHERE stock_date_value = :day""" if historical_stock else f"""SELECT product_code, style_code, size,
         sum(available_qty) AS available, sum(purchase_in_transit_qty) AS transit,
-        {negative_stock_check} AS unexplained_negative, {warehouse_sql}
+        {negative_sql} AS unexplained_negative, {warehouse_sql}
         FROM jst_full_stock WHERE sync_date = :day GROUP BY product_code, style_code, size"""
     rows = connection.execute(text(stock_query).execution_options(yield_per=5000), {"day": stock_date})
     for product_code, style_code, size, available, transit, unexplained_negative, warehouse in rows:
@@ -229,8 +236,12 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
         stocks[identity] += available
         warehouses[identity] += Decimal(str(warehouse or 0))
         transits[identity] += transit
-        if unexplained_negative and (available < 0 or brand == "smiley"):
+        if unexplained_negative and (available < 0 or brand == "smiley" or branded):
             unexplained_negative_stock.add(identity)
+        if (branded or brand == "smiley") and (Decimal(str(warehouse or 0)) < 0 or transit < 0):
+            unexplained_negative_stock.add(identity)
+        if branded and available < 0:
+            order_holds.add(identity)
         group = str(item.get("size_range") or "")
         raw_size = code(size)
         named = size_names.get((group, raw_size)) if raw_size else None
@@ -240,7 +251,7 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
         # Explicit size and rule-based barcode parsing must agree when both resolve.
         matches = named & encoded if named and encoded else named or encoded
         if not matches or len(matches) != 1:
-            if not historical_stock and (available or transit):
+            if not historical_stock and (available or transit or (branded and warehouse)):
                 observation = raw_size or f"无尺码（商品编码 {raw_code or '为空'}）"
                 if not groups.get(group):
                     reason = "未配置可用尺码，聚水潭尺码无法匹配"
@@ -375,8 +386,10 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
                       "size_issues": _stock_size_issues(group, size_mismatches.get(identity, {}))})
         if brand == "smiley":
             items[-1].update(sales_180=windows.get("sales_180"), sales_365=windows.get("sales_365"))
+            if stock_date != today and not overview:
+                items[-1]["size_issues"].append("库存快照非当日，暂停配码")
             if identity in unexplained_negative_stock:
-                items[-1]["size_issues"].append("负可售库存与订单占用不符，请核对库存")
+                items[-1]["size_issues"].append("负可售库存与订单占用不符或采购在途异常，请核对库存")
             if not explicit_sizes[identity] and not items[-1]["size_issues"]:
                 items[-1]["size_issues"].append("缺少可匹配的分码库存明细")
         if branded:
@@ -401,6 +414,34 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
     if branded:
         attach_metrics(connection, inspector, matcher, groups, items, brand, today, end, covered, warehouses,
                        warehouse_sizes, ambiguous, unexplained_negative_stock)
+        candidates = {}
+        for item in items:
+            key = (brand, item["id"])
+            m = item["brand_metrics"]
+            m["order_holds_checked"] = not historical_stock and key in order_holds and key not in unexplained_negative_stock
+            m["stale_stock"] = stock_date != today
+            if (not allocation_rules or m["stale_stock"] or m["issues"] or m.get("stop")
+                    or not item["sizes"] or item["size_issues"]):
+                continue
+            if brand == MEN and (m.get("original") not in ("S", "A", "B") or m["net7"] <= 0):
+                continue
+            if brand_plan(item, rules=allocation_rules, allocate_sizes=False)["suggested_quantity"]:
+                candidates[key] = item
+        if candidates:
+            # One batch per channel in the same snapshot as the stock and velocity figures.
+            from storage.stock_phase_two import _mens_shipments, _size_sales_batch
+
+            if brand == MEN:
+                samples = _mens_shipments(connection, inspector, matcher, list(candidates), groups, today,
+                                          dates=coverage["jst_daily_sales"] if end == today - timedelta(days=1) else None)
+                for key, sample in samples.items():
+                    candidates[key]["brand_metrics"].update(sample)
+            else:
+                sizes = {key: item["sizes"] for key, item in candidates.items()}
+                samples = _size_sales_batch(connection, inspector, matcher, sizes, today)
+                for key, sample in samples.items():
+                    metrics = size_sales_metrics(sample, [s["name"] for s in sizes[key]])
+                    candidates[key]["brand_metrics"].update(metrics)
         base["brand_grades"] = list(GRADES[brand])
         notices = ["品牌规则使用固定销量窗口，沿用聚水潭与唯品按货号、日期去重。试算不创建采购单，也不修改等级或成本。",
                    {WOMEN: "以非清仓毛销量统计出单，含进货仓和已确认在途。核实正价期、活动、断码、退货与特殊起订量后再决定。",
@@ -418,9 +459,11 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
                 for dates in covered.values())) for window in (7, 30)}} if overview else {})}
 
 
-def load_replenishment_facts(repository, brand, *, window_days=30, refresh=False, today=None, overview=False):
+def load_replenishment_facts(repository, brand, *, window_days=30, refresh=False, today=None, overview=False,
+                             allocation_rules=None):
     today = today or datetime.now(timezone(timedelta(hours=8))).date()
-    key = id(repository.engine), brand, today, window_days, overview
+    key = (id(repository.engine), brand, today, window_days, overview,
+           orjson.dumps(allocation_rules, option=orjson.OPT_SORT_KEYS) if allocation_rules else None)
 
     def cached():
         with _lock:
@@ -441,7 +484,7 @@ def load_replenishment_facts(repository, brand, *, window_days=30, refresh=False
         with repository.engine.connect().execution_options(isolation_level="REPEATABLE READ") as connection, connection.begin():
             connection.execute(text("SET TRANSACTION READ ONLY"))
             connection.execute(text("SET LOCAL statement_timeout = '25s'"))
-            result = _load(connection, repository, brand, today, window_days, overview=True) if overview else _load(connection, repository, brand, today, window_days)
+            result = _load(connection, repository, brand, today, window_days, overview=overview, allocation_rules=allocation_rules)
         encoded = compress(orjson.dumps(result), level=1)
         with _lock:
             _cache.pop(key, None)

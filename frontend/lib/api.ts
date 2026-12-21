@@ -1221,10 +1221,11 @@ export function getProductImageRefreshStatus() {
 }
 
 export type ProductExportMode = "with_sizes" | "price"
+export type ProductExportSelection = number[] | { selected_by_brand: Record<string, number[]> }
 
 export function buildProductExportUrl(
   brand: ProductArchiveBrandKey,
-  ids?: number[],
+  selection?: ProductExportSelection,
   mode?: ProductExportMode,
   activityDateStart?: string,
   activityDateEnd?: string,
@@ -1234,8 +1235,9 @@ export function buildProductExportUrl(
   attributes?: { season?: string; productName?: string; supplierName?: string },
 ) {
   const params = new URLSearchParams({ brand })
-  if (brand !== "all" && ids && ids.length > 0) {
-    params.set("ids", ids.join(","))
+  if (Array.isArray(selection) && selection.length > 0) {
+    if (brand === "all") throw new Error("总览导出选中商品需要同时指定品牌和商品 ID")
+    params.set("ids", selection.join(","))
   }
   if (mode) {
     params.set("mode", mode)
@@ -1258,7 +1260,8 @@ export function buildProductExportUrl(
   if (attributes?.season?.trim()) params.set("season", attributes.season.trim())
   if (attributes?.productName?.trim()) params.set("product_name", attributes.productName.trim())
   if (attributes?.supplierName?.trim()) params.set("supplier_name", attributes.supplierName.trim())
-  return `${API_PREFIX}/export?${params.toString()}`
+  const path = selection && !Array.isArray(selection) ? "/products/selection/export" : "/export"
+  return `${API_PREFIX}${path}?${params.toString()}`
 }
 
 export type ProductExportProgress = {
@@ -1313,7 +1316,7 @@ export async function downloadExcelExport(url: string, fallback: string, signal:
 
 export async function downloadProductExport(
   brand: ProductArchiveBrandKey,
-  ids?: number[],
+  selection?: ProductExportSelection,
   mode?: ProductExportMode,
   onProgress?: (progress: ProductExportProgress) => void,
   activityDateStart?: string,
@@ -1325,27 +1328,10 @@ export async function downloadProductExport(
   signal?: AbortSignal,
 ) {
   onProgress?.({ phase: "preparing", loaded: 0, total: null, percent: null })
-  const response = await fetch(
-    buildProductExportUrl(
-      brand,
-      ids,
-      mode,
-      activityDateStart,
-      activityDateEnd,
-      year,
-      query,
-      skuPrefix,
-      attributes,
-    ),
-    {
-      credentials: "include",
-      signal,
-    }
+  const response = await exportProducts(
+    brand, selection, mode, activityDateStart, activityDateEnd, year, query, skuPrefix, attributes, signal,
   )
   signal?.throwIfAborted()
-  if (!response.ok) {
-    throw new ApiError(response.status, await readApiError(response))
-  }
 
   const totalHeader = response.headers.get("content-length")
   const parsedTotal = totalHeader
@@ -1418,7 +1404,7 @@ export async function downloadProductExport(
 
 export async function assertProductExportAllowed(
   brand: ProductArchiveBrandKey,
-  ids?: number[],
+  selection?: ProductExportSelection,
   mode?: ProductExportMode,
   activityDateStart?: string,
   activityDateEnd?: string,
@@ -1431,7 +1417,7 @@ export async function assertProductExportAllowed(
   const response = await fetch(
     buildProductExportUrl(
       brand,
-      ids,
+      Array.isArray(selection) ? selection : undefined,
       mode,
       activityDateStart,
       activityDateEnd,
@@ -1453,7 +1439,7 @@ export async function assertProductExportAllowed(
 
 export function exportProducts(
   brand: ProductArchiveBrandKey,
-  ids?: number[],
+  selection?: ProductExportSelection,
   mode?: ProductExportMode,
   activityDateStart?: string,
   activityDateEnd?: string,
@@ -1461,11 +1447,14 @@ export function exportProducts(
   query?: string,
   skuPrefix?: string,
   attributes?: { season?: string; productName?: string; supplierName?: string },
+  signal?: AbortSignal,
 ) {
+  // Keep cross-page selections out of the URL, including when every matching row is selected.
+  const overviewSelection = Array.isArray(selection) ? undefined : selection
   return fetch(
     buildProductExportUrl(
       brand,
-      ids,
+      selection,
       mode,
       activityDateStart,
       activityDateEnd,
@@ -1476,6 +1465,12 @@ export function exportProducts(
     ),
     {
       credentials: "include",
+      signal,
+      ...(overviewSelection && {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(overviewSelection),
+      }),
     }
   ).then(async (response) => {
     if (!response.ok) {

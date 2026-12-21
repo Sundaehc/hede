@@ -43,6 +43,7 @@ def selection_repository(monkeypatch):
     repository = object.__new__(ProductRepository)
     repository.engine = engine
     repository._table_for_brand = tables.__getitem__
+    repository._product_tables_for_all_brands = lambda: tables
     repository.product_archive_brands = lambda: list(tables)
     repository.is_product_archive_brand = tables.__contains__
     try:
@@ -66,7 +67,7 @@ def test_full_selection_matches_listing_filters_across_every_page(selection_repo
     expected = set()
     for page in range(1, 14):
         if brand == "all":
-            listed = selection_repository.list_all_products(query=list_filters.get("query"), sku_prefix=list_filters.get("sku_prefix"), page=page, page_size=1)
+            listed = selection_repository.list_all_products(query=list_filters.get("query"), sku_prefix=list_filters.get("sku_prefix"), year=list_filters.get("year"), page=page, page_size=1)
         else:
             listed = selection_repository.list_products(brand, query=list_filters.get("query"), sku_prefix=list_filters.get("sku_prefix"), year=list_filters.get("year"), page=page, page_size=1)
         expected.update((item.get("brand", brand), item["id"]) for item in listed["items"])
@@ -128,7 +129,10 @@ def test_large_batch_is_chunked_and_rolls_back_all_chunks_on_error(selection_rep
 def test_selection_endpoint_uses_exact_filters_and_disables_caching():
     repository = SimpleNamespace(is_product_archive_brand=Mock(return_value=True), list_product_targets=Mock(return_value=[{"brand": "new_brand", "id": 7}]))
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(repository=repository)))
-    filters = {"brand": "new_brand", "query": "AA", "sku_prefix": "A", "year": "2026"}
+    filters = {
+        "brand": "new_brand", "query": "AA", "sku_prefix": "A", "year": "2026",
+        "season": "春", "product_name": "单鞋", "supplier_name": "测试鞋厂",
+    }
     response = products.list_product_selection_ids(request, ProductSelectionFilters(**filters))
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"

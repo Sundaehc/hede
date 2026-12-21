@@ -5,7 +5,7 @@ from sqlalchemy import JSON, Column, DateTime, Integer, MetaData, Table, Text, s
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from domain.stock_brand_rules import DEFAULTS, validate
+from domain.stock_brand_rules import DEFAULTS, MEN, validate
 from storage.stock_alert_rules import RuleConflict
 
 
@@ -44,7 +44,11 @@ class StockBrandRuleRepository:
         row = connection.execute(select(BRAND_RULES).where(BRAND_RULES.c.brand == brand)).mappings().one_or_none()
         if row is None:
             return dict(brand=brand, values=validate(brand, DEFAULTS[brand]), version=0, updated_at=None)
-        return dict(brand=brand, values=validate(brand, row["settings"]), version=row["version"],
+        settings = row["settings"]
+        # Older installations have the seven-size templates only. Keep all saved overrides.
+        if brand == MEN and isinstance(settings, dict) and "extended" not in settings:
+            settings = {**settings, "extended": DEFAULTS[MEN]["extended"]}
+        return dict(brand=brand, values=validate(brand, settings), version=row["version"],
                     updated_at=row["updated_at"])
 
     def save(self, *, brand, values, version, user_id):

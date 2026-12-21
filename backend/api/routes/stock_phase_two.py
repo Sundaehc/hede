@@ -17,7 +17,7 @@ from api.routes.stock_alerts import _validate_brand
 from api.routes.stock_alert_tasks import _actor, _manager, _response
 from domain.smiley_replenishment import smiley_plan
 from domain.brand_grading import EBLAN, MEN, WOMEN
-from domain.brand_replenishment import brand_plan, first_order, split_gaps
+from domain.brand_replenishment import brand_plan, first_order, size_sales_metrics, split_gaps
 from domain.stock_phase_two import allocate, choose_weights, forecast, reliable_transit
 from domain.stock_portfolio import replenishment_block
 from storage.stock_alert_tasks import business_today
@@ -68,6 +68,7 @@ def _planning_result(conn, state, brand, product_id, today, need_by, total, camp
     rules = read_brand_rules(getattr(state, "stock_brand_rules", None), brand, connection=conn)
     if brand == MEN:
         references["sample_min"] = rules["sample"]
+        references["read_mens_sample"] = not ((trial or {}).get("first") or (trial or {}).get("template"))
     if brand == WOMEN and (trial or {}).get("minimum") not in (None, rules["minimum"]):
         if not 100 <= trial["minimum"] <= 300:
             raise HTTPException(422, f"同款同色默认{rules['minimum']}双起订，特殊工厂请输入100至300双")
@@ -95,9 +96,8 @@ def _planning_result(conn, state, brand, product_id, today, need_by, total, camp
             block = block or "无可核实的库存或销售记录"
         else:
             m = item["brand_metrics"]
-            if sales_ok and facts["known_volume"] == facts["sales_volume"] and facts["known_volume"] > 0:
-                if brand == EBLAN or (brand == WOMEN and facts["sales_days"] == 30):
-                    m["size_sales"] = {n: max(0, facts["sales"].get(n, 0)) for n in sizes}
+            if brand in (WOMEN, EBLAN):
+                m.update(size_sales_metrics(facts, sizes))
             reference = (facts.get("reference") or {}).get("weights")
             plan = brand_plan(item, rules=rules, total=total, reference=reference, **trial)
             grading.update(grade=plan["grade"], original_grade=plan.get("original_grade"),
@@ -106,8 +106,6 @@ def _planning_result(conn, state, brand, product_id, today, need_by, total, camp
                            rule_notes=plan["rule_notes"], pending_reasons=plan["pending_reasons"],
                            size_details=plan["size_details"], daily_sales=plan["daily_sales"],
                            stock_days=plan["stock_days"], warehouse_stock=plan["warehouse_stock"])
-            if facts.get("sample_warning"):
-                grading["pending_reasons"].append(facts["sample_warning"])
             if not block and not m.get("stop") and not trial.get("exception") and total and trial.get("first"):
                 left = trial.get("remaining")
                 if left is None:
@@ -124,8 +122,11 @@ def _planning_result(conn, state, brand, product_id, today, need_by, total, camp
                     grading.update(replenishment_reason="首单查表参考，未抵扣库存", recommended_total=total,
                                    pending_reasons=["仅供首单备货参考，须人工审核"], rule_notes=[], size_details=[])
             elif not block:
+                grading["allocation_basis"] = plan.get("allocation_basis")
+                grading["requires_verification"] = bool(plan.get("preview_allocation"))
                 weights = {r["name"]: r["ratio"] for r in plan["size_details"]}
-                suggested = plan["allocation"] if facts["stock_ready"] else None
+                if facts["stock_ready"]:
+                    suggested = plan["allocation"] or plan.get("preview_allocation")
                 if not plan["suggested_quantity"]:
                     block = plan["replenishment_reason"]
             if block and (brand != WOMEN or m.get("stop") or block != plan["replenishment_reason"]):
@@ -144,6 +145,7 @@ def _planning_result(conn, state, brand, product_id, today, need_by, total, camp
         basis = "smiley"
         weights = {row["name"]: row["ratio"] for row in plan["size_details"]}
         grading = {"grade": plan["grade"], "grade_end": facts.get("grade_end"), "sales_180": facts.get("sales_180"),
+                   "allocation_basis": plan["allocation_basis"],
                    "sales_365": facts.get("sales_365"), "recommended_total": None if block else plan["suggested_quantity"]}
         if not plan["suggested_quantity"]:
             block = block or plan["replenishment_reason"]
@@ -151,11 +153,16 @@ def _planning_result(conn, state, brand, product_id, today, need_by, total, camp
         if not block:
             grading["replenishment_reason"] = plan["replenishment_reason"]
             if total is None or total == plan["suggested_quantity"]:
-                suggested = {row["name"]: row["suggested_quantity"] for row in plan["size_details"]}
+                suggested = plan["allocation"]
             else:
-                # The forecast above still counts only confirmed, timely arrivals.
-                inventory = {size: facts["stock"].get(size, 0) + facts["source_transit"].get(size, 0) for size in sizes}
-                suggested = allocate(sizes, weights, inventory, total)
+                held = {r["name"]: r.get("order_shortage", 0) for r in plan["size_details"]}
+                remaining = total - sum(held.values())
+                if remaining < 0:
+                    block = f"审核量不足以覆盖订单欠货 {sum(held.values())} 双，请核对调拨或催交"
+                else:
+                    inventory = {size: facts["stock"].get(size, 0) + facts["source_transit"].get(size, 0) for size in sizes}
+                    extra = allocate(sizes, weights, inventory, remaining)
+                    suggested = {size: extra[size] + held.get(size, 0) for size in sizes}
     else:
         weights, basis = choose_weights(sizes, facts["sales"], facts["known_volume"], facts["sales_volume"],
                                         sales_ok, facts["baseline"])
@@ -193,7 +200,7 @@ def item_plan(request: Request, product_id: int, brand: str = Query(min_length=1
               style_sku: str | None = Query(None, min_length=1, max_length=100),
               regular_style: bool = False,
               avg_check: Literal["low", "safe"] | None = None,
-              template: Literal["standard", "cotton"] | None = None,
+              template: Literal["standard", "cotton", "extended"] | None = None,
               first: bool = False, verified: bool = False, exception: bool = False,
               factor: Decimal | None = Query(None, ge=Decimal("0.7"), le=Decimal("1.2")),
               recoverable: int | None = Query(None, ge=0, le=1000000),
@@ -204,6 +211,8 @@ def item_plan(request: Request, product_id: int, brand: str = Query(min_length=1
     user, state = _context(request, brand)
     if first and (brand not in (MEN, EBLAN) or total is None):
         raise HTTPException(422, "千百度男鞋和伊伴首单试算需要填写总量")
+    if template == "extended" and (first or brand != MEN):
+        raise HTTPException(422, "特大码模板仅用于千百度男鞋补单")
     if factor and Decimal(".9") < factor < Decimal("1.1") and factor != 1:
         raise HTTPException(422, "系数可选0.7–0.9、1或1.1–1.2")
     trial = dict(remaining=remaining, minimum=minimum, lead=lead, horizon=horizon, safety=safety, backlog=backlog,

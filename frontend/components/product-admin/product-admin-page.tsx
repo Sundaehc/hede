@@ -507,7 +507,8 @@ export function ProductAdminPage() {
                 prefixValue={skuPrefixInput}
                 skuPrefix={submittedSkuPrefix}
                 isLoading={isLoading}
-                selectedIds={new Set(Array.from(selectedProducts.values(), (target) => target.id))}
+                selectedProducts={selectedProducts}
+                isSelectingAll={isSelectingAll}
                 canExport={canExportProducts}
                 canExportPrices={canExportPrices}
                 canImport={canImportProducts}

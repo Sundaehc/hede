@@ -86,6 +86,21 @@ def mens_gap(daily, stock, shipments, lead, horizon, safety=0, backlog=0):
     return ceil(peak), lost
 
 
+def _size_stock(item, metrics):
+    return {s["name"]: _qty(item["stock_by_size"].get(s["name"])) +
+            metrics.get("warehouse_sizes", {}).get(s["name"], 0) for s in item["sizes"]}
+
+
+def _outstanding_orders(item, metrics, stock):
+    # Only the stock reader can verify a negative against actual stock and order holds.
+    if not metrics.get("order_holds_checked") or item["size_issues"]:
+        return {}
+    sizes = _size_stock(item, metrics)
+    if sum(sizes.values()) != stock or len(sizes) != len(item["sizes"]):
+        return {}
+    return {n: -v for n, v in sizes.items() if v < 0}
+
+
 def _mens(m, stock, transit, p, result, notes, pending, rules):
     if "margin" in p:
         m = {**m, "margin": Decimal(str(p["margin"])) / 100}
@@ -142,9 +157,26 @@ def _mens(m, stock, transit, p, result, notes, pending, rules):
     shipments = _batches(m)
     if shipments:
         notes.append("确认可售日 " + "、".join(f"第{d}天 {shipments[d]}双" for d in sorted(shipments)))
+    # Order holds have already reduced available stock. Carry them separately so
+    # pre-lead lost sales can never erase them, or charge them a second time.
+    outstanding = result.get("order_shortages", {})
+    if outstanding:
+        held = sum(outstanding.values())
+        stock += held
+        for n in outstanding:
+            for day, incoming in sorted(_batches(m, n).items()):
+                if day > lead:
+                    break
+                used = min(incoming, outstanding[n])
+                outstanding[n] -= used
+                shipments[day] -= used
+        notes.append(f"订单占用缺口 {held} 双，抵扣同码确认到货后仍需 {sum(outstanding.values())} 双")
     safety = 0 if horizon == left else p.get("safety", 0)
-    backlog = p.get("backlog", 0)
+    reserved = sum(outstanding.values())
+    backlog = p.get("backlog", 0) + reserved
     gap, lost = mens_gap(daily, stock, shipments, lead, horizon, safety, backlog)
+    # Stock in a different size cannot fulfil an existing order.
+    gap = max(gap, reserved)
     result["gap"] = gap
     if lost:
         next_day = min((day for day in shipments if day > lost[0] and shipments[day]), default=None)
@@ -162,7 +194,7 @@ def _mens(m, stock, transit, p, result, notes, pending, rules):
         for day in range(1, lead):
             capacity = max(0, capacity + shipments.get(day, 0) - daily)
         room = daily * (left - lead + 1) + backlog - capacity - sum(v for d, v in shipments.items() if lead <= d <= left)
-        if batch > ceil(room):
+        if batch > max(ceil(room), reserved):
             pending.append("季末前无法消化起订量或整箱量")
             return 0, "季末暂缓"
     else:
@@ -268,46 +300,110 @@ def _eblan(m, stock, transit, p, result, notes, pending, rules):
     return batch, f"{rules['lead']}天交期+{rules['safety']}天安全库存，扣可用与采购在途" if batch else "采购在途已覆盖"
 
 
+def _mens_weights(names, m, p, rules, notes, pending):
+    template = p.get("template")
+    if template in ("standard", "cotton", "extended"):
+        weights = _template(names, 38, rules[template])
+        label = {"standard": "标准", "cotton": "棉鞋", "extended": "特大码"}[template]
+        if not weights:
+            pending.append(f"{label}模板与实际尺码段不一致，请重新选择")
+        return weights, f"指定{label}补单模板"
+    weights = m.get("shipped", {})
+    source = "本款发货"
+    if sum(weights.values()) < rules["sample"] and m.get("style_shipped"):
+        weights, source = m["style_shipped"], "参考款发货"
+    if m.get("sample_warning"):
+        pending.append(m["sample_warning"])
+    volume = sum(weights.values())
+    if volume < rules["sample"]:
+        if "shipped" in m and not m.get("sample_warning"):
+            pending.append(f"{source} {volume} 双，未达 {rules['sample']} 双，请指定参考货号或匹配的补单模板")
+        return {}, ""
+    days = m.get("shipment_days")
+    basis = f"{source} {volume} 双"
+    if days is not None:
+        basis += f" · 覆盖 {days} 天"
+        if days < m["shipment_window"]:
+            notes.append(f"聚水潭近一年缺 {m['shipment_window'] - days} 天，按有记录日期的实际发货配码")
+    empty = [n for n in names if weights.get(n) == 0]
+    if empty:
+        notes.append(f"{'、'.join(empty)} 码无有效发货，请核对是否应售")
+    return weights, basis
+
+
+def size_sales_metrics(sample, names):
+    """Keep only the matching size weights and coverage for the planning snapshot."""
+    days = sample.get("covered_days", sample["sales_days"] if sample["sales_complete"] else 0)
+    if not days or not sample["sales_volume"]:
+        return {"size_sales_issue": "近30天没有可用的分码净销样本"}
+    if sample["known_volume"] != sample["sales_volume"]:
+        return {"size_sales_issue": "分码销量无法全部匹配，请核对商品编码和尺码"}
+    weights = {n: max(0, sample["sales"].get(n, 0)) for n in names}
+    if not any(weights.values()):
+        return {"size_sales_issue": "各码净销均不大于零"}
+    return {"size_sales": weights, "size_sales_days": days, "size_sales_window": sample["sales_days"]}
+
+
+def _recent_weights(brand, names, m, p, rules, notes, pending):
+    if brand == WOMEN and p.get("reference") is not None:
+        if not p["reference"]:
+            pending.append("指定参考款的分码样本不足，请改选参考或核对数据")
+        return p["reference"], "指定参考配比"
+    weights = m.get("size_sales", {})
+    volume = sum(weights.values())
+    if volume >= rules.get("size_min", 1):
+        days = m.get("size_sales_days", 30)
+        if days < m.get("size_sales_window", days):
+            notes.append(f"近30天日销有缺日，按两渠道共同覆盖的 {days} 天预配，请核实样本")
+        return weights, f"本款分码净销 · {days} 天 · 正净销 {volume} 双"
+    issue = m.get("size_sales_issue") or "分码净销样本不足"
+    if brand == EBLAN:
+        template = first_order(brand, names, m["style"], None, rules=rules)
+        if template:
+            notes.append(f"{issue}，按品类模板预配，请核对款式及尺码段")
+            return template, "品类模板 · 优先补齐 36–38 码"
+        pending.append(f"{issue}，品类模板无法匹配当前尺码段或款式")
+    else:
+        pending.append(f"{issue}，需至少 {rules['size_min']} 双，可指定参考配比")
+    return {}, ""
+
+
 def _distribute(item, m, p, result, notes, pending, total, rules):
     brand, daily = item["brand"], result.get("daily", 0)
     names = [s["name"] for s in item["sizes"]]
     if not names or item["size_issues"] or len(set(names)) != len(names):
         pending.extend(item["size_issues"] or ["尺码组待核"])
         return
-    stock = {n: _qty(item["stock_by_size"].get(n)) + m.get("warehouse_sizes", {}).get(n, 0) for n in names}
-    if sum(stock.values()) != result["warehouse_stock"] or min(stock.values()) < 0:
+    stock = _size_stock(item, m)
+    if sum(stock.values()) != result["warehouse_stock"] or (min(stock.values()) < 0 and not result.get("order_shortages")):
         pending.append("分码与整款在仓不一致或出现负库存")
+        return
+    if m.get("stale_stock"):
+        pending.append("库存快照非当日，暂停配码")
         return
     if brand == MEN:
         names.sort(key=lambda n: (int(n) if n.isdigit() else 10000, n))
-        weights = m.get("shipped", {})
-        basis = "同色近一年发货"
-        if sum(weights.values()) < rules["sample"]:
-            weights = m.get("style_shipped", {})
-            basis = "同主款同尺码段近一年发货"
-        if sum(weights.values()) < rules["sample"]:
-            weights = _template(names, 38, rules[p["template"]] if p.get("template") in ("cotton", "standard") else [])
-            basis = "人工指定补单模板"
+        weights, basis = _mens_weights(names, m, p, rules, notes, pending)
     else:
-        weights = m.get("size_sales", {})
-        basis = "近30天分码实销，需复核活动及断码日"
-        if brand == WOMEN and p.get("reference"):
-            weights, basis = p["reference"], "人工指定参考款，需核对同楦型同类"
-        elif brand == WOMEN and sum(weights.values()) < rules["size_min"]:
-            weights = {}
-        if brand == EBLAN and not weights:
-            weights = first_order(brand, names, m["style"], total, rules=rules)
-            basis = "品类首单比例参考，复核退换及实销"
-    if not weights or set(weights) != set(names) or min(weights.values()) < 0 or not sum(weights.values()):
+        if brand == EBLAN and sum(_qty(item["transit_by_size"].get(n)) for n in names) != _qty(item["purchase_in_transit"]):
+            pending.append("分码采购在途与整款在途不一致")
+            return
+        weights, basis = _recent_weights(brand, names, m, p, rules, notes, pending)
+    if not weights:
+        return
+    if set(weights) != set(names) or min(weights.values()) < 0 or not sum(weights.values()):
         if total:
             pending.append("配码待确认，核实尺码段及有效分码样本")
         return
-    if brand == WOMEN and total and not p.get("verified"):
-        pending.append("请核实齐码销售日及活动后再配码")
-    if brand == MEN and total and not p.get("total"):
-        pending.append("先输入采购审核总量再配码")
+    unverified = brand == WOMEN and not p.get("verified")
+    if unverified and total:
+        pending.append("仅供预配，请核实正常齐码销售日、活动和断码影响")
+    result["allocation_basis"] = basis
+    if total and not p.get("total"):
+        notes.append("按整款建议量预配，采购审核后按审核量重算")
     notes.append(basis)
     volume = sum(weights.values())
+    outstanding = result["order_shortages"] if brand == MEN else {}
     inventory, rows = {}, []
     for name in names:
         shipments = _batches(m, name)
@@ -316,7 +412,9 @@ def _distribute(item, m, p, result, notes, pending, total, rules):
         transit = (_qty(item["transit_by_size"].get(name)) if brand == EBLAN
                    else sum(v for day, v in shipments.items() if brand != MEN or day <= lead))
         before = stock[name] + transit
-        inventory[name] = max(0, before - demand * (lead - 1)) if brand == MEN else before
+        if brand != MEN and before < 0:
+            outstanding[name] = -before
+        inventory[name] = max(0, before - demand * (lead - 1)) if brand == MEN else max(0, before)
         risk_demand = result.get("risk_daily", daily) * weights[name] / volume
         supply, deficit = stock[name], -1
         for day in sorted(d for d in shipments if d <= lead):
@@ -328,9 +426,16 @@ def _distribute(item, m, p, result, notes, pending, total, rules):
                      "stock_days": f"{float(stock[name] / demand):.1f}" if demand else None,
                      "at_risk": risk_demand > 0 and deficit >= 0, "shortage": ceil(max(0, deficit)),
                      "suggested_quantity": 0})
+        if outstanding.get(name):
+            rows[-1]["order_shortage"] = outstanding[name]
     result["size_details"] = rows
-    if not total or (brand == WOMEN and not p.get("verified")) or (brand == MEN and not p.get("total")):
+    if not total:
         return
+    reserved = sum(outstanding.values())
+    if reserved > total:
+        pending.append(f"补量不足以覆盖订单占用缺口 {reserved} 双，请核对调拨或催交")
+        return
+    missing = []
     if brand == EBLAN:
         core = [n for n in names if eu_size(n) in ("36", "37", "38")]
         if len(set(map(eu_size, core))) != 3 or m.get("core") is None:
@@ -338,25 +443,25 @@ def _distribute(item, m, p, result, notes, pending, total, rules):
             return
         # With three core sizes even the B floor of 80% requires all three.
         missing = [n for n in core if inventory[n] < 1]
-        if len(missing) > total:
+        if len(missing) > total - reserved:
             pending.append("补量不足以补齐核心码，先核实调拨")
             return
-        seeded = {n: v + int(n in missing) for n, v in inventory.items()}
-        split = split_gaps(names, weights, seeded, total - len(missing))
-        split = {n: split.get(n, 0) + int(n in missing) for n in names}
-    else:
-        split = split_gaps(names, weights, inventory, total)
+    seeded = {n: v + int(n in missing) for n, v in inventory.items()}
+    extra = split_gaps(names, weights, seeded, total - reserved - len(missing))
+    split = {n: outstanding.get(n, 0) + int(n in missing) + extra.get(n, 0) for n in names}
+    after = sum(inventory.values()) + total - reserved
     for row in rows:
         n = row["name"]
         row["suggested_quantity"] = split.get(n, 0)
-        diff = inventory[n] + split.get(n, 0) - (sum(inventory.values()) + total) * weights[n] / volume
+        usable = inventory[n] + split.get(n, 0) - outstanding.get(n, 0)
+        diff = usable - after * weights[n] / volume
         if abs(diff) >= 1:
             row["variance"] = round(float(diff), 1)
     if sum(split.values()) == total:
-        result["allocation"] = split
+        result["preview_allocation" if unverified else "allocation"] = split
 
 
-def brand_plan(item, *, rules=None, **params):
+def brand_plan(item, *, rules=None, allocate_sizes=True, **params):
     m, brand = item["brand_metrics"], item["brand"]
     rules = rules or DEFAULTS[brand]
     p = {k: v for k, v in params.items() if v is not None}
@@ -366,8 +471,10 @@ def brand_plan(item, *, rules=None, **params):
     result = {"grade": "待核对", "size_details": [], "pending_reasons": pending, "rule_notes": notes,
               "lead_days": None, "cover_days": None, "warehouse_stock": stock, "original_grade": m.get("original"),
               "confirmed_transit": sum(_batches(m).values()), "allocation": None}
-    if pending or stock < 0 or transit < 0:
-        pending.extend(["核对库存异常"] if stock < 0 or transit < 0 else [])
+    result["order_shortages"] = _outstanding_orders(item, m, stock)
+    invalid_stock = (stock < 0 and not result.get("order_shortages")) or transit < 0
+    if pending or invalid_stock:
+        pending.extend(["核对库存异常"] if invalid_stock else [])
         qty, reason = None, "数据待核对"
     else:
         qty, reason = {MEN: _mens, WOMEN: _womens, EBLAN: _eblan}[brand](m, stock, transit, p, result, notes, pending, rules)
@@ -380,14 +487,19 @@ def brand_plan(item, *, rules=None, **params):
         pending.append("在途未全部确认，未确认部分未抵扣")
     if qty and not item.get("supplier"):
         pending.append("请核实供应商")
-    if qty or (brand == WOMEN and result.get("daily") and not m.get("stop")):
-        approved = p.get("total") if brand == MEN else None
-        if approved and (approved < p.get("minimum", rules["minimum"]) or approved % p.get("box", rules["box"]) or approved > qty):
-            pending.append("审核量须满足起订、箱规且不超过本次建议")
+    if allocate_sizes and (qty or (brand == WOMEN and result.get("daily") and not m.get("stop"))):
+        approved = p.get("total") if not p.get("first") else None
+        if approved and (not qty or approved > qty):
+            pending.append("审核量不能超过本次建议量")
+        elif approved and brand in (WOMEN, MEN) and approved < p.get("minimum", rules["minimum"]):
+            pending.append("审核量不能低于本款起订量")
+        elif approved and brand == MEN and approved % p.get("box", rules["box"]):
+            pending.append("审核量须符合箱规")
         else:
             _distribute(item, m, p, result, notes, pending, approved or qty, rules)
     daily, before = result.pop("daily", None), result.pop("turnover_stock", stock)
     result.pop("risk_daily", None)
+    result.pop("order_shortages", None)
     return {**result, "daily_sales": f"{float(daily):.2f}" if daily is not None else None,
             "stock_days": f"{float(before / daily):.1f}" if daily and daily > 0 else None,
             "suggested_quantity": qty, "replenishment_reason": reason}

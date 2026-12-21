@@ -18,6 +18,64 @@ vi.mock("@/components/auth/auth-provider", () => ({
 
 afterEach(cleanup)
 
+test("男鞋预配可在审核后改用特大码模板，逐码合计须与审核量一致", async () => {
+  const sizes = Array.from({ length: 10 }, (_, i) => String(240 + i * 5))
+  const bySize = (values: number[]) =>
+    Object.fromEntries(sizes.map((size, i) => [size, values[i]]))
+  const plan = {
+    ...examplePlan(),
+    basis: "brand",
+    sizes,
+    recommended_total: 155,
+    sales_complete: false,
+    weights: bySize([43, 95, 209, 247, 273, 170, 98, 0, 0, 0]),
+    suggested: bySize([0, 13, 30, 35, 39, 24, 14, 0, 0, 0]),
+    allocation_basis: "本款发货 1135 双 · 覆盖 354 天",
+  }
+  getPlan.mockResolvedValueOnce(plan).mockResolvedValueOnce({
+    ...plan,
+    total: 100,
+    weights: bySize([9, 16, 27, 32, 33, 20, 11, 5, 4, 3]),
+    suggested: bySize([6, 10, 17, 20, 21, 12, 7, 3, 2, 2]),
+    allocation_basis: "指定特大码补单模板",
+  })
+  render(
+    <StockPlanningPanel brand="cbanner_mens" productId={1} manager={false} />
+  )
+  expect(await screen.findByText(plan.allocation_basis)).toBeVisible()
+  expect(screen.getByText(/按整款建议量预配/)).toBeVisible()
+  expect(screen.getByText(/配码合计 155 \/ 155 双/)).toBeVisible()
+  expect(screen.getByLabelText("补单 285 码")).toHaveValue(0)
+  expect(screen.getByRole("button", { name: "复制配码" })).toBeDisabled()
+  fireEvent.change(screen.getByLabelText("采购审核量（双）"), {
+    target: { value: "100" },
+  })
+  const template = screen.getByRole("combobox", { name: "补单配码模板" })
+  expect(
+    within(template).queryByRole("option", { name: /标准/ })
+  ).not.toBeInTheDocument()
+  fireEvent.change(template, { target: { value: "extended" } })
+  fireEvent.click(screen.getByRole("button", { name: "生成配码" }))
+  expect(await screen.findByText("指定特大码补单模板")).toBeVisible()
+  expect(getPlan).toHaveBeenLastCalledWith(
+    "cbanner_mens",
+    1,
+    expect.objectContaining({ total: 100, template: "extended" }),
+    expect.any(AbortSignal)
+  )
+  expect(screen.getByText(/配码合计 100 \/ 100 双/)).toBeVisible()
+  const copy = screen.getByRole("button", { name: "复制配码" })
+  expect(copy).toBeEnabled()
+  fireEvent.change(screen.getByLabelText("补单 285 码"), {
+    target: { value: "3" },
+  })
+  expect(copy).toBeDisabled()
+  fireEvent.change(screen.getByLabelText("补单 280 码"), {
+    target: { value: "1" },
+  })
+  expect(copy).toBeEnabled()
+})
+
 test("首次加载失败后重试成功，不把初始结果标为过期", async () => {
   getPlan
     .mockRejectedValueOnce(new Error("加载失败"))
@@ -61,11 +119,13 @@ test("修改参数后提示旧结果，重新试算完成后允许复制最新�
     ...examplePlan(),
     basis: "brand",
     recommended_total: 60,
+    total: 60,
     suggested: { "36": 25, "37": 35 },
   }
   getPlan.mockResolvedValueOnce(plan).mockResolvedValueOnce({
     ...plan,
     recommended_total: 100,
+    total: 100,
     suggested: { "36": 42, "37": 58 },
   })
   render(
@@ -78,29 +138,40 @@ test("修改参数后提示旧结果，重新试算完成后允许复制最新�
   })
   expect(screen.getByText(/当前仍显示上次结果/)).toBeVisible()
   expect(copy).toBeDisabled()
-  fireEvent.click(screen.getByRole("button", { name: "试算需求" }))
+  fireEvent.change(screen.getByLabelText("采购审核量（双）"), {
+    target: { value: "100" },
+  })
+  fireEvent.click(screen.getByLabelText("已核实样本为正常齐码销售日"))
+  fireEvent.click(screen.getByRole("button", { name: "生成配码" }))
   expect(await screen.findByText(/配码合计 100 \/ 100 双/)).toBeVisible()
   expect(screen.queryByText(/当前仍显示上次结果/)).not.toBeInTheDocument()
   expect(screen.getByRole("button", { name: "复制配码" })).toBeEnabled()
 })
 
-test("女鞋按整款试算，正价期和齐码核实参数只发给试算接口", async () => {
+test("女鞋核实样本和审核量后才能调整并复制", async () => {
   const model = {
     ...examplePlan(),
     basis: "brand",
     grade: "一般",
-    recommended_total: 60,
+    recommended_total: 80,
+    requires_verification: true,
+    suggested: { "36": 30, "37": 50 },
     rule_notes: ["整款缺口 25 双"],
     pending_reasons: ["核对在途"],
   }
   getPlan.mockResolvedValueOnce(model).mockResolvedValueOnce({
     ...model,
+    total: 60,
+    requires_verification: false,
     suggested: { "36": 25, "37": 35 },
     weights: { "36": 10, "37": 15 },
   })
   render(
     <StockPlanningPanel brand="cbanner_womens" productId={1} manager={false} />
   )
+  expect(await screen.findByText(/配码合计 80 \/ 80 双/)).toBeVisible()
+  expect(screen.getByRole("button", { name: "复制配码" })).toBeDisabled()
+  expect(screen.getByLabelText("补单 36 码")).toBeDisabled()
   fireEvent.change(await screen.findByLabelText("剩余正价天数"), {
     target: { value: "35" },
   })
@@ -108,20 +179,66 @@ test("女鞋按整款试算，正价期和齐码核实参数只发给试算接�
     target: { value: "60" },
   })
   fireEvent.click(screen.getByLabelText("已核实样本为正常齐码销售日"))
-  expect(screen.queryByLabelText("补单总量（双）")).not.toBeInTheDocument()
-  fireEvent.click(screen.getByRole("button", { name: "试算需求" }))
+  fireEvent.change(screen.getByLabelText("采购审核量（双）"), {
+    target: { value: "60" },
+  })
+  fireEvent.click(screen.getByRole("button", { name: "生成配码" }))
   expect(await screen.findByText(/配码合计 60 \/ 60 双/)).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "复制配码" })).toBeEnabled()
   expect(getPlan).toHaveBeenLastCalledWith(
     "cbanner_womens",
     1,
     expect.objectContaining({
       remaining: 35,
       minimum: 60,
+      total: 60,
       verified: true,
     }),
     expect.any(AbortSignal)
   )
 })
+
+test.each(["smiley", "eblan"])(
+  "%s 按审核量重算，合计不符禁止复制",
+  async (brand) => {
+    const plan = {
+      ...examplePlan(),
+      basis: brand === "smiley" ? "smiley" : "brand",
+      recommended_total: 50,
+      suggested: { "36": 20, "37": 30 },
+      weights: { "36": 21, "37": 26 },
+    }
+    getPlan.mockResolvedValueOnce(plan).mockResolvedValueOnce({
+      ...plan,
+      total: 40,
+      suggested: { "36": 18, "37": 22 },
+    })
+    render(<StockPlanningPanel brand={brand} productId={1} manager={false} />)
+    expect(await screen.findByText(/配码合计 50 \/ 50 双/)).toBeVisible()
+    const copy = screen.getByRole("button", { name: "复制配码" })
+    expect(copy).toBeDisabled()
+    fireEvent.change(screen.getByLabelText("采购审核量（双）"), {
+      target: { value: "40" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "生成配码" }))
+    expect(await screen.findByText(/配码合计 40 \/ 40 双/)).toBeVisible()
+    expect(getPlan).toHaveBeenLastCalledWith(
+      brand,
+      1,
+      expect.objectContaining({ total: 40 }),
+      expect.any(AbortSignal)
+    )
+    expect(copy).toBeEnabled()
+    fireEvent.change(screen.getByLabelText("补单 36 码"), {
+      target: { value: "19" },
+    })
+    expect(copy).toBeDisabled()
+    fireEvent.change(screen.getByLabelText("补单 37 码"), {
+      target: { value: "21" },
+    })
+    expect(copy).toBeEnabled()
+  }
+)
 
 function examplePlan(): StockPlan {
   return {

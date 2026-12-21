@@ -9,6 +9,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from datetime import date as date_type
 from datetime import datetime, time, timedelta
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, Response, UploadFile
@@ -19,6 +20,7 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, desc, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -85,6 +87,13 @@ CBANNER_WOMENS_ONLY_EXPORT_COLUMNS = {
 CN_TO_FIELD = {cn: en for cn, en in COLUMN_ALIASES.items() if en in EXPORT_COLUMNS}
 CN_TO_FIELD.update({label: PRODUCT_MARKET_PRICE_FIELD.name for label in PRODUCT_MARKET_PRICE_FIELD.all_labels})
 CN_TO_FIELD.update({label: field for field, (_, label) in NI_COST_FIELDS.items()})
+PRODUCT_IMPORT_DATE_FIELDS = ("first_order_time", "launch_date")
+PRODUCT_IMPORT_DATE_EXAMPLES = "2026-12-21、2026/12/21 或 2026年12月21日"
+PRODUCT_IMPORT_DATE_PATTERN = re.compile(
+    r"20\d{2}(?:-\d{1,2}-\d{1,2}|/\d{1,2}/\d{1,2}|年\d{1,2}月\d{1,2}日)"
+    r"(?:[ T](?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?)?",
+    re.ASCII,
+)
 SIZE_EXPORT_MODE = "with_sizes"
 PRICE_EXPORT_MODE = "price"
 PRICE_EXPORT_HEADERS = ["货号", "商品全名", "主供应商", "预设售价", "工厂货号"]
@@ -319,9 +328,33 @@ def _overview_export_columns(include_cost: bool) -> list[str]:
     return columns
 
 
+ProductExportId = Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]
+
+
+class OverviewExportSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    selected_by_brand: dict[str, Annotated[set[ProductExportId], Field(min_length=1)]] = Field(min_length=1)
+
+
+def _export_brand_scopes(repository, brands, selected_by_brand: dict[str, set[int]] | None):
+    for brand in brands:
+        if selected_by_brand is not None and brand not in selected_by_brand:
+            continue
+        table = repository._table_for_brand(brand)
+        conditions = _active_product_export_conditions(table)
+        if selected_by_brand is None:
+            yield brand, table, conditions
+            continue
+        # Bound SQL parameters for large selections and preserve descending ID order across batches.
+        ids = sorted(selected_by_brand[brand], reverse=True)
+        for offset in range(0, len(ids), LOOKUP_CHUNK_SIZE):
+            yield brand, table, [*conditions, table.c.id.in_(ids[offset:offset + LOOKUP_CHUNK_SIZE])]
+
+
 def _iter_all_export_rows(
     repository,
     *,
+    selected_by_brand: dict[str, set[int]] | None = None,
     activity_date_start: date_type | None = None,
     activity_date_end: date_type | None = None,
     year: str | None = None,
@@ -333,9 +366,7 @@ def _iter_all_export_rows(
     include_cost: bool = True,
 ) -> Iterator[tuple[str, list[object]]]:
     export_columns = _overview_export_columns(include_cost)
-    for brand in repository.product_archive_brands():
-        table = repository._table_for_brand(brand)
-        conditions = _active_product_export_conditions(table)
+    for brand, table, conditions in _export_brand_scopes(repository, repository.product_archive_brands(), selected_by_brand):
         conditions.extend(_product_attribute_conditions(table, season=season, product_name=product_name, supplier_name=supplier_name))
         if activity_date_start:
             conditions.append(_activity_date_export_condition(table, activity_date_start, activity_date_end))
@@ -474,6 +505,11 @@ def _build_product_import_template() -> io.BytesIO:
     instructions.append(["市场价", "选填（仅笑脸/NI）", "支持市场价、吊牌价或 market_price 列名；非负且不超过99999999.99，最多2位小数；空白保留原值，其他品牌忽略此列", "299.00"])
     instructions.append(["女码出货价 / 男码出货价", "选填（仅 NI）", "分别填金额，最多两位小数；更新时空白保留原价。填写任一栏时，工厂出货价一栏请留空。", "178.00 / 190.00"])
     instructions.append(["跟高/后跟高", "分别填写", "跟高与后跟高是两个独立字段；后跟高仅在千百度女鞋档案中展示和导出", "中跟 / 5cm"])
+    instructions.append([
+        "首单时间 / 上市时间", "选填",
+        f"可用 Excel 日期或填写 {PRODUCT_IMPORT_DATE_EXAMPLES}。更新时留空保留原日期。",
+        "2026年12月21日",
+    ])
     instructions.append(["其他空白单元格", "按需填写", "更新已有商品时，留空的选填单元格会保留档案中的原值", ""])
     instructions.append(["图片", "无需填写", "图片不通过模板导入，系统按货号或原始货号从品牌图片目录自动匹配", ""])
     instructions.append(["导入结果", "整批校验", "任意一行校验失败时整份文件不写入，请根据错误行修正后重新导入", ""])
@@ -497,6 +533,7 @@ def _export_all_products(
     request: Request,
     repository,
     *,
+    selected_by_brand: dict[str, set[int]] | None = None,
     activity_date_start: date_type | None = None,
     activity_date_end: date_type | None = None,
     year: str | None = None,
@@ -532,6 +569,7 @@ def _export_all_products(
     row_count = 1
     for brand, values in _iter_all_export_rows(
         repository,
+        selected_by_brand=selected_by_brand,
         activity_date_start=activity_date_start,
         activity_date_end=activity_date_end,
         year=year,
@@ -571,6 +609,7 @@ def _export_all_products(
         after_data={
             "brand": "all",
             "brand_label": export_label,
+            "selected_count": sum(map(len, selected_by_brand.values())) if selected_by_brand is not None else None,
             "activity_date_start": activity_date_start.isoformat() if activity_date_start else None,
             "activity_date_end": activity_date_end.isoformat() if activity_date_end else None,
             "query": query or None,
@@ -1212,6 +1251,7 @@ def _export_product_prices(
     brand: str,
     ids: str | None,
     *,
+    selected_by_brand: dict[str, set[int]] | None = None,
     activity_date_start: date_type | None = None,
     activity_date_end: date_type | None = None,
     year: str | None = None,
@@ -1235,9 +1275,7 @@ def _export_product_prices(
     brands = repository.product_archive_brands() if brand == "all" else [brand]
     selected_ids = _parse_id_list(ids) if brand != "all" and not activity_date_start else []
     exported_rows = 0
-    for archive_brand in brands:
-        table = repository._table_for_brand(archive_brand)
-        conditions = _active_product_export_conditions(table)
+    for archive_brand, table, conditions in _export_brand_scopes(repository, brands, selected_by_brand):
         conditions.extend(_product_attribute_conditions(table, season=season, product_name=product_name, supplier_name=supplier_name))
         if selected_ids:
             conditions.append(table.c.id.in_(selected_ids))
@@ -1306,6 +1344,7 @@ def _export_product_prices(
             "brand": brand,
             "mode": PRICE_EXPORT_MODE,
             "ids": selected_ids or None,
+            "selected_count": sum(map(len, selected_by_brand.values())) if selected_by_brand is not None else None,
             "year": year,
             "query": query,
             "sku_prefix": sku_prefix,
@@ -1316,6 +1355,23 @@ def _export_product_prices(
         },
     )
     return _excel_streaming_response(buffer, filename)
+
+
+@router.post("/products/selection/export")
+def export_overview_selection(
+    request: Request,
+    selection: OverviewExportSelection,
+    brand: Literal["all"] = Query(...),
+    mode: Literal["price"] | None = Query(None),
+):
+    repository = request.app.state.repository
+    _validate_product_price_export_access(request, mode)
+    selected = selection.selected_by_brand
+    if not selected.keys() <= set(repository.product_archive_brands()):
+        raise HTTPException(status_code=400, detail="勾选的商品包含无效品牌，请刷新后重新选择")
+    if mode == PRICE_EXPORT_MODE:
+        return _export_product_prices(request, repository, brand, None, selected_by_brand=selected)
+    return _export_all_products(request, repository, selected_by_brand=selected)
 
 
 @router.get("/export")
@@ -1347,6 +1403,8 @@ def export_products(
         activity_date_end=activity_date_end,
         today_only=today_only,
     )
+    if brand == "all" and ids is not None and not export_date_start:
+        raise HTTPException(status_code=400, detail="总览导出选中商品需要同时指定品牌和商品 ID")
     export_year = year.strip() if year and not export_date_start else None
     export_query = query.strip() if query and not export_date_start else None
     export_sku_prefix = sku_prefix.strip() if sku_prefix and not export_date_start else None
@@ -1573,6 +1631,21 @@ def _load_import_auxiliary_options(repository, scope: str) -> defaultdict[str, s
     return options
 
 
+def _product_import_date_error(field: str, value: object) -> str | None:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    text = str(value).strip()
+    label = EXPORT_LABELS[field]
+    # The legacy normalizer extracts dates from arbitrary text. Check the entire cell first.
+    if not PRODUCT_IMPORT_DATE_PATTERN.fullmatch(text):
+        return f"{label}“{text}”日期格式不正确"
+    try:
+        date_type.fromisoformat(str(normalize_admin_field(field, value)))
+    except ValueError:
+        return f"{label}“{text}”不是有效日期，请核对年月日"
+    return None
+
+
 def _validate_product_import_rows(
     repository, iterator, headers: list[str], aliases: dict[str, str], *, brand: str, sheet_name: str,
 ) -> None:
@@ -1585,8 +1658,13 @@ def _validate_product_import_rows(
     scope_label = AUXILIARY_ATTRIBUTE_SCOPE_LABELS[scope]
     fields_to_validate = {"sku", "original_sku", "color", "color_code", *auxiliary_fields.values()}
     relevant_headers = {header: aliases[header] for header in headers if aliases.get(header) in fields_to_validate}
+    date_columns = [
+        (index, aliases[header]) for index, header in enumerate(headers)
+        if aliases.get(header) in PRODUCT_IMPORT_DATE_FIELDS
+    ]
     allowed_values = None
     has_auxiliary_errors = False
+    has_date_errors = False
     errors = []
     for row_number, row in enumerate(iterator, start=2):
         uploaded_cells = {header: value for header, value in zip(headers, row) if header in relevant_headers}
@@ -1602,6 +1680,10 @@ def _validate_product_import_rows(
             if normalize_admin_field(field, fields.get(field)) is None
         ]
         reasons = [f"{'、'.join(missing)}不能为空"] if missing else []
+        for index, field in date_columns:
+            if index < len(row) and (reason := _product_import_date_error(field, row[index])):
+                has_date_errors = True
+                reasons.append(reason)
         unknown = []
         for label, field in auxiliary_fields.items():
             raw_value = fields.get(field)
@@ -1622,7 +1704,12 @@ def _validate_product_import_rows(
             })
     if not errors:
         return
-    if has_auxiliary_errors:
+    if has_date_errors:
+        message = (
+            f"发现 {len(errors)} 行商品资料有误，本次未导入任何数据。"
+            f"首单时间和上市时间可留空，填写时请使用有效日期，例如 {PRODUCT_IMPORT_DATE_EXAMPLES}。"
+        )
+    elif has_auxiliary_errors:
         message = f"发现 {len(errors)} 行商品资料有误，请按清单修正 Excel 或维护缺少的辅助属性后重新导入；本次未导入任何数据。"
     else:
         required_colors = "颜色" if brand == "ns" else "颜色或颜色代码"
