@@ -8,7 +8,7 @@ import { Button, buttonClassName } from "@/components/ui/button"
 import { ConfirmationDialog } from "@/components/jinbankuai/ui/confirmation-dialog"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { canUseFeature } from "@/lib/feature-access"
-import { isPageAccessDenied } from "@/lib/navigation"
+import { useAuthSession } from "@/components/jinbankuai/auth-session"
 import { listPurchaseDemand, reviewPurchaseDemand, type PurchaseDemandLine } from "@/lib/jinbankuai/api"
 import { NEW_STOCKING_REQUEST, VIEW_STOCKING_REQUEST } from "@/lib/jinbankuai/workspace-pages"
 import { StockingGoodsImage } from "../stocking-requests/stocking-goods-image"
@@ -165,7 +165,7 @@ function PurchaseDemandTable({ status }: { status: (typeof tabs)[number]["id"] }
 
 export default function PurchaseRequestsPage() {
   const [activeIndex, setActiveIndex] = useState(0)
-  const { user } = useAuth()
+  const { state: session } = useAuthSession()
 
   function navigateTabs(event: KeyboardEvent<HTMLDivElement>) {
     let nextIndex
@@ -194,7 +194,7 @@ export default function PurchaseRequestsPage() {
     <div className="app-content-wide min-w-0">
       <header className="page-header">
         <h1 className="page-title">采购需求</h1>
-        {user && !isPageAccessDenied(user, NEW_STOCKING_REQUEST) &&
+        {session.status === "authenticated" && session.user.allowed_actions?.includes("stocking-requests:submit") &&
           <Link href={NEW_STOCKING_REQUEST} className={`${buttonClassName} ml-auto min-h-11 shrink-0 md:min-h-9`}>
           <Plus aria-hidden="true" className="size-4" />
           新增需求

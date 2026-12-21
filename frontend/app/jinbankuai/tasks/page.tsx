@@ -178,6 +178,10 @@ function TasksContent({ stateKey, requestedStyle, requestedView }: {
     ? session.user
     : null
   const accountId = session.status === "authenticated" ? session.user.open_id : null
+  const actions = session.status === "authenticated" ? session.user.allowed_actions : undefined
+  const canAssign = actions?.includes("tasks:assign")
+  const canComplete = canAssign || actions?.includes("tasks:complete")
+  const canApprove = session.status === "authenticated" && session.user.can_approve_tasks
   const scopeAllowed = query.scope === "mine" || taskSupervisor !== null
 
   useEffect(() => {
@@ -369,6 +373,8 @@ function TasksContent({ stateKey, requestedStyle, requestedView }: {
       (getTaskBusinessEntry(task) && task.link_status === "node_level" && task.business?.capability === "review_decision")
     ) ? (
       <TaskBusinessLink task={task} disabled={locked} />
+    ) : approvalTarget && !canApprove ? (
+      <span className="text-muted-foreground text-xs">仅供查看</span>
     ) : approvalTarget ? (
       approvalStorage === "error" ? (
         <span className="text-muted-foreground text-xs">无法读取待核对记录</span>
@@ -392,7 +398,7 @@ function TasksContent({ stateKey, requestedStyle, requestedView }: {
       <div className="flex flex-col items-end gap-1">
         <Button
           variant="outline"
-          disabled={locked}
+          disabled={locked || !canAssign}
           onClick={(event) => {
             operationTrigger.current = event.currentTarget
             setTaskToLink(task)
@@ -407,9 +413,11 @@ function TasksContent({ stateKey, requestedStyle, requestedView }: {
       </div>
     ) : getTaskBusinessEntry(task) ? (
       <TaskBusinessLink task={task} disabled={locked} />
+    ) : canCompleteTask(task) && !canComplete ? (
+      <span className="text-muted-foreground text-xs">仅供查看</span>
     ) : canCompleteTask(task) ? (
       <div className="flex flex-wrap items-center gap-2 md:justify-end">
-        {!(task.node_no === "03" && task.link_status === "linked") && <Button
+        {actions?.includes("styles:edit") && !(task.node_no === "03" && task.link_status === "linked") && <Button
           variant="outline"
           disabled={locked}
           onClick={(event) => {
@@ -422,7 +430,7 @@ function TasksContent({ stateKey, requestedStyle, requestedView }: {
         >
           查看详情
         </Button>}
-        {!(task.node_no === "03" && task.link_status === "linked") && <Button
+        {actions?.includes("styles:edit") && !(task.node_no === "03" && task.link_status === "linked") && <Button
           variant="ghost"
           disabled={locked}
           onClick={(event) => {

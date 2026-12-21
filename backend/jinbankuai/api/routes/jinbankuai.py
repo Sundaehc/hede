@@ -155,9 +155,9 @@ def _page(items, total, page, page_size):
     response_model=ApiResponse[ArchiveGapResult],
     summary="建档缺项清单：成本/材质/工厂货号/图片",
 )
-def archive_gaps(only_multi: bool = Query(False, description="只看缺 2 项及以上的")):
+def archive_gaps(only_multi: bool = Query(False, description="只看缺 2 项及以上的"), db: Session = Depends(get_db)):
     """按 4 个必填项扫全部款。必填口径由用户定，不在这里改。"""
-    data = archive.scan_gaps(only_multi=only_multi)
+    data = archive.scan_gaps(db, only_multi=only_multi)
     return ApiResponse(data=ArchiveGapResult(**data))
 
 
@@ -2073,17 +2073,45 @@ def buyer_asset(sha256: str, storage: BuyerStorage, db: Session = Depends(get_db
     return response
 
 
+def _product_image_response(
+    storage: UCloudUS3ImageStorage | None, key: str | None, *, thumbnail: bool,
+) -> Response:
+    """只代理在同步清单里匹配到的商品图，签名和对象路径留在后端。"""
+    if not storage or not key:
+        raise HTTPException(404, "未找到该货号的图片")
+    try:
+        data = storage.download_bytes(key, max_bytes=style_images.MAX_PRODUCT_IMAGE_BYTES, timeout_seconds=5)
+    except US3ImageStorageError:
+        raise HTTPException(502, "商品主图暂时不可用") from None
+    if data is None:
+        raise HTTPException(404, "未找到该货号的图片")
+    mime = style_images.image_mime(data)
+    if not mime:
+        raise HTTPException(502, "商品主图格式无效")
+    preview = style_images.thumbnail_bytes(data) if thumbnail else None
+    return Response(
+        preview or data, media_type="image/webp" if preview else mime,
+        headers={
+            "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300",
+            "Vary": "Cookie, Authorization",
+        },
+    )
+
+
+GoodsImageNo = Annotated[str, Query(min_length=3, max_length=64, pattern=r"^[A-Za-z0-9]+$")]
+
+
 @router.get("/stocking-requests/goods-image", summary="备货申请按完整颜色货号取主图")
-def stocking_goods_image(goods_no: str = Query(min_length=3, max_length=64, pattern=r"^[A-Za-z0-9]+$")):
+def stocking_goods_image(request: Request, goods_no: GoodsImageNo, thumbnail: bool = False):
     # 备货申请也可能使用商品进度清单以外的在售货品。
-    path = style_images.path_for_goods_no(goods_no)
-    if not path or not Path(path).is_file():
-        raise HTTPException(status_code=404, detail="未找到该货号的图片")
-    return FileResponse(path, headers={"X-Content-Type-Options": "nosniff"})
+    storage = getattr(request.app.state, "us3_image_storage", None)
+    key = style_images.key_for_goods_no(storage, goods_no)
+    return _product_image_response(storage, key, thumbnail=thumbnail)
 
 
-def _style_exists_for_image(db: Session, style_no: str) -> bool:
-    return bool(db.scalar(select(select(JbkStyle.id).where(JbkStyle.style_no == style_no).exists())))
+@router.get("/stocking-requests/goods-image-fallback", summary="备货申请按完整颜色货号取聚水潭备用图")
+def stocking_goods_image_fallback(goods_no: GoodsImageNo, db: Session = Depends(get_db)):
+    return ApiResponse(data={"url": repo.stock_goods_image(db, goods_no.upper())})
 
 
 @router.get("/styles/{style_no}/image", summary="款鞋图")
@@ -2094,42 +2122,13 @@ def style_image(
     db: Session = Depends(get_db),
     thumbnail: bool = False,
 ):
-    """按原始货号从 \\\\Hede 45 度主图目录取图。
-
-    目录是网络盘，浏览器不能直接访问，所以由后端读出再返回。
-    """
-    if not _style_exists_for_image(db, style_no):
-        raise HTTPException(status_code=404, detail="当前环境没有该款鞋图")
-
-    color = color or None
-    if color and not (len(color) == 2 and color.isascii() and color.isalnum()):
-        # 其他长度的颜色码只接受中台档案已确认与本款关联的组合。
-        extra_colors = {value.upper() for value in repo._catalog_extra_colors(db, [style_no]).get(style_no, ())}
-        want = f"{style_no}{color}".upper()
-        matches = style_images.images_for([style_no], exact_style=True, extra_colors={style_no: extra_colors})
-        path = next((value for value in matches.get(style_no, []) if Path(value).stem.upper() == want), None)
-    else:
-        path = style_images.path_of(style_no, color, exact_style=True)
-    return _shoe_image_response(Path(path) if path else None, thumbnail=thumbnail, missing=f"{style_no} 没有鞋图")
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    """核对当前环境、款号和颜色后，从 US3 读取已同步的商品主图。"""
+    cover = repo.us3_style_covers(db, [style_no], color=color).get(style_no)
+    if cover is None:
+        raise HTTPException(404, "当前环境没有该款鞋图")
+    storage = db.info["us3_image_storage"]
+    db.close()  # 等待云端下载时释放数据库连接
+    return _product_image_response(storage, cover[1], thumbnail=thumbnail)
 
 
 # 专项会议真实业务接口；前端通过待办进入，不能用通用完成替代。

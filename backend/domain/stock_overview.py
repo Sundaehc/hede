@@ -41,7 +41,7 @@ def _zero_review_reason(prior):
     return f"渠道汇总无销量，原始日销{outcome}：{location}，{'、'.join(quantities)}"
 
 
-def build_overview(facts, alerts, alert_rules, supplier_rules, today, *, decisions=None):
+def build_overview(facts, alerts, alert_rules, supplier_rules, today, *, decisions=None, brand_rules=None):
     decisions = decisions or {}
     stock_date, sales_end = launch_day(facts.get("stock_date")), launch_day(facts.get("sales_end"))
     snapshot_aligned = bool(stock_date and sales_end == stock_date - timedelta(days=1))
@@ -109,8 +109,21 @@ def build_overview(facts, alerts, alert_rules, supplier_rules, today, *, decisio
         replenishment = []
         can_replenish = stock_usable and facts.get("stock_detail_available", True) and not confirmed
         reason_to_replenish = "核心尺码现货不足以覆盖交期，建议按供应商配比复核补码"
-        if item["brand"] == "smiley":
-            computed = evaluate_replenishment(item, None)
+        if "brand_metrics" in item:
+            computed = evaluate_replenishment(item, None, brand_rules=brand_rules)
+            common["grade"] = computed["grade"]
+            core = set()
+            if can_replenish:
+                issues.extend(computed["pending_reasons"])
+                if computed["suggested_quantity"] and computed["allocation"] and not issues:
+                    reason_to_replenish = f'{computed["grade"]} · {computed["replenishment_reason"]}，需人工确认'
+                    replenishment = [{"name": size["name"], "available": _units(size["available_quantity"]),
+                                      "quantity": size["suggested_quantity"]} for size in computed["size_details"]
+                                     if size["suggested_quantity"] > 0]
+                elif computed["suggested_quantity"]:
+                    issues.append(f'{computed["grade"]} · 整款试算 {computed["suggested_quantity"]} 双，去补货建议复核')
+        elif item["brand"] == "smiley":
+            computed = evaluate_replenishment(item, None, brand_rules=brand_rules)
             common["grade"] = computed["grade"]
             core = {size["name"] for size in computed["size_details"]}
             if can_replenish:

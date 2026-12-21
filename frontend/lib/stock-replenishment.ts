@@ -1,3 +1,26 @@
+export type BrandRuleValues = Record<string, number | number[]>
+export type BrandRuleField = {
+  key: string
+  label: string
+  default: number | number[]
+  unit: string
+  min: number
+  max: number
+  step: number
+  columns: string[] | null
+  total: number | null
+  order: "asc" | "desc" | null
+}
+export type BrandRuleRecord = {
+  brand: string
+  label: string
+  version: number
+  updated_at: string | null
+  values: BrandRuleValues
+  groups: Array<{ section: string; title: string; hint: string; fields: BrandRuleField[] }>
+  can_edit: boolean
+}
+
 export type ReplenishmentRule = {
   lead_days: number
   min_order_qty: number
@@ -36,6 +59,11 @@ export type SupplierReplenishmentSummary = {
 }
 
 export type ReplenishmentItem = {
+  original_grade?: string | null
+  rule_notes?: string[]
+  warehouse_stock?: number
+  confirmed_transit?: number
+  gap?: number
   grade?: string
   sales_180?: number | null
   sales_365?: number | null
@@ -76,6 +104,8 @@ export type ReplenishmentItem = {
 }
 
 export type ReplenishmentResponse = {
+  brand_rules?: BrandRuleValues | null
+  brand_grades?: string[]
   items: ReplenishmentItem[]
   total: number
   page: number

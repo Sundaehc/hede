@@ -13,6 +13,7 @@ from storage.stock_alert_rules import StockAlertRuleRepository
 from storage.stock_alert_tasks import StockAlertTaskRepository, business_today
 from storage.stock_operating_rules import ASSIGNMENT, StockOperatingRepository
 from storage.stock_overview import load_stock_overview
+from storage.stock_brand_rules import BRAND_RULES, StockBrandRuleRepository, read_brand_rules
 from storage.stock_replenishment_rules import StockReplenishmentRuleRepository
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,7 @@ def run_stock_auto_assignment(database_url, today=None):
         tasks = StockAlertTaskRepository(engine)
         alert = StockAlertRuleRepository(engine)
         supplier = StockReplenishmentRuleRepository(engine)
+        brand_repo = StockBrandRuleRepository(engine) if inspect(engine).has_table(BRAND_RULES.name) else None
         auth = AuthRepository(database_url)
         available_brands = set(repository.product_archive_brands())
         users = {}
@@ -58,6 +60,7 @@ def run_stock_auto_assignment(database_url, today=None):
             if brand not in available_brands:
                 continue
             data = load_stock_overview(repository, brand, today, refresh=True,
+                read_brand_rules=lambda: read_brand_rules(brand_repo, brand),
                 read_rules=lambda: (alert.list_rules(brand), supplier.list_rules(brand)),
                 read_decisions=lambda: operating.decisions(brand))
             sources = data["sources"]

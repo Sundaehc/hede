@@ -79,10 +79,10 @@ export default function StockingRequestsPage() {
     <div className="app-content-wide min-w-0">
       <header className="page-header">
         <h1 className="page-title">运营备货申请</h1>
-        <Link href={NEW_STOCKING_REQUEST} className={`${buttonClassName} bg-primary text-primary-foreground min-h-11 self-start hover:opacity-90 md:min-h-9`}>
+        {signedInUser?.allowed_actions?.includes("stocking-requests:submit") && <Link href={NEW_STOCKING_REQUEST} className={`${buttonClassName} bg-primary text-primary-foreground min-h-11 self-start hover:opacity-90 md:min-h-9`}>
           <Plus aria-hidden="true" className="size-4" />
           新增申请
-        </Link>
+        </Link>}
       </header>
 
       <form

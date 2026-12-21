@@ -5,7 +5,7 @@ from api.feishu_config import feishu_config
 from jinbankuai.access_catalog import PREFIX
 from jinbankuai.api.oplog import OperationLogMiddleware
 from jinbankuai.api.routes import jinbankuai, notification_settings, purchase_requests
-from jinbankuai.api.routes.auth import can_view_all_tasks, picking_role, require_business_session
+from jinbankuai.api.routes.auth import require_business_session, session_access
 from jinbankuai.api.schemas import ApiResponse
 from jinbankuai.config import get_settings
 from jinbankuai.domain.notifications import delivery_mode
@@ -28,8 +28,7 @@ def _session(actor: dict = Depends(require_business_session)):
         "open_id": actor["open_id"] or "",
         "name": actor["name"],
         "avatar_url": actor["avatar_url"],
-        "can_view_all_tasks": bool(actor["open_id"]) and can_view_all_tasks(actor),
-        "picking_role": picking_role(actor),
+        **session_access(actor),
     })
 
 

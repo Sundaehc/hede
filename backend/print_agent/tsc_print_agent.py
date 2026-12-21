@@ -37,6 +37,7 @@ DEFAULT_ALLOWED_ORIGINS = (
     "http://localhost:3001",
 )
 SERVICE_NAME = "HedePrintAgent"
+AGENT_VERSION = "1.13"
 SERVICE_DISPLAY_NAME = "Hede 鞋盒标签打印服务"
 SERVICE_DESCRIPTION = "接收 Hede 系统鞋盒标签并发送到本机 TSC 打印机。"
 CONFIG_FILE_NAME = "config.json"
@@ -50,6 +51,10 @@ QUEUE_CANCEL_TIMEOUT_SECONDS = 2
 
 class PrintCancelled(Exception):
     pass
+
+
+class QueueInterrupted(Exception):
+    """Windows removed a batch without reporting completion."""
 
 
 @dataclass
@@ -107,6 +112,7 @@ class PrintJobRegistry:
             known = (origin, request_id) in self.jobs
             job = self._get_or_create(request_id, origin)
             job.cancelled.set()
+            logging.getLogger(SERVICE_NAME).info("网页请求取消，任务=%s，作业=%s", request_id, job.spooler_id)
         return self._cancel_job(job, known=known)
 
     def _cancel_job(self, job: PrintJob, *, known: bool = True) -> str:
@@ -146,6 +152,7 @@ class PrintJobRegistry:
             if token != self.last_tray_id and not job.cancelled.is_set():
                 return "not_in_queue"
             job.cancelled.set()
+            logging.getLogger(SERVICE_NAME).info("托盘请求取消，任务=%s，作业=%s", job.request_id, job.spooler_id)
             if job.tray_cancel_running:
                 return "queue_pending"
             if job.tray_cancel_status in {"cancelled", "not_in_queue", "remaining_cancelled"}:
@@ -704,15 +711,30 @@ def send_raw_to_printer(
 
 def _wait_for_batch(printer_name: str, job: PrintJob, deadline: float) -> None:
     winspool, handle = _open_printer(printer_name)
+    deleting_since = None
     try:
         while not job.cancelled.is_set():
             status = _spooled_job_status(winspool, handle, job.spooler_id, job.document_name)
-            if status is not None and status & (JOB_STATUS_DELETING | JOB_STATUS_DELETED):
+            if job.cancelled.is_set():
                 raise PrintCancelled()
-            if time.monotonic() >= deadline:
-                raise OSError("Windows 打印队列等待超时，已停止发送剩余标签，请检查打印机和队列")
-            if status is None or status & (JOB_STATUS_PRINTED | JOB_STATUS_COMPLETE):
+            # Status is a bitmask. A completed job can be marked for cleanup in
+            # the same poll. Only a completion flag can resolve a pending deletion.
+            if status is not None and status & (JOB_STATUS_PRINTED | JOB_STATUS_COMPLETE):
+                if deleting_since is not None or status & (JOB_STATUS_DELETING | JOB_STATUS_DELETED):
+                    logging.getLogger(SERVICE_NAME).info(
+                        "批次已完成，队列清理，任务=%s，作业=%s，状态=0x%04X",
+                        job.request_id, job.spooler_id, status)
                 return
+            if status is None and deleting_since is None:
+                return
+            now = time.monotonic()
+            if status is not None and status & JOB_STATUS_DELETING and deleting_since is None:
+                deleting_since = now
+            if (status is None or status & JOB_STATUS_DELETED
+                    or (deleting_since is not None and now - deleting_since >= QUEUE_CANCEL_TIMEOUT_SECONDS)):
+                raise QueueInterrupted("作业已消失" if status is None else f"状态=0x{status:04X}")
+            if now >= deadline:
+                raise OSError("Windows 打印队列等待超时，已停止发送剩余标签，请检查打印机和队列")
             job.cancelled.wait(QUEUE_POLL_INTERVAL_SECONDS)
         raise PrintCancelled()
     finally:
@@ -739,7 +761,21 @@ def dispatch_paced_print(printer_name: str, bitmaps: list[bytes], config: AgentC
                                          invert_bitmap=config.invert_bitmap)
                 send_raw_to_printer(printer_name, payload, job, registry,
                                     more_batches=offset + len(batch) < len(bitmaps))
-                _wait_for_batch(printer_name, job, deadline)
+                end = offset + len(batch)
+                logging.getLogger(SERVICE_NAME).info(
+                    "已提交至 Windows，任务=%s，作业=%s，第 %d–%d 张，共 %d 张",
+                    job.request_id, job.spooler_id, offset + 1, end, len(bitmaps))
+                try:
+                    _wait_for_batch(printer_name, job, deadline)
+                except QueueInterrupted as exc:
+                    logging.getLogger(SERVICE_NAME).warning(
+                        "Windows 队列中断，任务=%s，作业=%s，%s，第 %d–%d 张，共 %d 张",
+                        job.request_id, job.spooler_id, exc, offset + 1, end, len(bitmaps))
+                    remaining = f"后续 {len(bitmaps) - end} 张未发送。" if end < len(bitmaps) else ""
+                    raise QueueInterrupted(
+                        f"Windows 打印队列报告任务被移除，第 {offset + 1}–{end} 张未确认完成。"
+                        f"{remaining}请先核对实际出纸和打印队列，只补打缺少的标签。"
+                    ) from exc
     finally:
         registry.dispatch_lock.release()
 
@@ -773,7 +809,7 @@ class PrintAgentServer(ThreadingHTTPServer):
 class PrintAgentHandler(BaseHTTPRequestHandler):
     server: PrintAgentServer
     protocol_version = "HTTP/1.1"
-    server_version = "HedePrintAgent/1.12"
+    server_version = f"HedePrintAgent/{AGENT_VERSION}"
 
     def _origin(self) -> str | None:
         return self.headers.get("Origin")
@@ -867,6 +903,7 @@ class PrintAgentHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "printer": resolved_printer,
                 "configured_printer": self.server.config.printer_name,
+                "version": AGENT_VERSION,
                 "status": "ready",
                 "capabilities": ["cancel_print_job", "paced_print", "tray_status", "label_80x50"],
                 "paper_sizes_mm": [[LABEL_WIDTH_MM, h] for h in LABEL_HEIGHTS_MM],
@@ -927,8 +964,12 @@ class PrintAgentHandler(BaseHTTPRequestHandler):
                     send_raw_to_printer(resolved_printer, raw_job, job, self.server.print_jobs)
                 else:
                     send_raw_to_printer(resolved_printer, raw_job)
+        except QueueInterrupted as exc:
+            self._send_json(409, {"ok": False, "code": "queue_interrupted", "error": str(exc)})
+            return
         except PrintCancelled:
-            self._send_json(409, {"ok": False, "error": "本次打印已取消"})
+            self._send_json(409, {"ok": False, "code": "cancelled",
+                                  "error": "已收到网页或托盘的取消请求。请核对实际出纸，打印机可能继续输出已接收的标签。"})
             return
         except (UnicodeDecodeError, json.JSONDecodeError):
             self._send_json(400, {"ok": False, "error": "请求不是有效的 JSON"})

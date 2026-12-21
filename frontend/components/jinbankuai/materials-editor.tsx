@@ -61,6 +61,7 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
   const session = useAuthSession()
   const user = session.state.status === "authenticated" ? session.state.user : null
   const userId = user?.open_id
+  const canMaintain = user?.allowed_actions?.includes("materials:edit")
   const load = useCallback((signal: AbortSignal) => getMaterialsCollection(id, signal), [id, userId])
   const { result, refresh } = useReadResult(load)
   const detail = result.status === "success" ? result.data : null
@@ -107,7 +108,7 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
   const canSubmitMode = correcting
     ? detail?.can_correct === true && detail.revision === correctionRevision
     : detail?.status === "pending" && detail.can_submit && typeof detail.can_edit_style_no === "boolean"
-  const canEdit = Boolean(storageReady && !pending && canSubmitMode && user)
+  const canEdit = Boolean(storageReady && !pending && canSubmitMode && canMaintain)
   const workbook = canEdit && preview && preview.file === file && preview.accountId === userId &&
     preview.data.revision === detail?.revision ? preview : null
   const factoryIssue = issues.find((issue) => issue.field === "factory_no")
@@ -120,7 +121,7 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
   const formalNumber = styleNo.trim().toUpperCase()
   const validNumber = Boolean(formalNumber && (formalNumber === detail?.style_no?.toUpperCase() ||
     (MATERIALS_STYLE_NO.test(styleNo.trim()) && !formalNumber.startsWith("PENDING-"))))
-  const allowAttributes = !!userId && canSubmitMode
+  const allowAttributes = !!canMaintain && canSubmitMode
   const loadAttributes = useCallback((signal: AbortSignal) =>
     allowAttributes && userId ? getMaterialsAttributes(signal) : Promise.resolve(null), [allowAttributes, userId])
   const { result: dictionary, refresh: refreshDictionary } = useReadResult(loadAttributes)
@@ -419,10 +420,12 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
               {!!detail.collection?.remark && <p className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">备注：{detail.collection.remark}</p>}
               <div className="flex flex-wrap gap-2">
                 {download && <a className={outlineLink} href={download}>下载原始工作簿</a>}
-                {user && detail.can_correct && storageReady && !pending && <Button variant="outline" disabled={!!busy} onClick={beginCorrection}>更正已提交资料</Button>}
+                {canMaintain && detail.can_correct && storageReady && !pending && <Button variant="outline" disabled={!!busy} onClick={beginCorrection}>更正已提交资料</Button>}
               </div>
               {user && typeof detail.can_correct === "boolean" && <MaterialsCorrections id={id} />}
             </section>
+          ) : user && !canMaintain ? (
+            <p className="text-muted-foreground text-sm">当前账号仅可查看资料。</p>
           ) : !pending && (
             <section className="border-border space-y-4 border-t pt-4" aria-labelledby="materials-entry-heading">
               <div className="flex flex-wrap items-center justify-between gap-2">

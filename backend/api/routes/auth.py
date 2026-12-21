@@ -65,7 +65,7 @@ PageTabPath = Literal[
     "/size-groups", "/color-barcodes", "/auxiliary-attributes", "/product-tags",
     "/admin", "/scheduled-tasks", "/admin/mcp-tokens",
     "/stock-alerts/overview", "/stock-alerts/seasonal-analysis",
-    "/stock-alerts/new-products", "/stock-alerts/slow-sales", "/stock-alerts/replenishment", "/stock-alerts/tasks",
+    "/stock-alerts/new-products", "/stock-alerts/slow-sales", "/stock-alerts/replenishment", "/stock-alerts/brand-rules", "/stock-alerts/tasks",
     "/jinbankuai/styles", "/jinbankuai/tasks", "/jinbankuai/buyer-submissions", "/jinbankuai/picking",
     "/jinbankuai/materials", "/jinbankuai/review-conclusions", "/jinbankuai/pricing", "/jinbankuai/qc-registration",
     "/jinbankuai/stocking-requests", "/jinbankuai/purchase-requests", "/jinbankuai/overdue", "/jinbankuai/stats",

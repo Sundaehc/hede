@@ -25,6 +25,8 @@ import {
   type ReviewStatus,
 } from "@/lib/jinbankuai/review-conclusions"
 import { showRecordTime } from "@/lib/jinbankuai/style-detail"
+import { styleImageCandidates, styleImageUrl } from "@/lib/jinbankuai/style-image"
+import type { StyleImage } from "@/lib/jinbankuai/types"
 import { useReadResult } from "@/lib/jinbankuai/use-read-result"
 import { cn } from "@/lib/utils"
 
@@ -39,24 +41,18 @@ export function ReviewStatusBadge({ status }: { status: ReviewStatus }) {
   return <span className={`inline-block rounded-md px-2 py-1 text-xs font-medium ${statusColor[status]}`}>{reviewStatusLabel[status]}</span>
 }
 
-function photoUrl(url: string | null | undefined) {
-  if (!url) return undefined
-  if (url.startsWith("/") && !/^[/][\\/]/.test(url)) return url
-  if (/^https?:\/\//i.test(url)) return url
-  return undefined
-}
-
-export function ReviewPhoto({ url, original, label, compact = false }: {
-  url?: string | null; original?: string | null; label: string; compact?: boolean
+export function ReviewPhoto({ image, label, compact = false }: {
+  image?: StyleImage | null; label: string; compact?: boolean
 }) {
   const [failed, setFailed] = useState<string[]>([])
-  const src = [photoUrl(url), photoUrl(original)].find((value) => value && !failed.includes(value))
+  const candidate = styleImageCandidates(image, compact).find(({ src }) => !failed.includes(src))
   const frame = "aspect-square w-full overflow-hidden rounded-lg"
 
-  if (src) {
+  if (candidate) {
+    const { src, previewUrl } = candidate
     return (
       <div className={cn(frame, "bg-muted")}>
-        <ZoomableImage key={src} src={src} previewSrc={photoUrl(original)} alt={label} loading="lazy" className="block size-full object-contain" onError={() => setFailed((values) => [...values, src])} />
+        <ZoomableImage key={src} src={src} previewSrc={previewUrl} alt={label} loading="lazy" className="block size-full object-contain" onError={() => setFailed((values) => [...values, src])} />
       </div>
     )
   }
@@ -85,6 +81,7 @@ export function ReviewDetailDialog({ id, onClose, onRecorded }: { id: string; on
   const session = useAuthSession()
   const user = session.state.status === "authenticated" ? session.state.user : null
   const userId = user?.open_id
+  const canReview = user?.allowed_actions?.includes("review-conclusions:approve")
   const load = useCallback((signal: AbortSignal) => getReviewConclusion(id, signal), [id, userId])
   const { result, refresh } = useReadResult(load)
   const detail = result.status === "success" ? result.data : null
@@ -115,7 +112,7 @@ export function ReviewDetailDialog({ id, onClose, onRecorded }: { id: string; on
 
   const correcting = correctionRevision !== null
   const canEdit = correcting ? detail?.can_correct && detail.conclusion.revision === correctionRevision : detail?.can_submit
-  const canSubmit = Boolean(user && storageReady && !busy && !pending && detail && canEdit &&
+  const canSubmit = Boolean(canReview && storageReady && !busy && !pending && detail && canEdit &&
     !detail.source_conflict && detail.conclusion.revision != null)
 
   function startCorrection() {
@@ -271,7 +268,7 @@ export function ReviewDetailDialog({ id, onClose, onRecorded }: { id: string; on
       {detail && (
         <div className="space-y-6">
           <ReviewMaterials detail={detail} canReadWorkbook={!!user} />
-          {!pending && (
+          {!pending && (!user || canReview) && (
             <section aria-labelledby="review-decision-heading" className="border-border border-t pt-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 id="review-decision-heading" className="font-semibold">{correcting ? "更正下单审批结果" : "登记下单审批结果"}</h3>
@@ -350,7 +347,7 @@ function ReviewMaterials({ detail, canReadWorkbook }: { detail: ReviewConclusion
   return (
     <>
       <div className="grid min-w-0 grid-cols-[5rem_minmax(0,1fr)] items-start gap-4 sm:grid-cols-[7rem_minmax(0,1fr)]">
-        <ReviewPhoto url={detail.image?.url} label={`${title}鞋款图片`} />
+        <ReviewPhoto image={detail.image} label={`${title}鞋款图片`} />
         <div className="min-w-0 space-y-2">
           <h3 className="font-semibold [overflow-wrap:anywhere]">{title}</h3>
           <p className="text-muted-foreground text-xs [overflow-wrap:anywhere]">{detail.permanent_style_id}</p>
@@ -399,7 +396,7 @@ function ReviewMaterials({ detail, canReadWorkbook }: { detail: ReviewConclusion
           const images = source.media.filter((item) => item.is_current)
           return (
             <div key={source.source_record_uuid} className="mt-3 space-y-2">
-              {actor?.name ? <OwnerBadge name={actor.name} avatarUrl={photoUrl(actor.avatar_url)} /> : <p className="text-muted-foreground">{link?.submission_conflict ? "提报账号待核对" : "暂无提报账号记录"}</p>}
+              {actor?.name ? <OwnerBadge name={actor.name} avatarUrl={styleImageUrl(actor.avatar_url) ?? undefined} /> : <p className="text-muted-foreground">{link?.submission_conflict ? "提报账号待核对" : "暂无提报账号记录"}</p>}
               {link?.submission && !link.submission_conflict && <p className="text-muted-foreground">{showRecordTime(link.submission.submitted_at)}</p>}
               {!source.active && <p className="text-muted-foreground">该提报来源已失效</p>}
               {source.supplier && <p className="text-muted-foreground">工厂 {source.supplier.name}{source.supplier.factory_code ? ` · ${source.supplier.factory_code}` : ""}</p>}
@@ -408,10 +405,10 @@ function ReviewMaterials({ detail, canReadWorkbook }: { detail: ReviewConclusion
               {images.length > 0 && (
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   {images.map((image, index) => {
-                    const src = photoUrl(image.url)
+                    const src = styleImageUrl(image.url)
                     return src ? (
                       <a href={src} target="_blank" rel="noreferrer" key={`${image.sha256}-${index}`} aria-label={`打开提报原图 ${index + 1}`}>
-                        <ReviewPhoto url={src} label={`提报原图 ${index + 1}`} />
+                        <ReviewPhoto image={{ url: src }} label={`提报原图 ${index + 1}`} />
                       </a>
                     ) : null
                   })}

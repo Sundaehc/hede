@@ -15,15 +15,19 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-test("the statistics page works with only stats access and never requests workflow settings", async () => {
+test("the statistics page works for default readers and never requests workflow settings", async () => {
   const user: AuthUser = {
     id: 1, username: "test", display_name: "测试", department_code: "商品部", department_name: "商品部",
     role_code: "staff", role_name: "员工", status: "active", permissions: [],
-    page_access: { "/jinbankuai/stats": "allow" },
+    page_access: {},
   }
   const items = getVisibleNavigation(user, () => false).flatMap((group) => group.items)
   expect(items.find((item) => item.label === "进板块统计")?.href).toBe("/jinbankuai/stats")
   expect(isPageAccessDenied(user, "/jinbankuai/stats")).toBe(false)
+  expect(isPageAccessDenied(user, "/jinbankuai/styles/test")).toBe(false)
+  expect(isPageAccessDenied({ ...user, page_access: { "/jinbankuai/stats": "deny" } }, "/jinbankuai/stats")).toBe(true)
+  expect(isPageAccessDenied(user, "/jinbankuai/operation-logs")).toBe(true)
+  expect(isPageAccessDenied(user, "/jinbankuai/purchase-requests")).toBe(true)
   expect(isPageAccessDenied(user, "/jinbankuai/flow-settings")).toBe(true)
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
     if (url === nodes) return Response.json({ data: [node] })

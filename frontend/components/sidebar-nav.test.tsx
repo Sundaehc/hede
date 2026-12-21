@@ -166,6 +166,10 @@ describe("SidebarNav management groups", () => {
     expect(trigger).toHaveAttribute("aria-expanded", "false")
     await user.click(trigger)
     const menu = within(screen.getByRole("dialog", { name: "主菜单" }))
+    await user.click(menu.getByRole("button", { name: "进" }))
+    expect(menu.getByRole("link", { name: "商品进度" })).toHaveAttribute("href", "/jinbankuai/styles")
+    expect(menu.queryByRole("link", { name: "流程设置" })).not.toBeInTheDocument()
+    await user.click(menu.getByRole("button", { name: "其他管理" }))
     expect(menu.queryByRole("button", { name: "系统管理" })).not.toBeInTheDocument()
     expect(menu.getByRole("link", { name: "个人设置" })).toHaveAttribute("href", "/account-settings")
     const link = menu.getByRole("link", { name: "颜色管理" })
@@ -177,6 +181,20 @@ describe("SidebarNav management groups", () => {
     await user.click(trigger)
     await user.click(screen.getByRole("button", { name: "关闭主菜单" }))
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+  })
+
+  it("shows 进 by default without a role grant and respects individual denials", () => {
+    const visitor = { role_code: "custom", department_code: "客服部", page_access: { "/jinbankuai/pricing": "deny" } }
+    mockAuth.user = visitor
+    mockAuth.hasPermission.mockReturnValue(false)
+    render(<SidebarNav />)
+    const group = within(screen.getByRole("heading", { name: /^进$/ }).parentElement!)
+    for (const name of ["商品进度", "我的待办", "买手提报", "待选款", "进板块统计"]) {
+      expect(group.getByRole("link", { name })).toBeVisible()
+    }
+    for (const name of ["定价", "采购需求", "流程设置", "操作日志", "运营备货申请"]) {
+      expect(group.queryByRole("link", { name })).not.toBeInTheDocument()
+    }
   })
 
   it("uses a distinct icon for each visible 进 shortcut", () => {
@@ -201,6 +219,16 @@ describe("SidebarNav management groups", () => {
     expect(within(group).queryByRole("link", { name: "采购需求" })).not.toBeInTheDocument()
   })
 
+  it("uses the replenishment page permission for the brand rules entry", () => {
+    mockAuth.user = Object.assign({ role_code: "custom", department_code: "商品部" }, {
+      page_access: { "/stock-alerts/replenishment": "deny" },
+    })
+    showAllSections()
+    expect(screen.queryByRole("link", { name: "补货建议" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: "规则管理" })).not.toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "库存经营总览" })).toBeVisible()
+  })
+
   it("places stock warnings and replenishment in the dedicated 存 group", () => {
     showAllSections()
     const incomingGroup = screen.getByRole("heading", { name: /^进$/ }).parentElement!
@@ -213,6 +241,7 @@ describe("SidebarNav management groups", () => {
       ["新品零动销预警", "/stock-alerts/new-products"],
       ["低售罄、滞销预警", "/stock-alerts/slow-sales"],
       ["补货建议", "/stock-alerts/replenishment"],
+      ["规则管理", "/stock-alerts/brand-rules"],
       ["预警待办", "/stock-alerts/tasks"],
     ])
   })

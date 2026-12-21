@@ -18,7 +18,7 @@ GROWTH_PERCENT = 130
 DECLINE_PERCENT = 70
 HOT_WEEKLY_SALES = 40
 HOT_SELLING_DAYS = 5
-SEASON_CONTROL_DAYS = 14
+SEASON_CONTROL_DAYS = 15
 GROUP_LABELS = {"stocking": "新品提前备货", "size_risk": "断码预警", "watch": "重点观察次日销售"}
 LIFECYCLE_LABELS = {"launch": "启动期", "growth": "加速期", "hot": "热销期", "steady": "平销期",
                     "control": "控量期", "decline": "衰退期", "ended": "结束期"}
@@ -33,7 +33,7 @@ def _season_end(launch, year, season):
         return None
     year = int(archive_year)
     ends = sorted({"春": date(year, 5, 31), "夏": date(year, 8, 31), "秋": date(year, 11, 30),
-                   "冬": date(year + 1, 3, 1) - timedelta(days=1)}[name] for name in seasons)
+                   "冬": date(year + 1, 1, 31)}[name] for name in seasons)
     if seasons in (("春", "夏"), ("秋", "冬")):
         return ends[-1]
     return next((end for end in ends if end >= launch), ends[-1])
@@ -44,7 +44,7 @@ def _lifecycle(week, last_three, previous_three, previous_week, season_end, cuto
         remaining = (season_end - cutoff).days
         if remaining < 0:
             return "ended"
-        if remaining < SEASON_CONTROL_DAYS:
+        if remaining <= SEASON_CONTROL_DAYS:
             return "control"
     current_week = sum(week)
     if previous_week is not None:
@@ -145,6 +145,8 @@ def stocking_decision(*, launch, cutoff, days, sizes, size_sales, available, in_
     if lifecycle == "ended":
         reason += "销售季已结束，停止常规备货。"
         shortage = 0
+    elif lifecycle == "control":
+        reason += "距季末不超过15天，仅观察缺口，暂停补单。"
     elif coverage is not None and shortage == 0:
         if group == "stocking":
             return None
@@ -163,6 +165,8 @@ def stocking_decision(*, launch, cutoff, days, sizes, size_sales, available, in_
                     reason += f"剩余 {shortage - lot} 双缺口需单独核对。"
             else:
                 reason += "缺少有效的分码缺口，未生成建议量。"
+    if lifecycle == "control" and group == "stocking":
+        group = "watch"
     return {"group": group, "sales_7": last_seven, "sales_3": last_three, "sales_1": current,
             "broken_sizes": broken, "lifecycle": LIFECYCLE_LABELS[lifecycle], "demand": demand,
             "coverage": coverage, "shortage": shortage,

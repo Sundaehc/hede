@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import base64
 import json
+from unittest.mock import Mock
 
 import pytest
 
+from print_agent import tsc_print_agent as agent
 from print_agent.tsc_print_agent import (
     LABEL_BITMAP_BYTES,
     _normalized_printer_name,
@@ -152,3 +154,86 @@ def test_printer_name_normalization_ignores_spaces_and_punctuation() -> None:
     assert _normalized_printer_name("TSCTTP-244 Pro") == _normalized_printer_name(
         "TSC TTP 244-Pro"
     )
+
+
+@pytest.fixture
+def paced_job(monkeypatch):
+    registry = agent.PrintJobRegistry()
+    job = registry.register("a" * 32, None)
+    winspool = Mock()
+    monkeypatch.setattr(agent, "_open_printer", lambda _: (winspool, 123))
+    monkeypatch.setattr(agent, "QUEUE_POLL_INTERVAL_SECONDS", 0.001)
+    batches = []
+
+    def submit(printer, payload, job, registry, *, more_batches):
+        batches.append(payload.count(b"PRINT 1,1"))
+        job.printer_name = printer
+        job.spooler_id = len(batches)
+        job.has_unsent_batches = more_batches
+
+    monkeypatch.setattr(agent, "send_raw_to_printer", submit)
+    config = agent.AgentConfig("Test", 18120, 2, 1, False, frozenset())
+
+    def run(statuses):
+        monkeypatch.setattr(agent, "_spooled_job_status", Mock(side_effect=statuses))
+        agent.dispatch_paced_print("Test", [bytes(LABEL_BITMAP_BYTES)] * 103, config, job, registry)
+
+    return run, batches, job, registry, winspool
+
+
+@pytest.mark.parametrize("done", [agent.JOB_STATUS_PRINTED, agent.JOB_STATUS_COMPLETE])
+@pytest.mark.parametrize("cleanup", [agent.JOB_STATUS_DELETING, agent.JOB_STATUS_DELETED])
+def test_completed_batch_being_cleaned_up_continues_exactly_once(paced_job, done, cleanup):
+    run, batches, _, _, winspool = paced_job
+    run([done | cleanup, None, done])
+    assert batches == [50, 50, 3]
+    assert winspool.ClosePrinter.call_count == 3
+    winspool.SetJobW.assert_not_called()
+
+
+def test_transient_deleting_waits_for_completion_without_resubmitting(paced_job):
+    run, batches, _, _, _ = paced_job
+    run([agent.JOB_STATUS_DELETING, agent.JOB_STATUS_PRINTED, 0, agent.JOB_STATUS_COMPLETE, None])
+    assert batches == [50, 50, 3]
+
+
+@pytest.mark.parametrize("statuses", [
+    [agent.JOB_STATUS_DELETED],
+    [agent.JOB_STATUS_DELETING, None],
+    [agent.JOB_STATUS_DELETING, agent.JOB_STATUS_DELETED],
+])
+def test_unconfirmed_removal_stops_without_claiming_user_cancel(paced_job, statuses, caplog):
+    run, batches, job, registry, winspool = paced_job
+    with pytest.raises(agent.QueueInterrupted, match="第 51–100 张未确认完成。后续 3 张未发送"):
+        run([None, *statuses])
+    assert batches == [50, 50]
+    assert not job.cancelled.is_set() and not registry.dispatch_lock.locked()
+    assert "Windows 队列中断" in caplog.text
+    assert winspool.ClosePrinter.call_count == 2
+
+
+def test_deleting_does_not_wait_forever_or_submit_the_next_batch(paced_job, monkeypatch):
+    run, batches, _, _, _ = paced_job
+    monkeypatch.setattr(agent, "QUEUE_CANCEL_TIMEOUT_SECONDS", 0)
+    with pytest.raises(agent.QueueInterrupted, match="后续 53 张未发送"):
+        run([agent.JOB_STATUS_DELETING])
+    assert batches == [50]
+
+
+@pytest.mark.parametrize("source", ["web", "tray"])
+def test_explicit_cancellation_during_poll_takes_priority_over_completed_status(paced_job, source, monkeypatch):
+    run, batches, job, registry, winspool = paced_job
+    monkeypatch.setattr(agent, "cancel_spooled_print_job", lambda *args: "not_in_queue")
+
+    def cancel_during_poll(*args):
+        if source == "web":
+            registry.cancel(job.request_id, job.origin)
+        else:
+            registry.cancel_from_tray(registry.current_tray_id)
+        return agent.JOB_STATUS_PRINTED | agent.JOB_STATUS_DELETING
+
+    with pytest.raises(agent.PrintCancelled):
+        run(cancel_during_poll)
+    assert batches == [50]
+    assert job.cancelled.is_set() and not registry.dispatch_lock.locked()
+    winspool.ClosePrinter.assert_called_once()

@@ -34,7 +34,7 @@ def _overview_facts(repository, brand, today):
         return recent, historic
 
 
-def load_stock_overview(repository, brand, today, *, refresh, read_rules, read_decisions=None):
+def load_stock_overview(repository, brand, today, *, refresh, read_rules, read_decisions=None, read_brand_rules=None):
     """Reuse compressed source and result snapshots across pages and filters."""
     key = (repository.engine, brand, today)
     started = monotonic()
@@ -51,7 +51,8 @@ def load_stock_overview(repository, brand, today, *, refresh, read_rules, read_d
             loaded_at, sources, old_rules, output, _ = entry if fresh else (0, None, None, None, 0)
             alert_rules, supplier_rules = read_rules()
             decisions = read_decisions() if read_decisions else {}
-            rules = (alert_rules, supplier_rules, decisions)
+            brand_rules = read_brand_rules() if read_brand_rules else None
+            rules = (alert_rules, supplier_rules, decisions, brand_rules)
             if rules == old_rules:
                 return orjson.loads(decompress(output))
             if sources is None:
@@ -60,7 +61,7 @@ def load_stock_overview(repository, brand, today, *, refresh, read_rules, read_d
                 sources = compress(orjson.dumps(facts), level=1)
             else:
                 facts = orjson.loads(decompress(sources))
-            result = build_overview(*facts, alert_rules, supplier_rules, today, decisions=decisions)
+            result = build_overview(*facts, alert_rules, supplier_rules, today, decisions=decisions, brand_rules=brand_rules)
             output = compress(orjson.dumps(result), level=1)
             footprint = len(sources) + len(output)
             with _lock:

@@ -29,9 +29,11 @@ export function styleImageCandidates(
     candidates.push({ src, previewUrl })
   }
 
+  // 主图接口缩略失败时已返回原图。若整个请求失败，直接切换图源，避免再次等待同一对象。
+  const sameObject = original?.startsWith("/api/jinbankuai/styles/") && thumbnail === `${original}&thumbnail=true`
   if (preferThumbnail) add(thumbnail, original ?? thumbnail)
-  add(original)
-  if (!preferThumbnail) add(thumbnail)
+  if (!preferThumbnail || !sameObject) add(original)
+  if (!preferThumbnail && !sameObject) add(thumbnail)
   for (const fallback of image?.fallback_urls ?? []) add(styleImageUrl(fallback))
   return candidates
 }

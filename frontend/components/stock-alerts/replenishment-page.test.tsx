@@ -124,6 +124,35 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+test("品牌试评保留原等级，切换等级查看全部并隐藏合计起订规则", async () => {
+  const data = response()
+  data.brand_grades = ["S", "A", "B", "待核对"]
+  Object.assign(data.items[0], {
+    grade: "待核对",
+    original_grade: "B",
+    rule_notes: ["常规周销 15 双"],
+    replenishment_reason: "到货后缺口 35 双",
+    pending_reasons: ["核实季末日期"],
+  })
+  load.mockResolvedValue(data)
+  render(<ReplenishmentPage />)
+  expect(await screen.findByText("原 B")).toBeInTheDocument()
+  expect(screen.getByText("核实季末日期")).toBeInTheDocument()
+  expect(screen.queryByText("设置供应商规则")).not.toBeInTheDocument()
+  expect(screen.queryByText("供应商起订汇总")).not.toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText("商品分级"), {
+    target: { value: "B" },
+  })
+  fireEvent.click(screen.getByRole("button", { name: "查询" }))
+  await waitFor(() =>
+    expect(load.mock.calls.at(-1)?.[0]).toMatchObject({
+      brand: "cbanner_mens",
+      grade: "B",
+      status: "all",
+    })
+  )
+})
+
 test("smiley grades use fixed windows and show the size target after purchases", async () => {
   render(<ReplenishmentPage />)
   await screen.findByText("A")
@@ -136,6 +165,10 @@ test("smiley grades use fixed windows and show the size target after purchases",
     target: { value: "动销" },
   })
   const result = response()
+  result.brand_rules = {
+    slow_sales: 30, clear_stock: 100, hot_sales: 500, active_sales: 300,
+    active_target: 155, hot_target: 310, low_size: 10, ratios: [11, 20, 26, 21, 14, 8],
+  }
   const item = result.items[0]
   Object.assign(item, {
     sku: "SMILEY-1",
@@ -166,6 +199,8 @@ test("smiley grades use fixed windows and show the size target after purchases",
   expect(rules).toHaveTextContent("滞销近 365 天净销 ≤ 30")
   expect(rules).toHaveTextContent("动销近 180 天净销 ≥ 300")
   expect(rules).toHaveTextContent("爆款近 180 天净销 ≥ 500")
+  expect(rules).toHaveTextContent("动销按 155 双、爆款按 310 双分码")
+  expect(rules).toHaveTextContent("35 码 11% · 36 码 20%")
   expect(screen.getByText("已抵扣采购在途")).toBeInTheDocument()
   expect(screen.getByText("342")).toBeInTheDocument()
   expect(screen.getByText("35 码现货＜10 双")).toBeInTheDocument()

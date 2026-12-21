@@ -4,7 +4,7 @@ import { BuyerSubmissionWorkspace } from "./buyer-submission-workspace"
 import { submittedBuyerAssetUrl } from "@/lib/jinbankuai/buyer-media"
 import type { BuyerSubmissionDraft } from "@/lib/jinbankuai/buyer-submission-drafts"
 
-const user = { open_id: "buyer", name: "买手" }
+const user = { open_id: "buyer", name: "买手", allowed_actions: ["buyer-submissions:edit"] }
 const sha256 = "a".repeat(64)
 const url = `/api/jinbankuai/buyer-assets/${sha256}`
 
@@ -39,7 +39,17 @@ vi.mock("@/lib/jinbankuai/buyer-submission-drafts", async (original) => {
 
 afterEach(() => {
   cleanup()
+  user.allowed_actions = ["buyer-submissions:edit"]
   vi.unstubAllGlobals()
+})
+
+test("default readers can view the drafts list without editing, submitting or deleting", async () => {
+  user.allowed_actions = []
+  render(<BuyerSubmissionWorkspace scope="test" environment="测试" />)
+  expect(await screen.findByText("红色女鞋")).toBeInTheDocument()
+  for (const name of ["新建草稿", "删除草稿 红色女鞋", "保存本机草稿", "提交待选款"]) {
+    expect(screen.getByRole("button", { name })).toBeDisabled()
+  }
 })
 
 test("uses local drafts until submission, then requests the protected thumbnail and original", async () => {

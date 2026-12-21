@@ -18,9 +18,11 @@ from pathlib import Path
 from sqlalchemy import select  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
-from jinbankuai.storage import style_images  # noqa: E402
+from config import load_settings  # noqa: E402
+from jinbankuai.storage.jinbankuai_repository import us3_style_covers  # noqa: E402
 from jinbankuai.storage.db import get_session_factory  # noqa: E402
 from jinbankuai.storage.models import JbkSelection, JbkStyle  # noqa: E402
+from storage.us3_image_storage import UCloudUS3ImageStorage  # noqa: E402
 
 # 必填项 -> 说明
 REQUIRED = ("cost", "material", "factory_no", "image")
@@ -60,7 +62,7 @@ def fill_factory_no(db: Session) -> int:
 
 def scan(db: Session) -> list[dict]:
     styles = db.execute(select(JbkStyle).order_by(JbkStyle.style_no)).scalars().all()
-    covers = style_images.images_for([s.style_no for s in styles])
+    covers = us3_style_covers(db, [s.style_no for s in styles])
     rows = []
     for style in styles:
         missing = []
@@ -91,6 +93,7 @@ def main() -> int:
 
     db = get_session_factory()()
     try:
+        db.info["us3_image_storage"] = UCloudUS3ImageStorage.from_settings(load_settings(require_database=False))
         if args.fill_factory_no:
             n = fill_factory_no(db)
             print(f"从买手表补了 {n} 个款的工厂货号")

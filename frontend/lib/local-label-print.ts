@@ -55,7 +55,7 @@ type LocalLabelPrintOptions = {
 }
 
 export class LocalLabelPrintError extends Error {
-  constructor(message: string) {
+  constructor(message: string, public readonly stopped = false) {
     super(message)
     this.name = "LocalLabelPrintError"
   }
@@ -385,6 +385,13 @@ export async function printLabelsWithLocalAgent(
     }
     if (!response.ok) {
       const error = await readPrintAgentError(response)
+      if (requestId && response.status === 409) {
+        // Earlier agents used one message for both a cancel request and Windows queue cleanup.
+        const message = error === "本次打印已取消"
+          ? "本机打印服务报告任务已停止，无法区分主动取消和 Windows 队列移除。请先核对实际出纸，只补打缺少的标签，并更新打印服务至 1.13 或更高版本。"
+          : error
+        throw new LocalLabelPrintError(message, true)
+      }
       if (heightMm === 50 && error.includes("仅支持 80×60")) {
         throw new LocalLabelPrintError("80×50 mm 标签需要 Hede 打印服务 1.12 或更高版本，请在打印电脑升级后重试。")
       }

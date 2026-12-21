@@ -8,6 +8,7 @@ from sqlalchemy import BigInteger, CheckConstraint, Column, Date, DateTime, Inde
 from sqlalchemy.dialects.postgresql import insert
 
 from domain.factory_channel_sales import is_clearance_channel, platform_name, shop_channel_key
+from domain.brand_grading import GRADES, MEN
 from domain.stock_alerts import ArchiveMatcher, code, launch_day
 from domain.stock_phase_two import allocation_heel, allocation_seasons, arrival_status, choose_weights
 from domain.stock_portfolio import group_key
@@ -144,7 +145,10 @@ def _size_sales(connection, inspector, matcher, key, sizes, codes, today):
     sales = defaultdict(int)
     total, volume, known = 0, 0, 0
     vip_days = set()
-    rows = connection.execute(text("""SELECT sales_date, goods_code, style_code, size_name, barcode, sum(sales_quantity)
+    vip_net = "sum(sales_quantity)"
+    if key[0] == "eblan" and "return_quantity" in {c["name"] for c in inspector.get_columns("vip_daily_sales")}:
+        vip_net = "sum(coalesce(sales_quantity, 0) - coalesce(return_quantity, 0))"
+    rows = connection.execute(text(f"""SELECT sales_date, goods_code, style_code, size_name, barcode, {vip_net}
         FROM vip_daily_sales WHERE sales_date BETWEEN :start AND :end
         AND (goods_code=ANY(:codes) OR style_code=ANY(:codes))
         GROUP BY sales_date, goods_code, style_code, size_name, barcode"""), params)
@@ -322,6 +326,35 @@ def _order_progress(connection, inspector, matcher, brand, groups, today, *, pro
     return list(orders.values())
 
 
+def _mens_shipments(connection, inspector, matcher, key, sizes, codes, today):
+    """Only indexed, single-style reads. Require the whole year and known sizes."""
+    first = today.replace(year=today.year - 1, day=28 if (today.month, today.day) == (2, 29) else today.day)
+    end = today - timedelta(days=1)
+    if len(_sales_dates(connection, "jst_daily_sales", end, first)) != (today - first).days:
+        return {}, "近一年聚水潭日销有缺日，年度配码待核"
+    mappings = {}
+    if inspector.has_table("product_goods_shop_channel_mappings"):
+        mappings = {shop_channel_key(shop): platform_name(channel) for shop, channel in connection.execute(text(
+            "SELECT shop_name, channel FROM product_goods_shop_channel_mappings WHERE brand=:brand"), {"brand": key[0]})}
+    weights = {s["name"]: 0 for s in sizes}
+    rows = connection.execute(text("""SELECT product_code,style_code,color_spec,barcode,channel,sum(shipped_quantity)
+        FROM jst_daily_sales WHERE sales_date BETWEEN :first AND :end
+        AND (product_code=ANY(:codes) OR style_code=ANY(:codes)) AND shipped_quantity>0
+        AND coalesce(channel,'') NOT ILIKE '%采购%' AND coalesce(channel,'') NOT ILIKE '%-公司'
+        AND coalesce(channel,'') NOT ILIKE '%VMI%' GROUP BY product_code,style_code,color_spec,barcode,channel"""),
+        {"first": first, "end": end, "codes": codes})
+    for goods, style, spec, barcode, channel, qty in rows:
+        if matcher.resolve(barcode or goods, goods, style) != key:
+            continue
+        if is_clearance_channel(channel, platform_name(channel, mappings)):
+            continue
+        name = _size_from_source(sizes, spec, barcode or goods, matcher.products[key])
+        if name is None:
+            return {}, "发货尺码无法唯一映射"
+        weights[name] += int(qty)
+    return weights, None
+
+
 def arrival_board(connection, repository, brand, today, scope):
     inspector = inspect(connection)
     matcher, groups = _live_matcher(connection, repository, inspector)
@@ -408,7 +441,8 @@ def _allocation_references(connection, inspector, matcher, key, sizes, scope, to
 
 
 def planning_facts(connection, repository, brand, product_id, today, *, show_orders=True, full=True,
-                   include_confirmations=True, season=None, reference_category=None, reference_product_id=None):
+                   include_confirmations=True, season=None, reference_category=None, reference_product_id=None,
+                   style_sku=None, sample_min=30):
     inspector = inspect(connection)
     matcher, groups = _live_matcher(connection, repository, inspector, allocation=full or not include_confirmations)
     key = (brand, product_id)
@@ -461,6 +495,29 @@ def planning_facts(connection, repository, brand, product_id, today, *, show_ord
             elif available is None or available or inbound:
                 unassigned_stock = True
     size_sales = _size_sales(connection, inspector, matcher, key, sizes, codes, today)
+    if brand in GRADES and inspector.has_table("factory_channel_sales_daily_summaries") and "gross_quantity" in {
+            c["name"] for c in inspector.get_columns("factory_channel_sales_daily_summaries")}:
+        from storage.stock_replenishment_facts import _load as load_brand
+
+        # Read the same repeatable-read snapshot, including the full brand ranking.
+        batch = load_brand(connection, repository, brand, today, 30)
+        item = next((i for i in batch["items"] if i["id"] == product_id), None)
+        result.update(brand_item=item, grade_end=batch.get("sales_end"))
+        if item and brand == MEN and sizes:
+            shipped, warning = _mens_shipments(connection, inspector, matcher, key, sizes, codes, today)
+            item["brand_metrics"]["shipped"] = shipped
+            result["sample_warning"] = warning
+            if style_sku and sum(shipped.values()) < sample_min:
+                matches = [k for k, row in matcher.products.items() if k != key and k[0] == brand
+                           and code(row.get("sku")) == code(style_sku) and row.get("size_range") == group
+                           and row.get("product_name") == product.get("product_name") and product.get("product_name")]
+                if len(matches) != 1:
+                    return {"reference_error": "请指定同品牌、相同品名与尺码段的唯一参考货号"}
+                ref = matches[0]
+                ref_codes = _indexed_sales_codes(matcher, (ref,), matcher.source_codes((ref,)))
+                sample, error = _mens_shipments(connection, inspector, matcher, ref, sizes, ref_codes, today)
+                item["brand_metrics"]["style_shipped"] = sample
+                result["sample_warning"] = error
     if brand == "smiley":
         references = {"baseline": None, "legacy_baseline": None, "reference": None,
                       "other_colors": [], "related_categories": []}

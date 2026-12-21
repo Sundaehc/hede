@@ -1,10 +1,30 @@
 "use client"
 
 import { useState } from "react"
-import { stockingGoodsImageUrl } from "@/lib/jinbankuai/api"
+import { getStockingGoodsImageFallback, stockingGoodsImageUrl } from "@/lib/jinbankuai/api"
+import { styleImageUrl } from "@/lib/jinbankuai/style-image"
 
-export function StockingGoodsImage({ goodsNo, loading = "lazy" }: { goodsNo: string; loading?: "lazy" | "eager" }) {
+type GoodsImageProps = { goodsNo: string; loading?: "lazy" | "eager" }
+
+export function StockingGoodsImage(props: GoodsImageProps) {
+  return <GoodsPhoto key={props.goodsNo} {...props} />
+}
+
+function GoodsPhoto({ goodsNo, loading = "lazy" }: GoodsImageProps) {
   const [state, setState] = useState<"loading" | "loaded" | "unavailable">("loading")
+  const [fallback, setFallback] = useState<string | null>(null)
+
+  async function handleError() {
+    if (!fallback) {
+      const result = await getStockingGoodsImageFallback(goodsNo).catch(() => null)
+      const url = styleImageUrl(result?.url)
+      if (url && /^https?:\/\//i.test(url)) {
+        setFallback(url)
+        return
+      }
+    }
+    setState("unavailable")
+  }
   return (
     <div className="border-border bg-muted/40 relative grid size-14 place-items-center overflow-hidden rounded-lg" aria-busy={state === "loading"}>
       <span className="text-muted-foreground text-center text-xs whitespace-normal" role="status">
@@ -13,12 +33,13 @@ export function StockingGoodsImage({ goodsNo, loading = "lazy" }: { goodsNo: str
       </span>
       {state !== "unavailable" && (
         <img
-          src={stockingGoodsImageUrl(goodsNo)}
+          src={fallback ?? stockingGoodsImageUrl(goodsNo)}
+          referrerPolicy="no-referrer"
           alt={`${goodsNo} 商品图`}
           loading={loading}
           className={`absolute inset-0 size-full object-contain ${state === "loading" ? "opacity-0" : ""}`}
           onLoad={() => setState("loaded")}
-          onError={() => setState("unavailable")}
+          onError={handleError}
         />
       )}
     </div>

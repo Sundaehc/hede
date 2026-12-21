@@ -18,6 +18,7 @@ from api.operation_log_utils import write_operation_log
 from api.stock_product_images import add_stock_product_images
 from storage.stock_alert_rules import RuleConflict
 from storage.stock_alert_tasks import TaskConflict, business_today
+from storage.stock_brand_rules import read_brand_rules
 from storage.stock_overview import load_stock_overview, weekly_observations
 from storage.stock_portfolio_detail import load_portfolio_detail
 from storage.stock_phase_two import recovery_summary
@@ -33,7 +34,9 @@ def _overview(state, brand, today, refresh=False):
         return state.stock_alert_rules.list_rules(brand), state.stock_replenishment_rules.list_rules(brand)
 
     operating = getattr(state, "stock_operating", None)
+    brand_repo = getattr(state, "stock_brand_rules", None)
     return load_stock_overview(state.repository, brand, today, refresh=refresh, read_rules=read_rules,
+                               read_brand_rules=lambda: read_brand_rules(brand_repo, brand),
                                read_decisions=(lambda: operating.decisions(brand)) if operating else None)
 
 

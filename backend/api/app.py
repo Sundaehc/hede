@@ -41,6 +41,7 @@ from storage.stock_quality_reports import StockQualityReports
 from storage.stock_operating_rules import StockOperatingRepository
 from api.routes.stock_replenishment import router as stock_replenishment_router
 from api.routes.new_product_stocking import router as new_product_stocking_router
+from storage.stock_brand_rules import StockBrandRuleRepository
 from storage.stock_replenishment_rules import StockReplenishmentRuleRepository
 from api.routes.product_copywriting import router as product_copywriting_router
 from api.routes.product_goods import (
@@ -245,6 +246,9 @@ def create_app(*, settings, repository=None, image_matchers=None, inventory_repo
     app.state.stock_replenishment_rules = StockReplenishmentRuleRepository(product_engine) if product_engine is not None else None
     if app.state.stock_replenishment_rules is not None:
         app.state.stock_replenishment_rules.create_tables()
+    app.state.stock_brand_rules = StockBrandRuleRepository(product_engine) if product_engine is not None else None
+    if app.state.stock_brand_rules is not None:
+        app.state.stock_brand_rules.create_tables()
     app.state.product_copywriting_repository = ProductCopywritingRepository(product_engine) if product_engine is not None else None
     if app.state.product_copywriting_repository is not None:
         app.state.product_copywriting_repository.create_tables()

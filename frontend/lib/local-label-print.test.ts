@@ -127,6 +127,18 @@ describe("local EAN-13 label printing", () => {
 })
 
 describe("local print cancellation", () => {
+  it.each([
+    ["本次打印已取消", "无法区分主动取消和 Windows 队列移除"],
+    ["第 51–100 张未确认完成。后续 3 张未发送。", "第 51–100 张未确认完成。后续 3 张未发送。"],
+  ])("reports a stopped job without resending the batch for %s", async (error, expected) => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: false, error }), { status: 409 }))
+    vi.stubGlobal("fetch", fetchMock)
+    await expect(printLabelsWithLocalAgent([], DEFAULT_PURCHASE_PRINT_TEMPLATE, {
+      requestId: "a".repeat(32),
+    })).rejects.toMatchObject({ stopped: true, message: expect.stringContaining(expected) })
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
   it("does not send an already cancelled batch to the printer", async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal("fetch", fetchMock)

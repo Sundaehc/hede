@@ -1,15 +1,18 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vitest"
 
 import StylesPage from "./page"
 import { StyleImageThumbnail } from "@/components/jinbankuai/style-image-thumbnail"
-import { ApiError, listStyles } from "@/lib/jinbankuai/api"
+import { ApiError, getStockingGoodsImageFallback, listStyles } from "@/lib/jinbankuai/api"
+import { StockingGoodsImage } from "../stocking-requests/stocking-goods-image"
+import { ReviewPhoto } from "@/components/jinbankuai/review-conclusion-detail"
 import { progressImageInset } from "@/lib/jinbankuai/progress-image-inset"
 import type { PageData, StyleItem } from "@/lib/jinbankuai/types"
 
 vi.mock("@/lib/jinbankuai/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/jinbankuai/api")>(),
   listStyles: vi.fn(),
+  getStockingGoodsImageFallback: vi.fn(),
 }))
 vi.mock("@/lib/jinbankuai/styles-page-state", () => ({
   readStylesPageState: () => undefined,
@@ -83,6 +86,42 @@ test("retains the progress slot through fallback and failure without enlarging o
   expect(screen.getByRole("button", { name: /暂无鞋图/ })).toHaveClass("md:w-28", "md:h-16")
   view.rerender(<StyleImageThumbnail {...props} image={{ url: "/a.jpg" }} />)
   expect(screen.getByRole("button")).toHaveClass("size-14")
+})
+
+test("switches from a failed cloud thumbnail to stock then buyer without retrying the same object", () => {
+  const url = "/api/jinbankuai/styles/R100/image?color=01"
+  const stock = "https://example.invalid/R100.jpg"
+  const buyer = "/api/jinbankuai/buyer-assets/sample"
+  const image = { url, thumbnail_url: url + "&thumbnail=true", fallback_urls: [stock, buyer] }
+  const preview = vi.fn()
+  const view = render(<StyleImageThumbnail styleNo="R100" image={image} disabled={false} onPreview={preview} />)
+  const photo = () => view.container.querySelector("img")!
+  expect(photo()).toHaveAttribute("src", image.thumbnail_url)
+  fireEvent.error(photo())
+  expect(photo()).toHaveAttribute("src", stock)
+  fireEvent.error(photo())
+  expect(photo()).toHaveAttribute("src", buyer)
+  fireEvent.load(photo())
+  fireEvent.click(screen.getByRole("button"))
+  expect(preview).toHaveBeenCalledWith(buyer)
+  view.rerender(<ReviewPhoto image={image} label="审批图片" />)
+  expect(photo()).toHaveAttribute("src", url)
+  fireEvent.error(photo())
+  expect(photo()).toHaveAttribute("src", stock)
+})
+
+test("only requests an exact stock fallback on failure and resets when the goods number changes", async () => {
+  const fallback = "https://example.invalid/R10001.jpg"
+  vi.mocked(getStockingGoodsImageFallback).mockResolvedValueOnce({ url: fallback })
+  const view = render(<StockingGoodsImage goodsNo="R10001" />)
+  expect(getStockingGoodsImageFallback).not.toHaveBeenCalled()
+  fireEvent.error(screen.getByRole("img"))
+  await waitFor(() => expect(screen.getByRole("img")).toHaveAttribute("src", fallback))
+  expect(getStockingGoodsImageFallback).toHaveBeenCalledWith("R10001")
+  fireEvent.error(screen.getByRole("img"))
+  expect(screen.getByRole("status")).toHaveTextContent("图片不可用")
+  view.rerender(<StockingGoodsImage goodsNo="R10002" />)
+  expect(screen.getByRole("img")).toHaveAttribute("src", "/api/jinbankuai/stocking-requests/goods-image?goods_no=R10002&thumbnail=true")
 })
 
 test("keeps the same shoe proportions across different margins and preserves unreadable or full-frame images", () => {

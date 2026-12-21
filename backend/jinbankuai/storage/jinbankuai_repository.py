@@ -6,7 +6,6 @@
 
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
-import ntpath
 from typing import TypedDict
 import uuid
 from urllib.parse import quote
@@ -346,38 +345,36 @@ class StyleImageChoice(TypedDict):
     fallback_urls: list[str]
 
 
-def style_image_choices(
-    db: Session, style_nos: list[str], *, include_fallbacks: bool = True,
-) -> dict[str, StyleImageChoice]:
+def style_image_choices(db: Session, style_nos: list[str]) -> dict[str, StyleImageChoice]:
     """商品进度和待办共用同款取图顺序，只处理当前页的去重款号。"""
     if not style_nos:
         return {}
     style_nos = list(dict.fromkeys(style_nos))
     formal = [no for no in style_nos if not is_pending_style_no(no)]
     extra_colors = _catalog_extra_colors(db, formal) if formal else {}
-    shared = _shared_style_images(formal, extra_colors)
-    stock_nos = formal if include_fallbacks else [no for no in formal if no not in shared]
-    stock = _stock_style_images(db, stock_nos, extra_colors)
-    buyer_nos = style_nos if include_fallbacks else [no for no in style_nos if no not in shared and no not in stock]
-    buyer = _buyer_style_images(db, buyer_nos) if buyer_nos else {}
+    covers = us3_style_covers(db, formal, extra_colors)
+    stock = _stock_style_images(db, formal, extra_colors)
+    buyer = _buyer_style_images(db, style_nos)
 
     images: dict[str, StyleImageChoice] = {}
+    prefix = get_settings().api_prefix
     for no in style_nos:
-        urls = list(dict.fromkeys(url for url in (shared.get(no), stock.get(no), buyer.get(no)) if url))
+        main = None
+        if no in covers:
+            stem, _ = covers[no]
+            color = stem[len(no):]
+            query = f"?color={quote(color, safe='')}" if color else "?exact_style=true"
+            main = f"{prefix}/styles/{quote(no, safe='')}/image{query}"
+        urls = list(dict.fromkeys(url for url in (main, stock.get(no), buyer.get(no)) if url))
         if urls:
             original = urls[0]
             thumbnail = original
-            if original == shared.get(no):
+            if original == main:
                 thumbnail = f"{original}&thumbnail=true"
             elif original == buyer.get(no):
                 thumbnail = f"{original}?thumbnail=true"
             images[no] = {"url": original, "thumbnail_url": thumbnail, "fallback_urls": urls[1:]}
     return images
-
-
-def style_image_map(db: Session, style_nos: list[str]) -> dict[str, str]:
-    """只需要首选图的业务清单沿用原有返回结构。"""
-    return {no: image["url"] for no, image in style_image_choices(db, style_nos, include_fallbacks=False).items()}
 
 
 def _catalog_extra_colors(db: Session, style_nos: list[str]) -> dict[str, set[str]]:
@@ -430,21 +427,48 @@ def _catalog_extra_colors(db: Session, style_nos: list[str]) -> dict[str, set[st
     return colors
 
 
-def _shared_style_images(style_nos: list[str], extra_colors: dict[str, set[str]]) -> dict[str, str]:
-    if not style_nos:
+def us3_style_covers(
+    db: Session, style_nos: list[str], extra_colors: dict[str, set[str]] | None = None,
+    *, color: str | None = None,
+) -> dict[str, tuple[str, str]]:
+    """列表和取图共用匹配规则，只认当前环境的正式款，排除与独立款号重名的颜色货号。"""
+    storage = db.info.get("us3_image_storage")
+    formal = [no for no in style_nos if no and not is_pending_style_no(no)]
+    if not storage or not formal:
         return {}
-    prefix = get_settings().api_prefix
-    matches = style_images.images_for(
-        style_nos, exact_style=True,
-        extra_colors={no: {color.upper() for color in colors} for no, colors in extra_colors.items()},
-    )
-    urls = {}
-    for no, paths in matches.items():
-        # 记录确切的文件尾码，取图接口不会另选一个长得像的款。
-        color = ntpath.splitext(ntpath.basename(paths[0]))[0][len(no):]
-        query = f"?color={quote(color, safe='')}" if color else "?exact_style=true"
-        urls[no] = f"{prefix}/styles/{quote(no, safe='')}/image{query}"
-    return urls
+    if extra_colors is None:
+        standard = color and len(color) == 2 and color.isascii() and color.isalnum()
+        extra_colors = {} if standard else _catalog_extra_colors(db, formal)
+    matches = style_images.images_for(storage, formal, extra_colors)
+    if not matches:
+        return {}
+    candidates = {stem for items in matches.values() for stem, _ in items}
+    brands = dict(db.execute(select(JbkStyle.style_no, JbkStyle.brand_code).where(
+        JbkStyle.style_no.in_(candidates.union(matches)),
+    )).all())
+    brand = get_settings().brand_code
+    covers = {}
+    for no, items in matches.items():
+        if brands.get(no) != brand:
+            continue
+        for stem, key in items:
+            if color and stem != (no + color).upper():
+                continue
+            if stem != no.upper() and stem in brands:
+                continue
+            covers[no] = (stem, key)
+            break
+    return covers
+
+
+def stock_goods_image(db: Session, goods_no: str) -> str | None:
+    """备货申请的货号已包含色码，不扩展前缀或回退到其他颜色。"""
+    return db.scalar(text("""
+        select trim(image_url) from public.jst_full_stock
+        where style_code = :goods_no and trim(image_url) ~* '^https?://[^/[:space:]]'
+        order by sync_date desc nulls last, id desc
+        limit 1
+    """), {"goods_no": goods_no})
 
 
 def _stock_style_images(

@@ -16,6 +16,8 @@ import {
   updateProduct,
   updateSizeGroup,
   getReplenishment,
+  getBrandRules,
+  saveBrandRules,
   saveReplenishmentRule,
   createOverviewTasks,
   createStockAlertTasks,
@@ -103,6 +105,20 @@ test("batch alert assignment and processing send one request per batch and notif
     expect.objectContaining({ resources: ["stock-alert-tasks"] }),
     expect.objectContaining({ resources: ["stock-alert-tasks"] }),
   ])
+})
+
+test("reading a brand rule bypasses HTTP caching and saving invalidates stock recommendations", async () => {
+  await getBrandRules("smiley")
+  expect(messages).toHaveLength(0)
+  const [url, options] = vi.mocked(fetch).mock.calls[0]
+  expect(String(url)).toContain("/replenishment/brand-rules?brand=smiley")
+  expect(options?.cache).toBe("no-store")
+  const payload = { brand: "smiley", version: 3, values: { hot_sales: 550 } }
+  await saveBrandRules(payload)
+  const request = vi.mocked(fetch).mock.calls[1][1]
+  expect(request?.method).toBe("PUT")
+  expect(JSON.parse(String(request?.body))).toEqual(payload)
+  expect(messages).toEqual([expect.objectContaining({ resources: ["stock-alert-rules"] })])
 })
 
 test("supplier rules notify other tabs, and replenishment queries preserve filters and avoid HTTP caching", async () => {

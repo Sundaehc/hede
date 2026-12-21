@@ -15,12 +15,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
-from io import BytesIO
 from pathlib import Path
 import re
 from uuid import uuid4
 
-from PIL import Image
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -34,6 +32,7 @@ from jinbankuai.storage.models import (
     JbkBuyerSubmission,
     JbkBuyerSubmissionSupplier,
 )
+from jinbankuai.storage.style_images import image_mime
 from storage.us3_image_storage import UCloudUS3ImageStorage, US3ImageStorageError
 
 # 手动来源的 status：等人工核对，和自动采集的取值区分开
@@ -136,19 +135,9 @@ def asset_path(db: Session, sha: str, *, assets_dir: Path | None = None) -> Path
     return legacy if legacy is not None and _referenced_media(db, sha) else None
 
 
-def _image_mime(data: bytes) -> str | None:
-    try:
-        with Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
-            mime = Image.MIME.get(image.format)
-            image.verify()
-            return mime
-    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
-        return None
-
-
 def stage_asset(storage: UCloudUS3ImageStorage, data: bytes, mime: str) -> str:
     """手动提报只写 US3。同一环境、同一内容共用一个对象。"""
-    if not 0 < len(data) <= MAX_BYTES or mime not in ALLOWED_MIME or _image_mime(data) != mime:
+    if not 0 < len(data) <= MAX_BYTES or mime not in ALLOWED_MIME or image_mime(data) != mime:
         raise ValueError("Invalid buyer image")
     sha = hashlib.sha256(data).hexdigest()
     key = _asset_key(storage, _asset_relative_path(sha))
@@ -181,7 +170,7 @@ def _us3_asset(storage: UCloudUS3ImageStorage, sha: str, *, download: bool) -> B
     data = storage.download_bytes(key, max_bytes=MAX_BYTES)
     if data is None:
         return None
-    mime = _image_mime(data)
+    mime = image_mime(data)
     if not mime or mime not in ALLOWED_MIME or hashlib.sha256(data).hexdigest() != sha:
         raise US3ImageStorageError("Invalid buyer image content")
     return BuyerAsset(mime, len(data), relative, data=data)

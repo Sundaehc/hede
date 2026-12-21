@@ -417,8 +417,9 @@ export default function NewStockingRequestPage() {
   const formRef = useRef<HTMLFormElement>(null)
   const sending = useRef(false)
   const nextLine = useRef(1)
-  const locked = busy || pending !== null
-  const ready = pendingKey !== null && checkedKey === pendingKey
+  const canSubmit = session.status === "authenticated" && session.user.allowed_actions?.includes("stocking-requests:submit")
+  const locked = busy || pending !== null || !canSubmit
+  const ready = !!canSubmit && pendingKey !== null && checkedKey === pendingKey
 
   useEffect(() => {
     setConfirmation(null)
@@ -578,6 +579,10 @@ export default function NewStockingRequestPage() {
     } finally {
       setConfirmation(null)
     }
+  }
+
+  if (session.status === "authenticated" && !canSubmit) {
+    return <p className="surface-panel p-5 text-sm">当前账号仅可查看备货申请，无法提交新申请。</p>
   }
 
   return (

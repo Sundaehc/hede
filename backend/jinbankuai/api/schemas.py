@@ -132,7 +132,7 @@ class StyleItem(BaseModel):
         description="是否已建档。false 表示还没有正式款号，style_no 是 PENDING- 占位号",
     )
     image: StyleImage | None = Field(
-        None, description="鞋图；取聚水潭商品图，没有就 null"
+        None, description="未建档取买手提报图，正式货号依次取 US3 商品主图、聚水潭商品图、买手提报图"
     )
 
 
@@ -456,7 +456,7 @@ class TaskStepRow(BaseModel):
         True,
         description="是否已建档。false 表示还没有正式款号，style_no 是 PENDING- 占位号，前端别显示它",
     )
-    image: StyleImage | None = Field(None, description="未建档取买手提报图，正式货号依次取共享主图、聚水潭商品图、买手提报图")
+    image: StyleImage | None = Field(None, description="未建档取买手提报图，正式货号依次取 US3 商品主图、聚水潭商品图、买手提报图")
     node_no: str | None = Field(None, description="所属大环节编号")
     node_name: str = Field(..., description="所属大环节名称")
     step_code: str | None = Field(None, description="小步骤稳定 code；没关联上就是 null")

@@ -18,6 +18,111 @@ vi.mock("@/components/auth/auth-provider", () => ({
 
 afterEach(cleanup)
 
+test("首次加载失败后重试成功，不把初始结果标为过期", async () => {
+  getPlan
+    .mockRejectedValueOnce(new Error("加载失败"))
+    .mockResolvedValueOnce({ ...examplePlan(), basis: "brand" })
+  render(
+    <StockPlanningPanel brand="cbanner_womens" productId={1} manager={false} />
+  )
+  fireEvent.click(await screen.findByRole("button", { name: "重试" }))
+  expect(await screen.findByRole("button", { name: "试算需求" })).toBeEnabled()
+  expect(screen.queryByText(/当前仍显示上次结果/)).not.toBeInTheDocument()
+})
+
+test("只显示一次停补原因，计算依据可展开，未选活动时不显示空缺口", async () => {
+  getPlan.mockResolvedValueOnce({
+    ...examplePlan(),
+    basis: "brand",
+    grade: "较差",
+    recommended_total: 0,
+    blocked_reason: "消化余货，回暖后重评",
+    rule_notes: ["近 7 天出单 1 天"],
+  })
+  render(
+    <StockPlanningPanel brand="cbanner_womens" productId={1} manager={false} />
+  )
+  expect(await screen.findByText("暂停补单")).toBeVisible()
+  expect(screen.getAllByText(/消化余货，回暖后重评/)).toHaveLength(1)
+  expect(screen.getByText("未选择活动")).toBeVisible()
+  expect(screen.queryByText("缺口 — 双")).not.toBeInTheDocument()
+  const toggle = screen.getByRole("button", { name: "计算依据" })
+  expect(toggle).toHaveAttribute("aria-expanded", "false")
+  expect(screen.queryByText("近 7 天出单 1 天")).not.toBeInTheDocument()
+  fireEvent.click(toggle)
+  expect(toggle).toHaveAttribute("aria-expanded", "true")
+  expect(screen.getByText("近 7 天出单 1 天")).toBeVisible()
+  fireEvent.click(toggle)
+  expect(screen.queryByText("近 7 天出单 1 天")).not.toBeInTheDocument()
+})
+
+test("修改参数后提示旧结果，重新试算完成后允许复制最新配码", async () => {
+  const plan = {
+    ...examplePlan(),
+    basis: "brand",
+    recommended_total: 60,
+    suggested: { "36": 25, "37": 35 },
+  }
+  getPlan.mockResolvedValueOnce(plan).mockResolvedValueOnce({
+    ...plan,
+    recommended_total: 100,
+    suggested: { "36": 42, "37": 58 },
+  })
+  render(
+    <StockPlanningPanel brand="cbanner_womens" productId={1} manager={false} />
+  )
+  const copy = await screen.findByRole("button", { name: "复制配码" })
+  expect(copy).toBeEnabled()
+  fireEvent.change(screen.getByLabelText("同款起订（双）"), {
+    target: { value: "100" },
+  })
+  expect(screen.getByText(/当前仍显示上次结果/)).toBeVisible()
+  expect(copy).toBeDisabled()
+  fireEvent.click(screen.getByRole("button", { name: "试算需求" }))
+  expect(await screen.findByText(/配码合计 100 \/ 100 双/)).toBeVisible()
+  expect(screen.queryByText(/当前仍显示上次结果/)).not.toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "复制配码" })).toBeEnabled()
+})
+
+test("女鞋按整款试算，正价期和齐码核实参数只发给试算接口", async () => {
+  const model = {
+    ...examplePlan(),
+    basis: "brand",
+    grade: "一般",
+    recommended_total: 60,
+    rule_notes: ["整款缺口 25 双"],
+    pending_reasons: ["核对在途"],
+  }
+  getPlan.mockResolvedValueOnce(model).mockResolvedValueOnce({
+    ...model,
+    suggested: { "36": 25, "37": 35 },
+    weights: { "36": 10, "37": 15 },
+  })
+  render(
+    <StockPlanningPanel brand="cbanner_womens" productId={1} manager={false} />
+  )
+  fireEvent.change(await screen.findByLabelText("剩余正价天数"), {
+    target: { value: "35" },
+  })
+  fireEvent.change(screen.getByLabelText("同款起订（双）"), {
+    target: { value: "60" },
+  })
+  fireEvent.click(screen.getByLabelText("已核实样本为正常齐码销售日"))
+  expect(screen.queryByLabelText("补单总量（双）")).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "试算需求" }))
+  expect(await screen.findByText(/配码合计 60 \/ 60 双/)).toBeInTheDocument()
+  expect(getPlan).toHaveBeenLastCalledWith(
+    "cbanner_womens",
+    1,
+    expect.objectContaining({
+      remaining: 35,
+      minimum: 60,
+      verified: true,
+    }),
+    expect.any(AbortSignal)
+  )
+})
+
 function examplePlan(): StockPlan {
   return {
     sku: "SKU-BLUE",

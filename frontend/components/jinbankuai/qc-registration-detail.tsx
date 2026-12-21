@@ -140,7 +140,8 @@ export function QcRegistrationDetail({
   const allPagesReviewed =
     detail != null && reviewed?.total === detail.purchase_context.detail_count
   const correcting = correctionRevision !== null
-  const canEdit = ready && !storageError && !pending
+  const canEdit = ready && !storageError && !pending && session.status === "authenticated" &&
+    session.user.allowed_actions?.includes("qc-registration:assign")
   const canAssign = canEdit && (correcting
     ? detail?.can_correct === true && detail.registration.revision === correctionRevision
     : !assigned && detail?.can_assign === true)
@@ -483,6 +484,12 @@ export function QcRegistrationDetail({
                   ))}
                 </ol>
               </details>}
+              {session.status === "anonymous" && (
+                <Link href="/login" className="text-primary text-sm underline underline-offset-4">登录飞书后提交</Link>
+              )}
+              {session.status === "error" && (
+                <p role="alert" className="text-danger text-sm">{session.message}</p>
+              )}
               {canAssign && (
                 <section
                   className="border-border space-y-4 border-t pt-4"
@@ -557,8 +564,7 @@ export function QcRegistrationDetail({
                             !evidence.trim() ||
                             (correcting && !correctionReason.trim()) ||
                             !confirmed ||
-                            !allPagesReviewed ||
-                            session.status !== "authenticated"
+                            !allPagesReviewed
                           }
                           onClick={() => void submit()}
                         >
@@ -568,19 +574,6 @@ export function QcRegistrationDetail({
                           <span className="text-muted-foreground text-sm">
                             所选 QC {person.name || person.id}
                           </span>
-                        )}
-                        {session.status === "anonymous" && (
-                          <Link
-                            href="/login"
-                            className="text-primary text-sm underline underline-offset-4"
-                          >
-                            登录飞书后提交
-                          </Link>
-                        )}
-                        {session.status === "error" && (
-                          <p role="alert" className="text-danger text-sm">
-                            {session.message}
-                          </p>
                         )}
                       </div>
                     </div>

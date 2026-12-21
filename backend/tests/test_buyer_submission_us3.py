@@ -275,6 +275,11 @@ def test_authorization_and_read_only_switch_precede_us3(api, monkeypatch):
     monkeypatch.setattr(routes, "get_settings", lambda: SimpleNamespace(jinbankuai_write_enabled=False))
     assert _upload(client, data).status_code == 403
     client.app.state.user["permissions"] = []
+    monkeypatch.setattr(routes, "get_settings", lambda: SimpleNamespace(jinbankuai_write_enabled=True))
+    assert _upload(client, data).status_code == 403
+    client.app.state.user["page_access"] = {
+        f"/jinbankuai/{page}": "deny" for page in ("buyer-submissions", "picking", "materials")
+    }
     assert client.get(url).status_code == 403
     client.app.state.user = None
     assert client.get(url).status_code == 401

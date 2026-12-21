@@ -6,7 +6,7 @@ from fastapi import HTTPException, Request
 
 from api.feature_catalog import PAGE_FEATURES
 from domain.inventory_sources import normalize_document_type
-from jinbankuai.access_catalog import MANAGE as JINBANKUAI_MANAGE, PAGE_LABELS as JINBANKUAI_PAGES, VIEW as JINBANKUAI_VIEW
+from jinbankuai.access_catalog import MANAGE as JINBANKUAI_MANAGE, PAGE_LABELS as JINBANKUAI_PAGES
 
 
 PAGE_LABELS = {
@@ -124,9 +124,10 @@ FEATURE_LABELS.update({f"{page}:logs": f"{PAGE_LABELS[page]} · 查看操作日�
 ACCESS_LABELS = {**PAGE_LABELS, **FEATURE_LABELS}
 
 
-def page_view_permission(page: str) -> str:
+def page_view_permission(page: str) -> str | None:
+    """None means any signed-in account may view the page unless explicitly denied."""
     if page in JINBANKUAI_PAGES:
-        return JINBANKUAI_MANAGE if page.rsplit("/", 1)[-1] in {"flow-settings", "operation-logs", "purchase-requests"} else JINBANKUAI_VIEW
+        return JINBANKUAI_MANAGE if page.rsplit("/", 1)[-1] in {"flow-settings", "operation-logs", "purchase-requests"} else None
     if page.startswith("/stock-alerts/") or page in PAGE_DEPARTMENTS:
         return "product.view"
     return PAGE_VIEW_PERMISSIONS.get(page, "inventory.view")
@@ -155,7 +156,8 @@ def feature_access(user: Mapping[str, object] | None, page: str, action: str) ->
             return "deny"
         if page == "/admin" and not {"*", "system.admin"}.intersection(permissions):
             return "deny"
-        if page not in PAGE_DEPARTMENTS and page != "/account-settings" and page_override != "allow" and not {"*", page_view_permission(page)}.intersection(permissions):
+        required = page_view_permission(page)
+        if required and page not in PAGE_DEPARTMENTS and page != "/account-settings" and page_override != "allow" and not {"*", required}.intersection(permissions):
             return "deny"
     return override
 
@@ -373,6 +375,8 @@ def api_feature(request: Request, page: str) -> str | None:
     if page == "/stock-alerts/seasonal-analysis" and "/items/" in path:
         return "detail"
     if page in {"/stock-alerts/new-products", "/stock-alerts/slow-sales", "/stock-alerts/replenishment"}:
+        if path == "/stock-alerts/replenishment/brand-rules":
+            return None if method in reads else "rules"
         return "rules" if path.endswith("/rules") else None
     if page == "/stock-alerts/tasks":
         if path.endswith(("/assignees", "/batch-create", "/from-overview", "/batch-from-overview")) or (path == page and method == "POST"):

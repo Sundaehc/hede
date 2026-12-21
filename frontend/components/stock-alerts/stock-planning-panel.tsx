@@ -2,6 +2,14 @@
 
 import { useEffect, useState } from "react"
 import Link from "next/link"
+import {
+  Calculator,
+  ChartNoAxesColumn,
+  CirclePause,
+  LoaderCircle,
+  PackageOpen,
+  Truck,
+} from "lucide-react"
 import { useAuth } from "@/components/auth/auth-provider"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -22,12 +30,19 @@ import type {
   StockPlan,
 } from "@/lib/stock-planning"
 import { cn } from "@/lib/utils"
+import {
+  planningField,
+  readTrial,
+  TrialFields,
+  TrialSummary,
+} from "./brand-rules"
 
 const number = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 })
 const qty = (value: number | null | undefined) =>
   value == null ? "—" : number.format(value)
 const getError = (error: unknown) =>
   error instanceof Error ? error.message : "操作未完成，请重试。"
+
 const card = "min-w-0 rounded-xl border border-border bg-card p-4"
 const muted = "text-xs leading-relaxed text-muted-foreground"
 const table =
@@ -44,6 +59,7 @@ const orderStatus = {
   scheduled: "待到货",
 }
 const basisText = {
+  brand: "按品牌规则分配",
   smiley: "笑脸固定配比",
   same_product: "当前款色近 30 天分码净销",
   category: "同品类配比",
@@ -469,8 +485,10 @@ export function StockPlanningPanel({
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
   const [loading, setLoading] = useState(true)
+  const [needsTrial, setNeedsTrial] = useState(false)
 
   const reload = () => {
+    if (!plan) setNeedsTrial(false)
     setLoading(true)
     setError("")
     setRevision((value) => value + 1)
@@ -484,7 +502,10 @@ export function StockPlanningPanel({
         }
       })
       .catch((error) => {
-        if (!controller.signal.aborted) setError(getError(error))
+        if (!controller.signal.aborted) {
+          setError(getError(error))
+          setNeedsTrial(true)
+        }
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false)
@@ -513,8 +534,15 @@ export function StockPlanningPanel({
     )
 
   const smiley = plan.basis === "smiley"
-  const totalSent = plan.total ?? plan.recommended_total
-  const allocationTransit = smiley ? plan.source_transit : plan.eligible_transit
+  const branded = plan.basis === "brand"
+  const totalSent =
+    branded && brand !== "cbanner_mens"
+      ? plan.recommended_total
+      : (plan.total ?? plan.recommended_total)
+  const allocationTransit =
+    plan.allocation_transit ??
+    (smiley ? plan.source_transit : plan.eligible_transit)
+  const allocationStock = plan.allocation_stock ?? plan.stock
   const allocationSizes = smiley
     ? plan.sizes.filter((size) => plan.weights[size] > 0)
     : plan.sizes
@@ -538,6 +566,7 @@ export function StockPlanningPanel({
     0
   )
   const canUseBaseline =
+    !branded &&
     !smiley &&
     manager &&
     plan.category &&
@@ -552,21 +581,98 @@ export function StockPlanningPanel({
     setError("")
     setNotice("")
     setFilters((previous) => ({
-      total: previous.total,
-      need_by: previous.need_by,
-      campaign_id: previous.campaign_id,
+      ...previous,
+      reference_product_id: undefined,
+      reference_category: undefined,
       season,
     }))
   }
   const referenceLabel =
     plan.reference &&
     [plan.reference.label, plan.reference.color].filter(Boolean).join(" · ")
+  const quantityInput = (
+    <label className={planningField}>
+      {branded
+        ? brand === "eblan"
+          ? "首单总量（双）"
+          : "采购审核量（双）"
+        : "补单总量（双）"}
+      <Input
+        inputMode="numeric"
+        type="number"
+        min="1"
+        max="1000000"
+        step="1"
+        value={total}
+        disabled={smiley && !!plan.blocked_reason}
+        placeholder={
+          plan.recommended_total ? `建议 ${plan.recommended_total}` : undefined
+        }
+        onChange={(event) => setTotal(event.target.value)}
+      />
+    </label>
+  )
+  const referenceInputs = (
+    <>
+      <label className={planningField}>
+        销售季节
+        <Select
+          name="allocationSeason"
+          value={filters.season ?? plan.allocation_season}
+          disabled={loading || plan.allocation_seasons.length < 2}
+          onChange={(event) => changeSeason(event.target.value)}
+        >
+          {plan.allocation_seasons.map((season) => (
+            <option key={season} value={season}>
+              {season || "档案未登记"}
+            </option>
+          ))}
+        </Select>
+      </label>
+      <label className={planningField}>
+        配码参考
+        <Select
+          value={reference}
+          disabled={loading}
+          onChange={(event) => setReference(event.target.value)}
+        >
+          <option value="">
+            {branded ? "当前款色销量" : "当前款色销量 / 同品类配比"}
+          </option>
+          {plan.baseline && (
+            <option value={`category:${plan.category}`}>指定同品类配比</option>
+          )}
+          {plan.other_colors.length > 0 && (
+            <optgroup label="同原始货号其他颜色">
+              {plan.other_colors.map((item) => (
+                <option key={item.id} value={`color:${item.id}`}>
+                  {item.color} · {item.sku}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          {plan.related_categories.length > 0 && (
+            <optgroup label="同季节、跟高及尺码组的近品类">
+              {plan.related_categories.map((item) => (
+                <option key={item} value={`category:${item}`}>
+                  {item}
+                </option>
+              ))}
+            </optgroup>
+          )}
+        </Select>
+      </label>
+    </>
+  )
   return (
-    <div className="space-y-3">
-      <section className={card} aria-label="补单配码与需求试算">
+    <div className="min-w-0 space-y-3">
+      <section
+        className={cn(card, "@container p-3 sm:p-5")}
+        aria-label="补单配码与需求试算"
+      >
         <div className="flex flex-wrap items-baseline justify-between gap-1.5">
-          <h3 className="text-sm font-semibold">补单配码与需求试算</h3>
-          <span className={muted}>
+          <h3 className="text-[15px] font-semibold">补单配码与需求试算</h3>
+          <span className={cn(muted, "min-w-0 wrap-anywhere")}>
             {[
               plan.sku,
               plan.color,
@@ -577,6 +683,7 @@ export function StockPlanningPanel({
               .join(" · ")}
           </span>
         </div>
+        {branded && <TrialSummary plan={plan} />}
         {smiley && (
           <div className="mt-3 rounded-lg bg-primary/5 p-3 text-xs leading-6">
             <p>
@@ -597,20 +704,33 @@ export function StockPlanningPanel({
           </div>
         )}
         <form
-          className="mt-3 flex flex-wrap items-end gap-2"
+          className="mt-3 space-y-3 border-t pt-3"
+          onChange={(event) => {
+            if (
+              !(
+                event.target instanceof HTMLSelectElement &&
+                event.target.name === "allocationSeason"
+              )
+            ) {
+              setNeedsTrial(true)
+              setCopied(false)
+            }
+          }}
           onSubmit={(event) => {
             event.preventDefault()
             if (loading || (total && !positiveInt(total))) return
+            setNeedsTrial(false)
             setLoading(true)
             setError("")
             setNotice("")
             setCopied(false)
             setAdjust(null)
             setFilters({
+              ...(branded ? readTrial(event.currentTarget) : {}),
               need_by: destination,
               total: total ? Number(total) : undefined,
               campaign_id: campaign ? Number(campaign) : undefined,
-              season: plan.allocation_season,
+              season: (filters.season ?? plan.allocation_season) || undefined,
               reference_product_id: reference.startsWith("color:")
                 ? Number(reference.slice(6))
                 : undefined,
@@ -620,107 +740,81 @@ export function StockPlanningPanel({
             })
           }}
         >
-          <label className={muted}>
-            补单总量（双）
-            <Input
-              className="mt-1 w-32"
-              type="number"
-              min="1"
-              max="1000000"
-              step="1"
-              value={total}
-              disabled={smiley && !!plan.blocked_reason}
-              placeholder={
-                plan.recommended_total
-                  ? `建议 ${plan.recommended_total}`
-                  : undefined
-              }
-              onChange={(event) => setTotal(event.target.value)}
-            />
-          </label>
-          <label className={muted}>
-            需求日期
-            <Input
-              className="mt-1"
-              type="date"
-              min={plan.today}
-              value={destination}
-              onChange={(event) => setNeed(event.target.value)}
-            />
-          </label>
-          <label className={cn(muted, "min-w-36 flex-1")}>
-            营销活动
-            <Select
-              className="mt-1"
-              value={campaign}
-              onChange={(event) => setCampaign(event.target.value)}
+          {branded ? (
+            <TrialFields brand={brand} values={plan.brand_rules}>
+              {brand === "cbanner_womens" ? referenceInputs : quantityInput}
+            </TrialFields>
+          ) : (
+            !smiley && (
+              <div className="grid min-w-0 gap-3 @min-[26rem]:grid-cols-2">
+                {referenceInputs}
+              </div>
+            )
+          )}
+          <div className={cn("min-w-0", !smiley && "border-t pt-3")}>
+            <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1">
+              <h4 className="inline-flex items-center gap-2 text-sm font-semibold">
+                <ChartNoAxesColumn
+                  aria-hidden="true"
+                  className="size-4 text-muted-foreground"
+                />
+                需求预测
+              </h4>
+              {branded && (
+                <span className={muted}>按日期预测，不计入品牌补量</span>
+              )}
+            </div>
+            <div
+              className={cn(
+                "grid min-w-0 items-end gap-3",
+                branded
+                  ? "@min-[15.5rem]:grid-cols-[1.1fr_1fr] @min-[26rem]:grid-cols-[11rem_minmax(0,1fr)] @min-[34rem]:grid-cols-[12rem_minmax(0,1fr)_auto]"
+                  : "@min-[25rem]:grid-cols-2 @min-[42rem]:grid-cols-[9rem_11rem_minmax(0,1fr)_auto]"
+              )}
             >
-              <option value="">仅日常需求</option>
-              {plan.campaigns.map((entry) => (
-                <CampaignOption key={entry.id} campaign={entry} />
-              ))}
-            </Select>
-          </label>
-          <Button
-            type="submit"
-            size="lg"
-            disabled={loading || (!!total && !positiveInt(total))}
-          >
-            {loading ? "正在试算…" : total ? "生成配码" : "试算需求"}
-          </Button>
-          {!smiley && (
-            <div className="grid basis-full gap-2 border-t border-border pt-2 sm:grid-cols-2">
-              <label className={muted}>
-                销售季节
+              {!branded && quantityInput}
+              <label className={planningField}>
+                需求日期
+                <Input
+                  type="date"
+                  min={plan.today}
+                  value={destination}
+                  onChange={(event) => setNeed(event.target.value)}
+                />
+              </label>
+              <label className={planningField}>
+                营销活动
                 <Select
-                  className="mt-1"
-                  value={filters.season ?? plan.allocation_season}
-                  disabled={loading || plan.allocation_seasons.length < 2}
-                  onChange={(event) => changeSeason(event.target.value)}
+                  value={campaign}
+                  onChange={(event) => setCampaign(event.target.value)}
                 >
-                  {plan.allocation_seasons.map((season) => (
-                    <option key={season} value={season}>
-                      {season || "档案未登记"}
-                    </option>
+                  <option value="">仅日常需求</option>
+                  {plan.campaigns.map((entry) => (
+                    <CampaignOption key={entry.id} campaign={entry} />
                   ))}
                 </Select>
               </label>
-              <label className={muted}>
-                配码参考
-                <Select
-                  className="mt-1"
-                  value={reference}
-                  disabled={loading}
-                  onChange={(event) => setReference(event.target.value)}
-                >
-                  <option value="">当前款色销量 / 同品类配比</option>
-                  {plan.baseline && (
-                    <option value={`category:${plan.category}`}>
-                      指定同品类配比
-                    </option>
-                  )}
-                  {plan.other_colors.length > 0 && (
-                    <optgroup label="同原始货号其他颜色">
-                      {plan.other_colors.map((item) => (
-                        <option key={item.id} value={`color:${item.id}`}>
-                          {item.color} · {item.sku}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {plan.related_categories.length > 0 && (
-                    <optgroup label="同季节、跟高及尺码组的近品类">
-                      {plan.related_categories.map((item) => (
-                        <option key={item} value={`category:${item}`}>
-                          {item}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </Select>
-              </label>
+              <Button
+                type="submit"
+                size="lg"
+                className={cn(
+                  "min-w-28 px-4",
+                  branded && "col-span-full @min-[34rem]:col-auto"
+                )}
+                disabled={loading || (!!total && !positiveInt(total))}
+              >
+                {loading ? (
+                  <LoaderCircle
+                    aria-hidden="true"
+                    className="motion-safe:animate-spin"
+                  />
+                ) : (
+                  <Calculator aria-hidden="true" />
+                )}
+                {loading ? "正在试算…" : total ? "生成配码" : "试算需求"}
+              </Button>
             </div>
-          )}
+          </div>
         </form>
         {error && (
           <p role="alert" className="mt-2 text-sm text-destructive">
@@ -732,37 +826,88 @@ export function StockPlanningPanel({
             {notice}
           </p>
         )}
-        {plan.blocked_reason && (
-          <p className="mt-3 text-sm text-destructive">
-            {plan.blocked_reason}，已停止生成补单配码。
+        {!branded && plan.blocked_reason && (
+          <p
+            role="status"
+            className="mt-3 flex items-start gap-2 text-[13px] leading-5"
+          >
+            <CirclePause
+              aria-hidden="true"
+              className="mt-0.5 size-4 shrink-0 text-destructive"
+            />
+            <strong className="shrink-0 font-medium text-destructive">
+              暂停补单
+            </strong>
+            {plan.blocked_reason}
           </p>
         )}
-        <div
+        {needsTrial && !loading && (
+          <p role="status" className="mt-2 text-xs font-medium">
+            参数已修改，当前仍显示上次结果，请重新试算。
+          </p>
+        )}
+        <dl
+          aria-label="需求预测结果"
           aria-busy={loading}
-          className="mt-3 grid grid-cols-2 gap-2 text-sm sm:grid-cols-3"
+          className={cn(
+            "mt-4 grid grid-cols-1 divide-y rounded-xl border bg-muted/25 tabular-nums @min-[29rem]:grid-cols-3 @min-[29rem]:divide-x @min-[29rem]:divide-y-0",
+            loading && "opacity-60"
+          )}
         >
-          <div className="rounded-lg bg-muted/60 p-2.5">
-            日常需求{" "}
-            <strong className="tabular-nums">{qty(plan.demand.normal)}</strong>
-            <p className={muted}>缺口 {qty(plan.demand.normal_shortage)} 双</p>
-          </div>
-          <div className="rounded-lg bg-muted/60 p-2.5">
-            活动需求{" "}
-            <strong className="tabular-nums">
-              {qty(plan.demand.campaign)}
-            </strong>
-            <p className={muted}>
-              缺口 {qty(plan.demand.campaign_shortage)} 双
-            </p>
-          </div>
-          <div className="col-span-2 rounded-lg bg-muted/60 p-2.5 sm:col-span-1">
-            可抵扣在途{" "}
-            <strong className="tabular-nums">
-              {plan.stock_ready ? qty(eligible) : "—"}
-            </strong>
-            <p className={muted}>{plan.need_by} 前可到仓</p>
-          </div>
-        </div>
+          {[
+            {
+              label: "日常需求",
+              value: plan.demand.normal,
+              icon: PackageOpen,
+              detail:
+                plan.demand.normal_shortage == null
+                  ? "缺口待核"
+                  : `缺口 ${qty(plan.demand.normal_shortage)} 双`,
+            },
+            {
+              label: "活动需求",
+              value: plan.demand.campaign,
+              icon: ChartNoAxesColumn,
+              detail: !plan.selected_campaign
+                ? "未选择活动"
+                : plan.demand.campaign_shortage == null
+                  ? "缺口待核"
+                  : `缺口 ${qty(plan.demand.campaign_shortage)} 双`,
+            },
+            {
+              label: "可抵扣在途",
+              value: plan.stock_ready ? eligible : null,
+              icon: Truck,
+              detail: `${plan.need_by} 前可到仓`,
+            },
+          ].map(({ label, value, icon: Icon, detail }) => (
+            <div
+              key={label}
+              className="grid min-w-0 grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1 px-3 py-2.5 @min-[29rem]:block @min-[40rem]:px-4"
+            >
+              <dt className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <Icon className="size-3.5" aria-hidden="true" />
+                {label}
+              </dt>
+              <dd className="flex min-w-0 flex-wrap items-baseline justify-end gap-x-1.5 text-lg leading-6 font-semibold wrap-anywhere @min-[29rem]:mt-1 @min-[29rem]:justify-start">
+                {qty(value)}
+                {value != null && (
+                  <span className="text-xs font-normal text-muted-foreground">
+                    双
+                  </span>
+                )}
+              </dd>
+              <dd
+                className={cn(
+                  muted,
+                  "col-span-full text-right @min-[29rem]:mt-0.5 @min-[29rem]:text-left"
+                )}
+              >
+                {detail}
+              </dd>
+            </div>
+          ))}
+        </dl>
         {plan.selected_campaign && (
           <p className={cn(muted, "mt-2")}>
             {plan.selected_campaign.name} · 系数 {plan.selected_campaign.factor}{" "}
@@ -785,158 +930,176 @@ export function StockPlanningPanel({
           {!plan.stock_ready &&
             " · 库存未对齐、缺失或分码有冲突，暂不自动配码及抵扣。"}
         </p>
-        {totalSent != null && plan.sizes.length > 0 && !plan.blocked_reason && (
-          <div className="mt-4 space-y-2 border-t pt-3">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h4 className="text-sm font-medium">配码试算结果</h4>
-              <span className={muted}>
-                {adjust
-                  ? "手动配码"
-                  : plan.suggested
-                    ? basisText[plan.basis]
-                    : plan.reference &&
-                        !Object.keys(plan.reference.weights).length
-                      ? "参考款色样本不足，可改选或手调"
-                      : "未生成自动建议，可手动填写"}
-              </span>
-            </div>
-            <p className={muted}>
-              {smiley ? (
-                "补后库存为现货、采购在途和本次补单之和。"
-              ) : (
-                <>
-                  {[
-                    plan.allocation_season || "季节未登记",
-                    plan.heel_group || "跟高未登记",
-                    referenceLabel,
-                    plan.reference?.sales_start && plan.reference.cutoff
-                      ? `${plan.reference.sales_start} 至 ${plan.reference.cutoff}`
-                      : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                  。补后库存为现货、可抵扣在途和本次补单之和，供核对配码。
-                </>
-              )}
-            </p>
-            <div className="overflow-auto rounded-lg border">
-              <table className={cn(table, "min-w-[36rem] tabular-nums")}>
-                <thead>
-                  <tr>
-                    <th>尺码</th>
-                    <th>现货</th>
-                    <th>{smiley ? "目标配比" : "近 30 天净销"}</th>
-                    {plan.reference?.kind === "other_color" && (
-                      <th>参考色净销</th>
-                    )}
-                    <th>{smiley ? "采购在途" : "可抵扣在途"}</th>
-                    <th>本次补单</th>
-                    <th>补后库存</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {allocationSizes.map((size) => (
-                    <tr key={size}>
-                      <td>{size}</td>
-                      <td>
-                        {qty(plan.stock_ready ? (plan.stock[size] ?? 0) : null)}
-                      </td>
-                      <td>
-                        {smiley
-                          ? `${plan.weights[size]}%`
-                          : qty(
-                              plan.sales_complete
-                                ? (plan.sales[size] ?? 0)
-                                : null
-                            )}
-                      </td>
+        {totalSent != null &&
+          plan.sizes.length > 0 &&
+          !plan.blocked_reason &&
+          (!branded || plan.suggested) && (
+            <div className="mt-4 space-y-2 border-t pt-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h4 className="text-sm font-medium">配码试算结果</h4>
+                <span className={muted}>
+                  {adjust
+                    ? "手动配码"
+                    : plan.suggested
+                      ? basisText[plan.basis]
+                      : plan.reference &&
+                          !Object.keys(plan.reference.weights).length
+                        ? "参考款色样本不足，可改选或手调"
+                        : "未生成自动建议，可手动填写"}
+                </span>
+              </div>
+              <p className={muted}>
+                {branded ? (
+                  "核对分码权重及整款合计。补后库存为当前在仓、计入在途与本次补量之和。"
+                ) : smiley ? (
+                  "补后库存为现货、采购在途和本次补单之和。"
+                ) : (
+                  <>
+                    {[
+                      plan.allocation_season || "季节未登记",
+                      plan.heel_group || "跟高未登记",
+                      referenceLabel,
+                      plan.reference?.sales_start && plan.reference.cutoff
+                        ? `${plan.reference.sales_start} 至 ${plan.reference.cutoff}`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                    。补后库存为现货、可抵扣在途和本次补单之和，供核对配码。
+                  </>
+                )}
+              </p>
+              <div className="overflow-auto rounded-lg border">
+                <table className={cn(table, "min-w-[36rem] tabular-nums")}>
+                  <thead>
+                    <tr>
+                      <th>尺码</th>
+                      <th>现货</th>
+                      <th>
+                        {branded
+                          ? "分码权重"
+                          : smiley
+                            ? "目标配比"
+                            : "近 30 天净销"}
+                      </th>
                       {plan.reference?.kind === "other_color" && (
+                        <th>参考色净销</th>
+                      )}
+                      <th>{smiley ? "采购在途" : "可抵扣在途"}</th>
+                      <th>本次补单</th>
+                      <th>补后库存</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {allocationSizes.map((size) => (
+                      <tr key={size}>
+                        <td>{size}</td>
                         <td>
                           {qty(
-                            plan.reference.sales
-                              ? (plan.reference.sales[size] ?? 0)
+                            plan.stock_ready
+                              ? (allocationStock[size] ?? 0)
                               : null
                           )}
                         </td>
-                      )}
-                      <td>
-                        {qty(
-                          plan.stock_ready
-                            ? (allocationTransit[size] ?? 0)
-                            : null
+                        <td>
+                          {branded
+                            ? qty(plan.weights[size])
+                            : smiley
+                              ? `${plan.weights[size]}%`
+                              : qty(
+                                  plan.sales_complete
+                                    ? (plan.sales[size] ?? 0)
+                                    : null
+                                )}
+                        </td>
+                        {plan.reference?.kind === "other_color" && (
+                          <td>
+                            {qty(
+                              plan.reference.sales
+                                ? (plan.reference.sales[size] ?? 0)
+                                : null
+                            )}
+                          </td>
                         )}
-                      </td>
-                      <td>
-                        <Input
-                          className="h-8 w-20"
-                          aria-label={`补单 ${size} 码`}
-                          type="number"
-                          min="0"
-                          max="1000000"
-                          step="1"
-                          value={adjusted[size]}
-                          disabled={loading}
-                          onChange={(event) => {
-                            setCopied(false)
-                            setAdjust({
-                              ...adjusted,
-                              [size]: event.target.value,
-                            })
-                          }}
-                        />
-                      </td>
-                      <td className="font-semibold text-primary">
-                        {qty(
-                          plan.stock_ready && readySize(adjusted[size])
-                            ? (plan.stock[size] ?? 0) +
-                                (allocationTransit[size] ?? 0) +
-                                Number(adjusted[size])
-                            : null
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p
-                className={cn(
-                  "text-sm tabular-nums",
-                  !balance && "text-destructive"
-                )}
-              >
-                配码合计 {qty(adjustedTotal)} / {qty(totalSent)} 双
-                {balance ? " · 数量一致" : " · 请调整至与总量一致"}
-              </p>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={
-                  loading ||
-                  !balance ||
-                  !plan.stock_ready ||
-                  (!smiley && !plan.sales_complete)
-                }
-                onClick={async () => {
-                  try {
-                    const rows = allocationSizes.map((size) =>
-                      [plan.sku, size, adjusted[size]].join("\t")
-                    )
-                    await navigator.clipboard.writeText(
-                      ["货号\t尺码\t补单双数", ...rows].join("\n")
-                    )
-                    setCopied(true)
-                  } catch {
-                    setError("无法复制，请检查浏览器的剪贴板权限。")
+                        <td>
+                          {qty(
+                            plan.stock_ready
+                              ? (allocationTransit[size] ?? 0)
+                              : null
+                          )}
+                        </td>
+                        <td>
+                          <Input
+                            className="h-8 w-20"
+                            aria-label={`补单 ${size} 码`}
+                            type="number"
+                            min="0"
+                            max="1000000"
+                            step="1"
+                            value={adjusted[size]}
+                            disabled={loading}
+                            onChange={(event) => {
+                              setCopied(false)
+                              setAdjust({
+                                ...adjusted,
+                                [size]: event.target.value,
+                              })
+                            }}
+                          />
+                        </td>
+                        <td className="font-semibold text-primary">
+                          {qty(
+                            plan.stock_ready && readySize(adjusted[size])
+                              ? (allocationStock[size] ?? 0) +
+                                  (allocationTransit[size] ?? 0) +
+                                  Number(adjusted[size])
+                              : null
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p
+                  className={cn(
+                    "text-sm tabular-nums",
+                    !balance && "text-destructive"
+                  )}
+                >
+                  配码合计 {qty(adjustedTotal)} / {qty(totalSent)} 双
+                  {balance ? " · 数量一致" : " · 请调整至与总量一致"}
+                </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={
+                    loading ||
+                    needsTrial ||
+                    !balance ||
+                    !plan.stock_ready ||
+                    (!smiley && !plan.sales_complete)
                   }
-                }}
-              >
-                {copied ? "已复制" : "复制配码"}
-              </Button>
+                  onClick={async () => {
+                    try {
+                      const rows = allocationSizes.map((size) =>
+                        [plan.sku, size, adjusted[size]].join("\t")
+                      )
+                      await navigator.clipboard.writeText(
+                        ["货号\t尺码\t补单双数", ...rows].join("\n")
+                      )
+                      setCopied(true)
+                    } catch {
+                      setError("无法复制，请检查浏览器的剪贴板权限。")
+                    }
+                  }}
+                >
+                  {copied ? "已复制" : "复制配码"}
+                </Button>
+              </div>
             </div>
-          </div>
-        )}
+          )}
         {plan.sizes.length === 0 && (
           <p className={cn(muted, "mt-2")}>
             该商品缺少有效尺码组，请先补齐商品档案。

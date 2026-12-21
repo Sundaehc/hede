@@ -60,6 +60,7 @@ function SettingsForm({ initial, nodes, initialStyle, reload }: {
   reload: () => void
 }) {
   const { state: session } = useAuthSession()
+  const canEdit = session.status === "authenticated" && session.user.allowed_actions?.includes("notification-settings:edit")
   const [saved, setSaved] = useState(initial)
   const [draft, setDraft] = useState(() => toDraft(initial.preferences))
   const [busy, setBusy] = useState(false)
@@ -87,7 +88,7 @@ function SettingsForm({ initial, nodes, initialStyle, reload }: {
   const hasRule = draft.daily || draft.new_tasks || draft.due || draft.watches.length > 0
 
   async function persist(wanted: NotificationPreferences, unsubscribe = false) {
-    if (pending.current || session.status !== "authenticated" || conflict) return
+    if (!canEdit || pending.current || session.status !== "authenticated" || conflict) return
     setNotice("")
     setFailure("")
     if (wanted.enabled && !(wanted.daily_time || wanted.new_tasks || wanted.due_before_hours || wanted.watches.length)) {
@@ -144,7 +145,8 @@ function SettingsForm({ initial, nodes, initialStyle, reload }: {
   }
 
   return (
-    <div className="space-y-4" aria-busy={busy}>
+    <fieldset className="min-w-0 space-y-4" aria-busy={busy} disabled={!canEdit}>
+      {session.status === "authenticated" && !canEdit && <p className="text-muted-foreground text-sm">当前账号仅可查看个人飞书通知设置。</p>}
       <section className="surface-panel flex flex-wrap items-start justify-between gap-4 p-4 sm:p-5" aria-label="订阅状态">
         <div className="space-y-1">
           <Switch checked={draft.enabled} disabled={busy} onChange={(enabled) => edit({ enabled })}>启用个人飞书通知</Switch>
@@ -224,7 +226,7 @@ function SettingsForm({ initial, nodes, initialStyle, reload }: {
         {conflict && <Button variant="outline" onClick={reload}>重新加载设置</Button>}
         {failure && <span className="text-danger min-w-0 text-sm break-words" role="alert">{failure}</span>}
       </div>
-    </div>
+    </fieldset>
   )
 }
 

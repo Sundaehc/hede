@@ -187,6 +187,8 @@ export interface CurrentUser {
   name: string
   avatar_url: string | null
   session_expires_in_ms?: number
+  allowed_actions?: string[]
+  can_approve_tasks?: boolean
   can_view_all_tasks?: boolean
   picking_role?: "operations" | "product_group" | null
 }

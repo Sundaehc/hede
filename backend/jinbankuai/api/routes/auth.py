@@ -6,16 +6,21 @@ from dataclasses import dataclass
 from fastapi import HTTPException, Request
 from sqlalchemy import select
 
-from api.page_access import feature_access, page_access
+from api.page_access import feature_access, page_access, page_view_permission
 from api.routes.auth import user_has_permission
-from jinbankuai.access_catalog import MANAGE, PAGE_LABELS, PREFIX, VIEW
+from jinbankuai.access_catalog import MANAGE, PAGE_FEATURES, PAGE_LABELS, PREFIX, VIEW
 from jinbankuai.config import get_settings
 from jinbankuai.storage.db import get_session_factory
 from jinbankuai.storage.models import JbkPerson, JbkStyle, JbkTask
 
 TEST_PREFIX = "dev_test:"
 _READ = {"GET", "HEAD"}
-_MANAGEMENT_PAGES = {"flow-settings", "operation-logs", "purchase-requests"}
+# These actions previously came with the role's VIEW grant. Default visibility
+# must not silently give new readers permission to submit or modify records.
+_VIEW_ROLE_ACTIONS = {
+    ("tasks", "complete"), ("buyer-submissions", "edit"),
+    ("stocking-requests", "submit"), ("notification-settings", "edit"),
+}
 _PERSONAL_RESOURCES = {
     "tasks", "buyer-submissions", "stocking-requests", "notification-settings",
     "workflow-requests", "picking-requests", "archive-requests",
@@ -54,10 +59,12 @@ def _main_user(request: Request) -> dict | None:
 
 def _viewer(user: dict, page: str) -> bool:
     path = f"{PREFIX}/{page}"
+    if path not in PAGE_LABELS:
+        return False
     override = page_access(user, path)
     if override is not None:
         return override == "allow"
-    return user_has_permission(user, MANAGE if page in _MANAGEMENT_PAGES else VIEW)
+    return user_has_permission(user, page_view_permission(path))
 
 
 def _can_act(user: dict, page: str, action: str) -> bool:
@@ -67,6 +74,8 @@ def _can_act(user: dict, page: str, action: str) -> bool:
     override = feature_access(user, path, action)
     if override is not None:
         return override == "allow"
+    if (page, action) in _VIEW_ROLE_ACTIONS:
+        return user_has_permission(user, VIEW)
     if page == "flow-settings":
         return user_has_permission(user, "system.admin")
     return user_has_permission(user, MANAGE)
@@ -135,19 +144,49 @@ def picking_role(user: dict) -> str | None:
     mark = feature_access(primary, path, "mark")
     if approve == "allow" or (approve != "deny" and open_id in designated):
         return "product_group"
-    if mark == "allow" or (mark != "deny" and primary.get("department_code") == "运营部"):
+    operations = primary.get("department_code") == "运营部" and (
+        user_has_permission(primary, VIEW) or page_access(primary, path) == "allow"
+    )
+    if mark == "allow" or (mark != "deny" and operations):
         return "operations"
     return None
+
+
+def session_access(actor: dict) -> dict:
+    """Expose the same action decisions used by the write routes to the workspace."""
+    user = actor["main_user"]
+    role = picking_role(actor)
+    special = {
+        "picking:approve": role == "product_group",
+        "picking:mark": role == "operations",
+        "tasks:view_all": can_view_all_tasks(actor),
+    }
+    granted = []
+    for path, actions in PAGE_FEATURES.items():
+        page = path.rsplit("/", 1)[-1]
+        for action in actions:
+            key = f"{page}:{action}"
+            allowed = special[key] if key in special else _can_act(user, page, action)
+            if allowed:
+                granted.append(key)
+    return {
+        "picking_role": role,
+        "can_view_all_tasks": bool(actor["open_id"]) and special["tasks:view_all"],
+        "can_approve_tasks": _task_scope(user, approval=True) is not None,
+        "allowed_actions": granted,
+    }
 
 
 def _route_pages(resource: str, tail: str, method: str) -> tuple[str, ...]:
     if resource == "flow" and tail == "/definition":
         return tuple(path.rsplit("/", 1)[-1] for path in PAGE_LABELS)
     if resource == "styles" and method in _READ:
-        return ("styles", "overdue", "tasks")
+        if re.fullmatch(r"/[^/]+/image", tail):
+            return ("styles", "overdue", "tasks", "materials", "pricing", "qc-registration", "review-conclusions")
+        return ("styles",) if tail == "/" else ("styles", "overdue", "tasks")
     if resource == "buyer-assets":
         return ("buyer-submissions", "picking", "materials")
-    if resource == "stocking-requests" and tail in {"/detail", "/goods-image", "/"}:
+    if resource == "stocking-requests" and tail in {"/detail", "/goods-image", "/goods-image-fallback", "/"}:
         return ("stocking-requests", "purchase-requests")
     if resource == "styles" and tail.endswith("/archive"):
         return ("materials",)
@@ -164,10 +203,8 @@ def _write_rule(actor: dict, resource: str, tail: str) -> None:
     user = actor["main_user"]
     page = _PAGE_BY_RESOURCE.get(resource, resource)
     action = "edit"
-    if resource == "stocking-requests" and not _viewer(user, "stocking-requests"):
-        raise HTTPException(403, "当前账号没有运营备货申请提交权限")
-    if resource in {"buyer-submissions", "stocking-requests", "notification-settings"}:
-        return
+    if resource == "stocking-requests":
+        action = "submit"
     if resource == "tasks":
         if tail.endswith(("/complete", "/approve")):
             return  # the handler checks the assigned actor in the writing transaction
@@ -210,6 +247,8 @@ def require_business_session(request: Request) -> dict:
     resource, _, suffix = request.url.path.removeprefix(PREFIX + "/").partition("/")
     tail = "/" + suffix
     pages = _route_pages(resource, tail, request.method)
+    if resource == "styles" and tail == "/" and request.method in _READ and request.query_params.get("overdue") in {"true", "1"}:
+        pages += ("overdue",)
     if resource == "activity-logs" and request.query_params.get("category", "business") == "business":
         if request.query_params.get("style_reference"):
             pages += ("styles",)
@@ -239,15 +278,24 @@ def require_business_session(request: Request) -> dict:
     return actor
 
 
+def _task_scope(user: dict, *, approval: bool) -> str | None:
+    if not _viewer(user, "tasks"):
+        return None
+    if approval and feature_access(user, f"{PREFIX}/review-conclusions", "approve") == "deny":
+        return None
+    if _can_act(user, "tasks", "assign") or (approval and _can_act(user, "review-conclusions", "approve")):
+        return "all"
+    return "mine" if _can_act(user, "tasks", "complete") else None
+
+
 def require_task_actor(db, task_id: int, actor: dict, *, approval: bool = False) -> None:
     from jinbankuai.storage.jinbankuai_repository import _task_assignee_filter
 
-    if approval and feature_access(actor["main_user"], f"{PREFIX}/review-conclusions", "approve") == "deny":
-        raise HTTPException(403, "当前账号没有审批权限")
-    if _can_act(actor["main_user"], "tasks", "assign") or (approval and _can_act(
-        actor["main_user"], "review-conclusions", "approve",
-    )):
+    scope = _task_scope(actor["main_user"], approval=approval)
+    if scope == "all":
         return
+    if scope is None:
+        raise HTTPException(403, "当前账号没有审批权限" if approval else "当前账号没有待办办理权限")
     # Workflow writers lock the style first, then its tasks.
     locked_style = db.scalar(select(JbkStyle.id).join(JbkTask, JbkTask.style_no == JbkStyle.style_no)
                              .where(JbkTask.id == task_id).with_for_update(of=JbkStyle))

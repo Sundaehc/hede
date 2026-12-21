@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { InventoryDetailPanel } from "@/components/inventory-admin/inventory-detail-panel"
 import { DEFAULT_PURCHASE_PRINT_TEMPLATE } from "@/components/inventory-admin/purchase-print-template-editor"
 import type { InventoryPrintLabel, InventoryRecord } from "@/lib/api"
+import { LocalLabelPrintError } from "@/lib/local-label-print"
 
 const { labelsMock, printMock, cancelMock } = vi.hoisted(() => ({
   labelsMock: vi.fn(), printMock: vi.fn(), cancelMock: vi.fn(),
@@ -18,7 +19,8 @@ vi.mock("@/lib/api", async () => ({
   listInventoryAccountSubjects: async () => ({ items: [] }),
   listSizeGroupOptions: async () => ({ items: [] }),
 }))
-vi.mock("@/lib/local-label-print", () => ({
+vi.mock("@/lib/local-label-print", async () => ({
+  ...(await vi.importActual<typeof import("@/lib/local-label-print")>("@/lib/local-label-print")),
   printLabelsWithLocalAgent: printMock, cancelLabelsWithLocalAgent: cancelMock,
 }))
 
@@ -95,6 +97,23 @@ test("cancels a submitted request exactly once and ignores late success", async 
   expect(screen.queryByText("打印任务已发送")).not.toBeInTheDocument()
   await act(async () => cancel.resolve({ ok: true, status: "cancelled" }))
   expect(await screen.findByText("已取消本次打印任务")).toBeInTheDocument()
+})
+
+test("a stopped queue shows the affected batch and removes the stale cancel control", async () => {
+  const reason = "第 51–100 张未确认完成。后续 3 张未发送。"
+  printMock.mockImplementation(async (_labels, _config, options) => {
+    options.onSending()
+    throw new LocalLabelPrintError(reason, true)
+  })
+  render(panel())
+  const user = await startPrint()
+  expect(await screen.findByText("打印已停止")).toBeInTheDocument()
+  expect(screen.getByText(reason)).toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "确定" }))
+  expect(screen.queryByRole("button", { name: "取消打印" })).not.toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "打印" })).toBeEnabled()
+  expect(cancelMock).not.toHaveBeenCalled()
+  expect(printMock).toHaveBeenCalledOnce()
 })
 
 test("keeps cancel available after sending and reports a task that already left the queue", async () => {

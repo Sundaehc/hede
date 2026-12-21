@@ -123,7 +123,11 @@ export function reviewPurchaseDemand(line: PurchaseDemandLine, decision: "approv
 }
 
 export function stockingGoodsImageUrl(goodsNo: string) {
-  return `${BASE}/stocking-requests/goods-image${qs({ goods_no: goodsNo })}`
+  return `${BASE}/stocking-requests/goods-image${qs({ goods_no: goodsNo, thumbnail: true })}`
+}
+
+export function getStockingGoodsImageFallback(goodsNo: string) {
+  return request<{ url: string | null }>(`/stocking-requests/goods-image-fallback${qs({ goods_no: goodsNo })}`)
 }
 
 export type StockingRequestBody = {

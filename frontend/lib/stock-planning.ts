@@ -42,6 +42,28 @@ export type ArrivalBoard = {
   total: number
 }
 export type PlanFilters = {
+  remaining?: number
+  minimum?: number
+  lead?: number
+  horizon?: number
+  box?: number
+  daily?: number
+  gross?: boolean
+  sell?: number
+  safety?: number
+  backlog?: number
+  margin?: number
+  core?: string
+  style_sku?: string
+  avg_check?: string
+  regular_style?: boolean
+  factor?: number
+  recoverable?: number
+  template?: string
+  first?: boolean
+  verified?: boolean
+  exception?: boolean
+  two_weeks_below?: boolean
   need_by?: string
   total?: number
   campaign_id?: number
@@ -50,6 +72,21 @@ export type PlanFilters = {
   reference_product_id?: number
 }
 export type StockPlan = {
+  brand_rules?: import("./stock-replenishment").BrandRuleValues | null
+  original_grade?: string | null
+  rule_notes?: string[]
+  pending_reasons?: string[]
+  allocation_stock?: Quantities
+  allocation_transit?: Quantities
+  warehouse_stock?: number
+  daily_sales?: string | null
+  stock_days?: string | null
+  size_details?: Array<{
+    name: string
+    at_risk: boolean
+    shortage: number
+    variance?: number
+  }>
   grade?: string
   grade_end?: string | null
   sales_180?: number | null
@@ -93,6 +130,7 @@ export type StockPlan = {
   baseline: Quantities | null
   legacy_baseline: Quantities | null
   basis:
+    | "brand"
     | "smiley"
     | "same_product"
     | "category"

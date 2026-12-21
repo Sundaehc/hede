@@ -1,10 +1,11 @@
-"""Replenishment estimates. MOQ is a supplier total, never a per-style floor."""
+"""Replenishment estimates. Brand policy takes precedence over supplier defaults."""
 from collections import defaultdict
 from decimal import Decimal
 from fractions import Fraction
 from math import ceil
 
 from domain.smiley_replenishment import smiley_plan
+from domain.brand_replenishment import brand_plan
 
 
 def _number(value):
@@ -18,12 +19,14 @@ def _days(stock, demand):
     return str((Decimal(value.numerator) / value.denominator).quantize(Decimal("0.1")))
 
 
-def evaluate_replenishment(item, rule, *, deduct_transit=False):
+def evaluate_replenishment(item, rule, *, deduct_transit=False, brand_rules=None):
+    if "brand_metrics" in item:
+        return {**{k: v for k, v in item.items() if k != "brand_metrics"}, **brand_plan(item, rules=brand_rules)}
     if item.get("brand") == "smiley":
         plan = smiley_plan(sales_180=item.get("sales_180"), sales_365=item.get("sales_365"),
                            names=[size["name"] for size in item["sizes"]], available=item["available_quantity"],
                            stock=item["stock_by_size"], transit=item["transit_by_size"],
-                           issues=item["issues"], size_issues=item["size_issues"])
+                           issues=item["issues"], size_issues=item["size_issues"], rules=brand_rules)
         return {**item, **plan}
     issues = list(item["issues"])
     daily = Fraction(max(_number(item["net_sales"]), Decimal(0))) / item["observation_days"] if item["observation_days"] else Fraction(0)
@@ -62,21 +65,25 @@ def evaluate_replenishment(item, rule, *, deduct_transit=False):
 
 
 def select_replenishment(facts, rules, *, supplier="", query="", status="suggested", grade="", page=1, page_size=25,
-                         deduct_transit=False, blocked=None):
+                         deduct_transit=False, blocked=None, brand_rules=None):
     # Blocked products must not contribute to the supplier's minimum-order quantities.
     blocked = blocked or {}
     evaluated = []
     for item in facts["items"]:
         if item["id"] in blocked:
-            graded = item
+            graded = {k: v for k, v in item.items() if k != "brand_metrics"}
+            if "brand_metrics" in item:
+                graded.update(grade=brand_plan(item, rules=brand_rules)["grade"], original_grade=item["brand_metrics"].get("original"),
+                              replenishment_reason=blocked[item["id"]])
             if item.get("brand") == "smiley":
-                graded = {**item, "grade": evaluate_replenishment(item, None)["grade"],
+                graded = {**item, "grade": evaluate_replenishment(item, None, brand_rules=brand_rules)["grade"],
                           "replenishment_reason": blocked[item["id"]]}
             evaluated.append({**graded, "suggested_quantity": None, "pending_reasons": [],
                               "size_details": [], "blocked_reason": blocked[item["id"]],
                               "cover_days": None, "lead_days": None, "daily_sales": None, "stock_days": None})
         else:
-            evaluated.append(evaluate_replenishment(item, rules.get(item["supplier"]), deduct_transit=deduct_transit))
+            evaluated.append(evaluate_replenishment(item, rules.get(item["supplier"]), deduct_transit=deduct_transit,
+                                                      brand_rules=brand_rules))
     supplier_totals = defaultdict(lambda: {"suggested_quantity": 0, "pending_products": 0, "suggested_products": 0})
     for item in evaluated:
         if not item["supplier"]:
@@ -87,7 +94,7 @@ def select_replenishment(facts, rules, *, supplier="", query="", status="suggest
         total["suggested_products"] += (item["suggested_quantity"] or 0) > 0
     summaries = []
     for name, total in sorted(supplier_totals.items()):
-        minimum = rules.get(name, {}).get("min_order_qty")
+        minimum = None if facts.get("brand_grades") else rules.get(name, {}).get("min_order_qty")
         gap = max(0, minimum - total["suggested_quantity"]) if minimum is not None else None
         summaries.append({"supplier": name, **total, "min_order_qty": minimum, "moq_gap": gap,
                           "meets_moq": gap == 0 if minimum is not None else None})

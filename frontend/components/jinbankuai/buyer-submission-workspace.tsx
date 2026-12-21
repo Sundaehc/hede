@@ -235,6 +235,7 @@ export function BuyerSubmissionWorkspace({ scope, environment }: { scope: string
   const router = useRouter()
   const { state: session, recheck: readAccount } = useAuthSession()
   const account = session.status === "authenticated" ? session.user : null
+  const canManageDrafts = account?.allowed_actions?.includes("buyer-submissions:edit") === true
   const accountId = account?.open_id
   const accountStatus =
     session.status === "authenticated" ? "ready" : session.status
@@ -268,6 +269,7 @@ export function BuyerSubmissionWorkspace({ scope, environment }: { scope: string
   const busy = operation !== null
   const unassignedRows = unassigned && unassigned.owner === accountId ? unassigned.rows : []
   const canEdit =
+    canManageDrafts &&
     accountStatus === "ready" &&
     !!account &&
     !!draft &&
@@ -753,7 +755,9 @@ export function BuyerSubmissionWorkspace({ scope, environment }: { scope: string
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-muted-foreground text-sm leading-relaxed">
-          登录飞书后添加鞋款照片，按需选择工厂和填写备注；点击提交后进入待选款。
+          {account && !canManageDrafts
+            ? "当前账号仅可查看提报，无法新增、修改、删除或提交草稿。"
+            : "添加鞋款照片，按需选择工厂和填写备注。提交后进入待选款。"}
         </p>
         <ActivityLogButton module="buyer" title="买手提报操作记录" />
       </div>
@@ -823,7 +827,7 @@ export function BuyerSubmissionWorkspace({ scope, environment }: { scope: string
               <Button
                 variant="outline"
                 className="w-full"
-                disabled={busy}
+                disabled={busy || !canManageDrafts}
                 onClick={() => requestIntent({ type: "new" })}
               >
                 <Plus aria-hidden="true" className="size-4" />
@@ -858,7 +862,7 @@ export function BuyerSubmissionWorkspace({ scope, environment }: { scope: string
             ) : draftListMode === "cards" ? (
               <StyleCardGrid className="px-3 pb-3" label="本机草稿卡片">
                 {drafts.map((item) => {
-                  const blocked = busy || (item.submission?.state === "pending" && !item.submission.legacy) ||
+                  const blocked = !canManageDrafts || busy || (item.submission?.state === "pending" && !item.submission.legacy) ||
                     (!!item.buyer && (accountStatus !== "ready" || item.buyer.open_id !== account?.open_id))
                   const submission = item.submission?.state
                   const canPreview = Boolean(accountId && item.buyer?.open_id === accountId)
@@ -920,7 +924,7 @@ export function BuyerSubmissionWorkspace({ scope, environment }: { scope: string
                       variant="ghost"
                       className="mt-2 mr-1 min-w-11 shrink-0 px-2"
                       disabled={
-                        busy || (item.submission?.state === "pending" && !item.submission.legacy) ||
+                        !canManageDrafts || busy || (item.submission?.state === "pending" && !item.submission.legacy) ||
                         (!!item.buyer &&
                           (accountStatus !== "ready" ||
                             item.buyer.open_id !== account?.open_id))
@@ -934,7 +938,7 @@ export function BuyerSubmissionWorkspace({ scope, environment }: { scope: string
                 ))}
               </ul>
             )}
-            {unassignedRows.length > 0 && (
+            {canManageDrafts && unassignedRows.length > 0 && (
               <section className="border-border space-y-3 border-t p-4" aria-label="未归类的旧草稿">
                 <h3 className="text-sm font-semibold">未归类的旧草稿</h3>
                 <p className="text-muted-foreground text-xs leading-relaxed">
@@ -972,7 +976,7 @@ export function BuyerSubmissionWorkspace({ scope, environment }: { scope: string
                 id="buyer-draft-editor-heading"
                 className="text-base font-semibold"
               >
-                {draft?.revision ? "编辑选款草稿" : "新建选款草稿"}
+                {!canManageDrafts ? "查看选款草稿" : draft?.revision ? "编辑选款草稿" : "新建选款草稿"}
               </h2>
               <p className="text-muted-foreground mt-1 hidden text-xs sm:block">
                 一份草稿整理一款鞋，可放多张图片
@@ -1048,7 +1052,7 @@ export function BuyerSubmissionWorkspace({ scope, environment }: { scope: string
                     {session.message}，请在页面顶部重试；当前填写内容仍保留。
                   </p>
                 )}
-                {accountStatus === "ready" && account && !canEdit && !draft.submission && (
+                {canManageDrafts && accountStatus === "ready" && account && !canEdit && !draft.submission && (
                   <div className="space-y-2">
                     <p className="text-muted-foreground text-sm leading-relaxed">
                       当前登录：{account.name}。
@@ -1071,7 +1075,7 @@ export function BuyerSubmissionWorkspace({ scope, environment }: { scope: string
                     </Button>
                   </div>
                 )}
-                {draft.submission?.state === "submitted" && account && (
+                {canManageDrafts && draft.submission?.state === "submitted" && account && (
                   <Button type="button" variant="outline" disabled={busy} onClick={copyDraft}>
                     <Copy aria-hidden="true" className="size-4" />复制为新草稿
                   </Button>

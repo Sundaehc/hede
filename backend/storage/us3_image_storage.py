@@ -76,21 +76,23 @@ def us3_brand_directory(brand_name: str) -> str:
     return directory
 
 
-def us3_object_key(
-    *, brand: str, relative_path: str | Path, prefix: str = "", directory: str | None = None,
-) -> str:
+def _brand_prefix(brand: str, prefix: str, directory: str | None) -> str:
     normalized_brand = brand.strip().strip("/")
     allowed_brand_characters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
     if not normalized_brand or any(char not in allowed_brand_characters for char in normalized_brand):
         raise ValueError("Invalid image brand")
 
-    normalized_path = normalized_relative_image_path(relative_path)
     if directory is None:
         directory = CBANNER_HEJIN_US3_DIRECTORY if normalized_brand == CBANNER_HEJIN_BRAND else normalized_brand
     elif directory != us3_brand_directory(directory):
         raise ValueError("Invalid US3 brand directory name")
-    parts = [part for part in (prefix.strip().strip("/"), directory, normalized_path) if part]
-    return "/".join(parts)
+    return "/".join(part for part in (prefix.strip().strip("/"), directory) if part) + "/"
+
+
+def us3_object_key(
+    *, brand: str, relative_path: str | Path, prefix: str = "", directory: str | None = None,
+) -> str:
+    return _brand_prefix(brand, prefix, directory) + normalized_relative_image_path(relative_path)
 
 
 def synced_us3_object_key(storage: UCloudUS3ImageStorage, brand: str, object_key: str) -> str | None:
@@ -148,6 +150,7 @@ class UCloudUS3ImageStorage:
         self._manifest_mtime_ns: int | None = None
         self._synced_keys: set[str] = set()
         self._brand_directories: dict[str, str] = {}
+        self._image_indexes: dict[str, tuple[tuple[str, str], ...]] = {}
 
     @classmethod
     def from_settings(
@@ -223,11 +226,14 @@ class UCloudUS3ImageStorage:
             raise US3ImageStorageError("US3 metadata request failed") from None
         raise US3ImageStorageError(f"US3 metadata request failed: HTTP {response.status_code}")
 
-    def download_bytes(self, object_key: str, *, max_bytes: int) -> bytes | None:
+    def download_bytes(
+        self, object_key: str, *, max_bytes: int, timeout_seconds: int | None = None,
+    ) -> bytes | None:
         # Never pass the signed URL to the browser or include it in exceptions.
         try:
             url = self.private_download_url(object_key, expires=60)
-            with self._opener.open(url, timeout=self.timeout_seconds) as response:
+            timeout = min(self.timeout_seconds, timeout_seconds) if timeout_seconds else self.timeout_seconds
+            with self._opener.open(url, timeout=timeout) as response:
                 if response.status != 200:
                     raise US3ImageStorageError("Unexpected US3 download status")
                 data = response.read(max_bytes + 1)
@@ -246,6 +252,34 @@ class UCloudUS3ImageStorage:
         self._reload_manifest_if_changed()
         return object_key in self._synced_keys
 
+    def synced_image_index(self, brand: str) -> tuple[tuple[str, str], ...]:
+        """按文件名主干排序的已同步图片，每个品牌在清单变更后只建一次索引。"""
+        self._reload_manifest_if_changed()
+        with self._manifest_lock:
+            if brand in self._image_indexes:
+                return self._image_indexes[brand]
+            directory = self._brand_directories.get(brand)
+            if directory is not None and not isinstance(directory, str):
+                return ()
+            try:
+                prefix = _brand_prefix(brand, self.image_prefix, directory)
+            except ValueError:
+                return ()
+            images = []
+            for key in self._synced_keys:
+                if not key.startswith(prefix):
+                    continue
+                relative = key[len(prefix):]
+                if (not relative.isprintable() or "\\" in relative
+                        or any(part in {"", ".", ".."} for part in relative.split("/"))):
+                    continue
+                stem, _, ext = relative.rsplit("/", 1)[-1].rpartition(".")
+                if stem and ext.lower() in {"jpg", "jpeg", "png", "webp"}:
+                    images.append((stem.upper(), key))
+            index = tuple(sorted(images))
+            self._image_indexes[brand] = index
+            return index
+
     def _reload_manifest_if_changed(self) -> None:
         try:
             mtime_ns = self.manifest_path.stat().st_mtime_ns
@@ -255,13 +289,16 @@ class UCloudUS3ImageStorage:
             return
 
         with self._manifest_lock:
+            if mtime_ns == self._manifest_mtime_ns:
+                return
             try:
                 payload: Any = json.loads(self.manifest_path.read_text(encoding="utf-8"))
                 objects = payload.get("objects", {}) if isinstance(payload, dict) else {}
                 directories = payload.get("brand_directories", {}) if isinstance(payload, dict) else {}
                 self._synced_keys = set(objects) if isinstance(objects, dict) else set()
                 self._brand_directories = directories if isinstance(directories, dict) else {}
-            except (OSError, json.JSONDecodeError):
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
                 self._synced_keys = set()
                 self._brand_directories = {}
+            self._image_indexes = {}
             self._manifest_mtime_ns = mtime_ns

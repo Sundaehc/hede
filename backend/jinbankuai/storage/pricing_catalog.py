@@ -76,15 +76,14 @@ def list_products(
     ).mappings().all()
     total = rows[0]["total"]
     visible = [row for row in rows if row["style_no"] is not None]
-    images = repo.style_image_map(db, [row["style_no"] for row in visible])
+    images = repo.style_image_choices(db, [row["style_no"] for row in visible])
     brand_name = get_settings().brand_name
     items = []
     for row in visible:
-        image_url = images.get(row["style_no"])
         items.append({
             "permanent_style_id": row["permanent_style_id"],
             "style_no": row["style_no"],
-            "image": {"url": image_url, "thumbnail_url": image_url} if image_url else None,
+            "image": images.get(row["style_no"]),
             "brand_name": brand_name,
             "factory": row["factory"],
             "cost": row["cost"],

@@ -16,9 +16,12 @@ from api.routes.auth import user_has_permission
 from api.routes.stock_alerts import _validate_brand
 from api.routes.stock_alert_tasks import _actor, _manager, _response
 from domain.smiley_replenishment import smiley_plan
+from domain.brand_grading import EBLAN, MEN, WOMEN
+from domain.brand_replenishment import brand_plan, first_order, split_gaps
 from domain.stock_phase_two import allocate, choose_weights, forecast, reliable_transit
 from domain.stock_portfolio import replenishment_block
 from storage.stock_alert_tasks import business_today
+from storage.stock_brand_rules import read_brand_rules
 from storage.stock_overview import weekly_observations
 from storage.stock_phase_two import (
     ARRIVALS, BASELINES, CAMPAIGNS, ORDER_LINKS, RECOVERY, SCOPED_BASELINES, arrival_board, campaigns, planning_facts, recovery_summary, save_record,
@@ -61,7 +64,13 @@ def _load(connection, state, brand, product_id, today, **kwargs):
     return result
 
 
-def _planning_result(conn, state, brand, product_id, today, need_by, total, campaign_id, user, **references):
+def _planning_result(conn, state, brand, product_id, today, need_by, total, campaign_id, user, *, trial=None, **references):
+    rules = read_brand_rules(getattr(state, "stock_brand_rules", None), brand, connection=conn)
+    if brand == MEN:
+        references["sample_min"] = rules["sample"]
+    if brand == WOMEN and (trial or {}).get("minimum") not in (None, rules["minimum"]):
+        if not 100 <= trial["minimum"] <= 300:
+            raise HTTPException(422, f"同款同色默认{rules['minimum']}双起订，特殊工厂请输入100至300双")
     facts = _load(conn, state, brand, product_id, today, show_orders=user_has_permission(user, "purchase.view"), **references)
     sizes = facts["sizes"]
     block = replenishment_block(product_id, state.stock_operating.decisions(brand))
@@ -77,11 +86,59 @@ def _planning_result(conn, state, brand, product_id, today, need_by, total, camp
     demand["normal_shortage"] = max(0, demand["normal"] - availability) if demand["normal"] is not None and availability is not None else None
     demand["campaign_shortage"] = max(0, demand["campaign"] - availability) if demand["campaign"] is not None and availability is not None else None
     grading = {}
-    if brand == "smiley":
+    if "brand_item" in facts:
+        trial = trial or {}
+        basis, weights, suggested = "brand", {}, None
+        item = facts["brand_item"]
+        grading = {"grade": "待核对", "grade_end": facts["grade_end"], "recommended_total": None}
+        if not item:
+            block = block or "无可核实的库存或销售记录"
+        else:
+            m = item["brand_metrics"]
+            if sales_ok and facts["known_volume"] == facts["sales_volume"] and facts["known_volume"] > 0:
+                if brand == EBLAN or (brand == WOMEN and facts["sales_days"] == 30):
+                    m["size_sales"] = {n: max(0, facts["sales"].get(n, 0)) for n in sizes}
+            reference = (facts.get("reference") or {}).get("weights")
+            plan = brand_plan(item, rules=rules, total=total, reference=reference, **trial)
+            grading.update(grade=plan["grade"], original_grade=plan.get("original_grade"),
+                           recommended_total=None if block else plan["suggested_quantity"],
+                           replenishment_reason=block or plan["replenishment_reason"],
+                           rule_notes=plan["rule_notes"], pending_reasons=plan["pending_reasons"],
+                           size_details=plan["size_details"], daily_sales=plan["daily_sales"],
+                           stock_days=plan["stock_days"], warehouse_stock=plan["warehouse_stock"])
+            if facts.get("sample_warning"):
+                grading["pending_reasons"].append(facts["sample_warning"])
+            if not block and not m.get("stop") and not trial.get("exception") and total and trial.get("first"):
+                left = trial.get("remaining")
+                if left is None:
+                    left = m.get("remaining")
+                weights = first_order(brand, sizes, m.get("style", ""), total, trial.get("template") == "cotton", rules=rules)
+                if not weights:
+                    block = "首单表无对应品类、尺码段或批量，请人工核实"
+                elif brand == MEN and (m.get("original") in ("C", "D", "E", "F") or m.get("pdd_clearance")):
+                    block = "原清仓款，停止补单"
+                elif brand == EBLAN and (plan["grade"] in ("C", "D") or (left is not None and left <= rules["stop_days"])):
+                    block = "C/D 级或剩余销售期不足，暂停补单"
+                else:
+                    suggested = split_gaps(sizes, weights, {}, total)
+                    grading.update(replenishment_reason="首单查表参考，未抵扣库存", recommended_total=total,
+                                   pending_reasons=["仅供首单备货参考，须人工审核"], rule_notes=[], size_details=[])
+            elif not block:
+                weights = {r["name"]: r["ratio"] for r in plan["size_details"]}
+                suggested = plan["allocation"] if facts["stock_ready"] else None
+                if not plan["suggested_quantity"]:
+                    block = plan["replenishment_reason"]
+            if block and (brand != WOMEN or m.get("stop") or block != plan["replenishment_reason"]):
+                grading["size_details"] = []
+            if brand in (WOMEN, MEN):
+                grading["allocation_stock"] = {n: facts["stock"].get(n, 0) + m.get("warehouse_sizes", {}).get(n, 0)
+                                               for n in sizes}
+            grading["allocation_transit"] = {s["name"]: int(s["purchase_in_transit"]) for s in plan["size_details"]}
+    elif brand == "smiley":
         issues = [facts["grading_issue"]] if facts.get("grading_issue") else []
         if not facts["stock_ready"]:
             issues.append("当日分码库存缺失或存在冲突")
-        plan = smiley_plan(sales_180=facts.get("sales_180"), sales_365=facts.get("sales_365"), names=sizes,
+        plan = smiley_plan(rules=rules, sales_180=facts.get("sales_180"), sales_365=facts.get("sales_365"), names=sizes,
                            available=sum(facts["stock"].values()), stock=facts["stock"],
                            transit=facts["source_transit"], issues=issues)
         basis = "smiley"
@@ -114,17 +171,45 @@ def _planning_result(conn, state, brand, product_id, today, need_by, total, camp
             "stock": facts["stock"], "sales": facts["sales"], "source_transit": facts["source_transit"],
             "today": today, "need_by": need_by, "total": total, "eligible_transit": reliable, "weights": weights, "basis": basis,
             "demand": demand, "suggested": suggested, "campaigns": campaigns(conn, brand, today), "selected_campaign": dict(selected) if selected else None,
-            "blocked_reason": block, **grading}
+            "blocked_reason": block, "brand_rules": rules, **grading}
 
 
 @router.get("/items/{product_id}")
 def item_plan(request: Request, product_id: int, brand: str = Query(min_length=1, max_length=100),
               need_by: date | None = None, total: int | None = Query(default=None, ge=1, le=1_000_000),
               campaign_id: int | None = Query(default=None, gt=0),
+              remaining: int | None = Query(None, ge=0, le=730),
+              minimum: int | None = Query(None, ge=1, le=1000000),
+              lead: int | None = Query(None, ge=1, le=90),
+              horizon: int | None = Query(None, ge=1, le=365),
+              safety: int | None = Query(None, ge=0, le=1000000),
+              backlog: int | None = Query(None, ge=0, le=1000000),
+              box: int | None = Query(None, ge=1, le=1000000),
+              daily: Decimal | None = Query(None, gt=0, le=1000000),
+              gross: bool = False,
+              sell: Decimal | None = Query(None, ge=0, le=100),
+              margin: Decimal | None = Query(None, ge=-1000, le=100),
+              core: Literal["full", "missing"] | None = None,
+              style_sku: str | None = Query(None, min_length=1, max_length=100),
+              regular_style: bool = False,
+              avg_check: Literal["low", "safe"] | None = None,
+              template: Literal["standard", "cotton"] | None = None,
+              first: bool = False, verified: bool = False, exception: bool = False,
+              factor: Decimal | None = Query(None, ge=Decimal("0.7"), le=Decimal("1.2")),
+              recoverable: int | None = Query(None, ge=0, le=1000000),
+              two_weeks_below: bool = False,
               season: str | None = Query(default=None, max_length=80),
               reference_category: str | None = Query(default=None, min_length=1, max_length=150),
               reference_product_id: int | None = Query(default=None, gt=0)):
     user, state = _context(request, brand)
+    if first and (brand not in (MEN, EBLAN) or total is None):
+        raise HTTPException(422, "千百度男鞋和伊伴首单试算需要填写总量")
+    if factor and Decimal(".9") < factor < Decimal("1.1") and factor != 1:
+        raise HTTPException(422, "系数可选0.7–0.9、1或1.1–1.2")
+    trial = dict(remaining=remaining, minimum=minimum, lead=lead, horizon=horizon, safety=safety, backlog=backlog,
+                 regular_style=regular_style, avg_check=avg_check,
+                 box=box, daily=daily, gross=gross, sell=sell, margin=margin, core=core, template=template, first=first, verified=verified,
+                 exception=exception, factor=factor, recoverable=recoverable, two_weeks_below=two_weeks_below)
     if reference_category is not None and reference_product_id is not None:
         raise HTTPException(422, "每次试算只能选一个配码参考")
     today = business_today()
@@ -135,7 +220,8 @@ def item_plan(request: Request, product_id: int, brand: str = Query(min_length=1
         conn.exec_driver_sql("SET TRANSACTION READ ONLY")
         conn.exec_driver_sql("SET LOCAL statement_timeout = '15s'")
         result = _planning_result(conn, state, brand, product_id, today, need_by, total, campaign_id, user,
-                                  season=season, reference_category=reference_category, reference_product_id=reference_product_id)
+                                  trial=trial, season=season, style_sku=style_sku,
+                                  reference_category=reference_category, reference_product_id=reference_product_id)
     return _response(result)
 
 

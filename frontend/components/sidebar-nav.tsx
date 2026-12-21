@@ -73,7 +73,7 @@ export function SidebarNav() {
   return (
     <aside
       data-compact={compact}
-      className="peer/sidebar fixed inset-y-0 left-0 z-40 hidden w-56 flex-col overflow-hidden border-r border-sidebar-border bg-sidebar text-sidebar-foreground md:flex data-[compact=true]:w-16"
+      className="peer/sidebar fixed inset-y-0 left-0 z-40 hidden w-56 flex-col overflow-hidden rounded-r-4xl border-r border-sidebar-border bg-sidebar text-sidebar-foreground md:flex data-[compact=true]:w-16 data-[compact=true]:rounded-r-2xl"
     >
       <SidebarContent compact={compact} onCompactChange={(next) => {
         setCompact(next)

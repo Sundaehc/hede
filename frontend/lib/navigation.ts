@@ -234,8 +234,9 @@ export function getVisibleNavigation(
     ...group,
     items: group.items.filter((item) => {
       const override = user?.role_code === "super_admin" ? undefined : user?.page_access?.[item.href]
+      const defaultView = !!user && item.permission === "jinbankuai.view"
       return override !== "deny" &&
-        (override === "allow" || (item.href === "/scheduled-tasks"
+        (override === "allow" || defaultView || (item.href === "/scheduled-tasks"
           ? canAccessScheduledTasks
           : hasPermission(item.permission))) &&
         (!["/product-goods", "/factory-channel-dashboard"].includes(
@@ -258,12 +259,19 @@ export function getVisibleNavigation(
             "/general-customer-shops",
             "/account-subjects",
           ].includes(item.href))
-    }),
+    }).flatMap((item) => item.href === "/stock-alerts/replenishment"
+      ? [item, { ...item, href: "/stock-alerts/brand-rules", label: "规则管理", icon: SlidersHorizontal }]
+      : [item]),
   })).filter((group) => group.items.length > 0)
 }
 
 export function isPageAccessDenied(user: AuthUser, pathname: string) {
   if (user.role_code === "super_admin") return false
+  // Both screens share one page permission and the existing rules feature.
+  if (pathname === "/stock-alerts/brand-rules") {
+    const access = user.page_access?.["/stock-alerts/replenishment"]
+    return access === "deny" || (!access && !user.permissions?.some(p => p === "*" || p === "product.view"))
+  }
   if (pathname === "/account-settings") return user.page_access?.[pathname] === "deny"
   const page = NAV_ITEMS.flatMap((group) => group.items)
     .find((item) => pathname === item.href || pathname.startsWith(item.href + "/"))

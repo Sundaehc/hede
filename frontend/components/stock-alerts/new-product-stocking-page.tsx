@@ -382,7 +382,7 @@ function StockingRules({ rules }: { rules: StockingReport["rules"] }) {
     ["平销期", "其余动销商品按近 7 天净销估算需求。"],
     [
       "控量期",
-      `距默认季末不足 ${rules.season_control_days} 天，需求按近 7 天净销的一半向上取整。`,
+      `距默认季末不超过 ${rules.season_control_days} 天，仅观察需求和断码风险，暂停补单。`,
     ],
     [
       "衰退期",
@@ -433,7 +433,7 @@ function StockingRules({ rules }: { rules: StockingReport["rules"] }) {
         </section>
         <div className="space-y-1 text-xs leading-5 text-muted-foreground">
           <p>
-            默认季末为春 5 月底、夏 8 月底、秋 11 月底、冬次年 2
+            默认季末为春 5 月底、夏 8 月底、秋 11 月底、冬次年 1
             月底。春夏、秋冬取后一季末。四季款或档案季节、年份不明时，按销量判断。
           </p>
           <p>

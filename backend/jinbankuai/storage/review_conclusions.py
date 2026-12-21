@@ -77,7 +77,7 @@ def _payloads(db, rows, *, include_manual_materials=False):
     owners = {name: node_owners(db, name) for name in ("资料收集", ORDER_APPROVAL)} if rows else {}
     styles = [style for style, _, _ in rows]
     sources, conflicts = _sources(db, styles)
-    images = repo.style_image_map(db, [s.style_no for s in styles if s.id not in conflicts]) if styles else {}
+    images = repo.style_image_choices(db, [s.style_no for s in styles if s.id not in conflicts])
     ids = [s.id for s in styles]
     latest = (select(func.max(JbkWorkflowEvent.id))
               .where(JbkWorkflowEvent.style_id.in_(ids), JbkWorkflowEvent.node == "资料收集")
@@ -112,7 +112,7 @@ def _payloads(db, rows, *, include_manual_materials=False):
         result.append({
             "permanent_style_id": style.permanent_style_id, "style_no": None if pending_no else style.style_no,
             "is_pending_style": pending_no, "flow_status": style.flow_status, "buyer_label": style.buyer,
-            "image": {"url": images[style.style_no], "thumbnail_url": None} if images.get(style.style_no) else None,
+            "image": images.get(style.style_no),
             "sources": sources[style.id], "source_conflict": style.id in conflicts,
             "materials": {"status": "passed", "revision": materials.revision, "passed_at": materials.completed_at,
                           "actor": materials.actor, "node_owners": owners["资料收集"], "node_owner_role": "cc",

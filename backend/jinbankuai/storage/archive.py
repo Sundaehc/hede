@@ -49,50 +49,45 @@ REQUIRED_LABEL = {
 }
 
 
-def scan_gaps(*, only_multi: bool = False) -> dict:
-    """扫全部款，列出缺项。"""
-    from jinbankuai.storage import style_images
-    from jinbankuai.storage.db import get_session_factory
+def scan_gaps(db: Session, *, only_multi: bool = False) -> dict:
+    """核对正式主图，备用展示图不代替建档所需的主图。"""
+    from jinbankuai.storage.jinbankuai_repository import us3_style_covers
 
-    db = get_session_factory()()
-    try:
-        styles = db.execute(select(JbkStyle).order_by(JbkStyle.style_no)).scalars().all()
-        covers = style_images.images_for([s.style_no for s in styles])
-        by_field = {k: 0 for k in REQUIRED_LABEL}
-        items = []
-        for style in styles:
-            missing = []
-            if style.cost is None:
-                missing.append("cost")
-            if not (style.material or "").strip():
-                missing.append("material")
-            if not (style.factory_no or "").strip():
-                missing.append("factory_no")
-            if not covers.get(style.style_no):
-                missing.append("image")
-            if not missing:
-                continue
-            for m in missing:
-                by_field[m] += 1
-            if only_multi and len(missing) < 2:
-                continue
-            items.append({
-                "style_no": style.style_no,
-                "node": style.current_node,
-                "missing": missing,
-                "missing_label": "、".join(REQUIRED_LABEL[m] for m in missing),
-            })
-        # complete 按全量算，不受 only_multi 影响
-        with_gap_all = sum(1 for _ in items) if not only_multi else None
-        return {
-            "total_styles": len(styles),
-            "complete": (len(styles) - with_gap_all) if with_gap_all is not None else 0,
-            "with_gap": len(items),
-            "by_field": by_field,
-            "items": items,
-        }
-    finally:
-        db.close()
+    styles = db.execute(select(JbkStyle).order_by(JbkStyle.style_no)).scalars().all()
+    covers = us3_style_covers(db, [s.style_no for s in styles])
+    by_field = {k: 0 for k in REQUIRED_LABEL}
+    items = []
+    for style in styles:
+        missing = []
+        if style.cost is None:
+            missing.append("cost")
+        if not (style.material or "").strip():
+            missing.append("material")
+        if not (style.factory_no or "").strip():
+            missing.append("factory_no")
+        if not covers.get(style.style_no):
+            missing.append("image")
+        if not missing:
+            continue
+        for m in missing:
+            by_field[m] += 1
+        if only_multi and len(missing) < 2:
+            continue
+        items.append({
+            "style_no": style.style_no,
+            "node": style.current_node,
+            "missing": missing,
+            "missing_label": "、".join(REQUIRED_LABEL[m] for m in missing),
+        })
+    # complete 按全量算，不受 only_multi 影响
+    with_gap_all = sum(1 for _ in items) if not only_multi else None
+    return {
+        "total_styles": len(styles),
+        "complete": (len(styles) - with_gap_all) if with_gap_all is not None else 0,
+        "with_gap": len(items),
+        "by_field": by_field,
+        "items": items,
+    }
 
 
 def _style_step(db: Session, style_no: str, node: str, step: str) -> JbkStyleStep:

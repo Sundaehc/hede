@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
+import Link from "next/link"
 import {
   Archive,
   ArrowRight,
@@ -32,6 +33,7 @@ import {
   useStockModuleQuery,
 } from "@/lib/stock-module-query"
 import type {
+  BrandRuleValues,
   ReplenishmentFilters,
   ReplenishmentItem,
   SupplierReplenishmentSummary,
@@ -42,6 +44,7 @@ import { ReplenishmentSupplierPicker } from "./replenishment-supplier-picker"
 import { StockListState, StockStatusCard } from "./workspace-ui"
 import { StockProductPhoto } from "./stock-product-photo"
 import { StockPortfolioDetail } from "./stock-portfolio-panel"
+import { BrandCells, BrandRules } from "./brand-rules"
 
 const DEFAULT_FILTERS: ReplenishmentFilters = {
   brand: "cbanner_mens",
@@ -67,7 +70,8 @@ const smileyColumns = [
   "分码明细（双）",
 ]
 
-function SmileyRules() {
+function SmileyRules({ values }: { values: BrandRuleValues }) {
+  const ratios = values.ratios as number[]
   return (
     <section
       aria-label="笑脸补单规则"
@@ -81,14 +85,14 @@ function SmileyRules() {
       </div>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[
-          ["切货", "近 365 天净销 ≤ 30 且库存＞100", "不补单"],
-          ["滞销", "近 365 天净销 ≤ 30", "不补单"],
+          ["切货", `近 365 天净销 ≤ ${values.slow_sales} 且库存＞${values.clear_stock}`, "不补单"],
+          ["滞销", `近 365 天净销 ≤ ${values.slow_sales}`, "不补单"],
           [
             "动销",
-            "近 180 天净销 ≥ 300",
-            "现货总数＜150 或任一配码现货＜10 时补单",
+            `近 180 天净销 ≥ ${values.active_sales}`,
+            `现货总数＜${values.active_target} 或任一配码现货＜${values.low_size} 时补单`,
           ],
-          ["爆款", "近 180 天净销 ≥ 500", "现货总数＜300 时补单"],
+          ["爆款", `近 180 天净销 ≥ ${values.hot_sales}`, `现货总数＜${values.hot_target} 时补单`],
         ].map(([grade, condition, action]) => (
           <div key={grade}>
             <strong className="mr-2 text-sm">{grade}</strong>
@@ -99,10 +103,9 @@ function SmileyRules() {
       </div>
       <p className="mt-3 border-t pt-3 text-muted-foreground">
         <strong className="mr-3 font-medium text-foreground">目标配比</strong>
-        35 码 10% · 36 码 21% · 37 码 26% · 38 码 21% · 39 码 14% · 40 码 8%
+        {ratios.map((ratio, i) => `${35 + i} 码 ${ratio}%`).join(" · ")}
         <span className="mt-1 block">
-          动销按 150 双、爆款按 300
-          双分码，分别扣除同码现货和采购在途，只补有缺口的尺码。
+          动销按 {values.active_target} 双、爆款按 {values.hot_target} 双分码，分别扣除同码现货和采购在途，只补有缺口的尺码。
         </span>
       </p>
     </section>
@@ -238,7 +241,7 @@ export function ReplenishmentPage() {
   )
   const [draft, setDraft] = useState(filters)
   const smiley = filters.brand === "smiley"
-  const canManage =
+  const canManageSupplier =
     !smiley &&
     canUseFeature(
       user,
@@ -266,6 +269,10 @@ export function ReplenishmentPage() {
       return getReplenishment(filters, { signal, refresh })
     },
   })
+  const branded = Boolean(data?.brand_grades?.length)
+  const brandGrades =
+    draft.brand === filters.brand ? data?.brand_grades : undefined
+  const canManage = canManageSupplier && !branded
   const brandLabel =
     brands.find(({ value }) => value === filters.brand)?.label ?? filters.brand
   const page = data?.page ?? filters.page
@@ -323,12 +330,21 @@ export function ReplenishmentPage() {
           </p>
           <h1 className="text-2xl font-semibold tracking-tight">补货建议</h1>
           <p className="mt-1.5 text-sm text-muted-foreground">
-            {smiley
-              ? "按笑脸商品分级核对补单条件和各码缺口。"
-              : "估算现有库存可售天数与尺码缺口，按供应商合计核对起订量。"}
+            {branded
+              ? "按品牌分级试算整款补量，核实供货与销售条件后再配码。"
+              : smiley
+                ? "按笑脸商品分级核对补单条件和各码缺口。"
+                : "估算现有库存可售天数与尺码缺口，按供应商合计核对起订量。"}
           </p>
         </div>
         <div className="flex gap-2">
+          {(smiley || branded) && (
+            <Button asChild size="lg" variant="outline">
+              <Link href={{ pathname: "/stock-alerts/brand-rules", query: { brand: filters.brand } }}>
+                <Settings2 />规则管理
+              </Link>
+            </Button>
+          )}
           <Button
             variant="outline"
             className="h-9 bg-card/70"
@@ -353,7 +369,12 @@ export function ReplenishmentPage() {
       >
         {(
           [
-            ["suggested", "需要补货", "已满足计算条件的补货商品", Truck],
+            [
+              "suggested",
+              branded ? "有试算缺口" : "需要补货",
+              branded ? "部分商品仍需核实参数" : "已满足计算条件的补货商品",
+              Truck,
+            ],
             [
               "pending",
               "数据或规则待完善",
@@ -391,7 +412,7 @@ export function ReplenishmentPage() {
         ))}
         <div className="flex flex-col rounded-2xl border border-primary/15 bg-primary/[0.06] p-4 shadow-xs backdrop-blur-xl sm:px-5">
           <div className="flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground sm:text-sm">
-            <p>建议补货合计</p>
+            <p>{branded ? "整款试算合计" : "建议补货合计"}</p>
             <ClipboardList className="size-4 shrink-0" aria-hidden="true" />
           </div>
           <p className="mt-3 text-3xl leading-none font-semibold tracking-tight tabular-nums">
@@ -401,12 +422,15 @@ export function ReplenishmentPage() {
             </span>
           </p>
           <p className="mt-2.5 text-xs leading-5 text-muted-foreground">
-            当前供应商及搜索范围的有效建议
+            {branded
+              ? "含待核实商品，不代表采购审批量"
+              : "当前供应商及搜索范围的有效建议"}
           </p>
         </div>
       </div>
 
-      {smiley && <SmileyRules />}
+      {smiley && data?.brand_rules && <SmileyRules values={data.brand_rules} />}
+      {branded && data?.brand_rules && <BrandRules brand={filters.brand} label={brandLabel} values={data.brand_rules} />}
       {canManage && (
         <section
           aria-label="供应商规则设置"
@@ -493,7 +517,7 @@ export function ReplenishmentPage() {
               ))}
             </Select>
           </label>
-          {draft.brand === "smiley" ? (
+          {draft.brand === "smiley" || brandGrades ? (
             <label className={filterField}>
               <span>商品分级</span>
               <Select
@@ -508,13 +532,20 @@ export function ReplenishmentPage() {
                 }
               >
                 <option value="">全部分级</option>
-                {["爆款", "动销", "切货", "滞销", "未分级", "待核对"].map(
-                  (grade) => (
-                    <option key={grade} value={grade}>
-                      {grade}
-                    </option>
-                  )
-                )}
+                {(
+                  brandGrades ?? [
+                    "爆款",
+                    "动销",
+                    "切货",
+                    "滞销",
+                    "未分级",
+                    "待核对",
+                  ]
+                ).map((grade) => (
+                  <option key={grade} value={grade}>
+                    {grade}
+                  </option>
+                ))}
               </Select>
             </label>
           ) : (
@@ -570,7 +601,7 @@ export function ReplenishmentPage() {
             </Button>
           </div>
         </div>
-        {draft.brand !== "smiley" && (
+        {draft.brand !== "smiley" && !brandGrades && (
           <label className="flex items-start gap-2 border-t border-border/60 pt-3 text-xs leading-5 text-muted-foreground">
             <input
               type="checkbox"
@@ -613,81 +644,85 @@ export function ReplenishmentPage() {
         </div>
       )}
 
-      <details
-        className="overflow-hidden rounded-2xl border border-border/80 bg-card/75 shadow-xs backdrop-blur-xl"
-        open={filters.supplier ? true : undefined}
-        aria-busy={refreshing}
-      >
-        <summary className="cursor-pointer px-4 py-3.5 text-sm font-medium sm:px-5">
-          供应商起订汇总
-          <span className="ml-2 rounded-md bg-muted/70 px-2 py-1 text-xs tabular-nums">
-            {loading ? "—" : (data?.supplier_summaries.length ?? 0)} 家
-          </span>
-          <span className="mt-1 block text-xs font-normal text-muted-foreground sm:mt-0 sm:ml-3 sm:inline">
-            按当前品牌全部商品汇总，搜索及分页不改变起订进度
-          </span>
-        </summary>
-        <div className="h-44 overflow-auto border-t">
-          <table className="w-full min-w-[720px] text-left text-xs">
-            <thead className="sticky top-0 bg-muted text-muted-foreground">
-              <tr>
-                {[
-                  "供应商",
-                  "有效建议合计",
-                  "合计起订量",
-                  "起订进度",
-                  "待完善商品",
-                  "规则",
-                ].map((label) => (
-                  <th key={label} className="px-4 py-2 font-medium">
-                    {label}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y">
-              {data?.supplier_summaries.map((summary) => (
-                <tr key={summary.supplier}>
-                  <td className="px-4 py-2 font-medium">{summary.supplier}</td>
-                  <td className="px-4 py-2 tabular-nums">
-                    {number(summary.suggested_quantity)} 双 /{" "}
-                    {summary.suggested_products} 项
-                  </td>
-                  <td className="px-4 py-2 tabular-nums">
-                    {summary.min_order_qty === null
-                      ? "未填写"
-                      : `${number(summary.min_order_qty)} 双`}
-                  </td>
-                  <td className="px-4 py-2">
-                    <MinimumLabel summary={summary} />
-                  </td>
-                  <td className="px-4 py-2">{summary.pending_products} 项</td>
-                  <td className="px-4 py-2">
-                    {smiley ? (
-                      "笑脸分级"
-                    ) : canManage ? (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => edit(summary.supplier)}
-                      >
-                        设置规则
-                      </Button>
-                    ) : (
-                      "—"
-                    )}
-                  </td>
+      {!branded && (
+        <details
+          className="overflow-hidden rounded-2xl border border-border/80 bg-card/75 shadow-xs backdrop-blur-xl"
+          open={filters.supplier ? true : undefined}
+          aria-busy={refreshing}
+        >
+          <summary className="cursor-pointer px-4 py-3.5 text-sm font-medium sm:px-5">
+            供应商起订汇总
+            <span className="ml-2 rounded-md bg-muted/70 px-2 py-1 text-xs tabular-nums">
+              {loading ? "—" : (data?.supplier_summaries.length ?? 0)} 家
+            </span>
+            <span className="mt-1 block text-xs font-normal text-muted-foreground sm:mt-0 sm:ml-3 sm:inline">
+              按当前品牌全部商品汇总，搜索及分页不改变起订进度
+            </span>
+          </summary>
+          <div className="h-44 overflow-auto border-t">
+            <table className="w-full min-w-[720px] text-left text-xs">
+              <thead className="sticky top-0 bg-muted text-muted-foreground">
+                <tr>
+                  {[
+                    "供应商",
+                    "有效建议合计",
+                    "合计起订量",
+                    "起订进度",
+                    "待完善商品",
+                    "规则",
+                  ].map((label) => (
+                    <th key={label} className="px-4 py-2 font-medium">
+                      {label}
+                    </th>
+                  ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-          {!data?.supplier_summaries.length && (
-            <p className="p-4 text-sm text-muted-foreground">
-              {loading ? "正在汇总供应商补货量…" : "暂无相关供应商。"}
-            </p>
-          )}
-        </div>
-      </details>
+              </thead>
+              <tbody className="divide-y">
+                {data?.supplier_summaries.map((summary) => (
+                  <tr key={summary.supplier}>
+                    <td className="px-4 py-2 font-medium">
+                      {summary.supplier}
+                    </td>
+                    <td className="px-4 py-2 tabular-nums">
+                      {number(summary.suggested_quantity)} 双 /{" "}
+                      {summary.suggested_products} 项
+                    </td>
+                    <td className="px-4 py-2 tabular-nums">
+                      {summary.min_order_qty === null
+                        ? "未填写"
+                        : `${number(summary.min_order_qty)} 双`}
+                    </td>
+                    <td className="px-4 py-2">
+                      <MinimumLabel summary={summary} />
+                    </td>
+                    <td className="px-4 py-2">{summary.pending_products} 项</td>
+                    <td className="px-4 py-2">
+                      {smiley ? (
+                        "笑脸分级"
+                      ) : canManage ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => edit(summary.supplier)}
+                        >
+                          设置规则
+                        </Button>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!data?.supplier_summaries.length && (
+              <p className="p-4 text-sm text-muted-foreground">
+                {loading ? "正在汇总供应商补货量…" : "暂无相关供应商。"}
+              </p>
+            )}
+          </div>
+        </details>
+      )}
 
       <section
         className="overflow-hidden rounded-2xl border border-border/80 bg-card/80 shadow-xs backdrop-blur-xl"
@@ -726,16 +761,24 @@ export function ReplenishmentPage() {
           </span>
           <span className="flex flex-wrap items-center gap-2">
             <CalendarDays className="size-3.5 shrink-0" aria-hidden="true" />
-            {smiley ? "近 180 / 365 天净销" : "日销范围"}{" "}
+            {branded
+              ? "品牌销量"
+              : smiley
+                ? "近 180 / 365 天净销"
+                : "日销范围"}{" "}
             <span className="font-medium text-foreground tabular-nums">
-              {smiley ? "截至" : `${data?.sales_start ?? "—"} 至`}{" "}
+              {smiley || branded ? "截至" : `${data?.sales_start ?? "—"} 至`}{" "}
               {data?.sales_end ?? "—"}
             </span>
           </span>
           <span className="sm:ml-auto">
-            {smiley || filters.deduct_transit
-              ? "已抵扣采购在途"
-              : "未抵扣采购在途"}
+            {branded
+              ? filters.brand === "eblan"
+                ? "扣除采购在途"
+                : "仅抵扣已确认到货"
+              : smiley || filters.deduct_transit
+                ? "已抵扣采购在途"
+                : "未抵扣采购在途"}
           </span>
         </div>
         {hasRows ? (
@@ -748,24 +791,36 @@ export function ReplenishmentPage() {
             >
               <thead className="sticky top-0 z-10 bg-muted text-muted-foreground">
                 <tr>
-                  {(smiley
-                    ? smileyColumns
-                    : [
+                  {(branded
+                    ? [
                         "商品 / 供应商",
-                        "可售库存 / 采购在途",
-                        "近期净销 / 日均净销",
-                        "预计可售天数",
-                        "交期内可能缺货尺码",
-                        "建议补货",
-                        "供应商起订进度",
-                        "尺码补货明细（配比估算）",
+                        "在仓 / 采购在途",
+                        "日销 / 周转",
+                        filters.brand === "cbanner_mens"
+                          ? "试评等级"
+                          : "商品分级",
+                        "补单依据",
+                        "整款试算",
+                        "待核事项",
                       ]
+                    : smiley
+                      ? smileyColumns
+                      : [
+                          "商品 / 供应商",
+                          "可售库存 / 采购在途",
+                          "近期净销 / 日均净销",
+                          "预计可售天数",
+                          "交期内可能缺货尺码",
+                          "建议补货",
+                          "供应商起订进度",
+                          "尺码补货明细（配比估算）",
+                        ]
                   ).map((label, index) => (
                     <th
                       key={label}
                       className={cn(
                         "px-3 py-3 font-medium",
-                        smiley
+                        smiley || branded
                           ? [
                               "w-56",
                               "w-36",
@@ -779,7 +834,7 @@ export function ReplenishmentPage() {
                             ? "w-56"
                             : "w-40",
                         ([1, 2, 5].includes(index) ||
-                          (!smiley && index === 3)) &&
+                          (!smiley && !branded && index === 3)) &&
                           "text-right"
                       )}
                     >
@@ -831,13 +886,32 @@ export function ReplenishmentPage() {
                     </td>
                     <td className="px-3 py-3 text-right tabular-nums">
                       <p className="text-sm font-semibold">
-                        {number(item.available_quantity)}
+                        {number(
+                          item.warehouse_stock ?? item.available_quantity
+                        )}
                       </p>
                       <p className="mt-1 text-muted-foreground">
                         在途 {number(item.purchase_in_transit)}
+                        {branded &&
+                          filters.brand !== "eblan" &&
+                          item.confirmed_transit != null && (
+                            <span className="block">
+                              已确认 {number(item.confirmed_transit)}
+                            </span>
+                          )}
                       </p>
                     </td>
-                    {smiley ? (
+                    {branded ? (
+                      <BrandCells
+                        item={item}
+                        brand={filters.brand}
+                        open={
+                          canViewDetail
+                            ? () => setPortfolioItem(item.id)
+                            : undefined
+                        }
+                      />
+                    ) : smiley ? (
                       <SmileyCells item={item} />
                     ) : (
                       <>
@@ -991,13 +1065,13 @@ export function ReplenishmentPage() {
                 : error
                   ? "请稍后重试，或检查网络连接。"
                   : !data?.ready
-                    ? smiley
+                    ? smiley || branded
                       ? "请核对库存快照和日销覆盖日期。"
                       : "库存和日销就绪后，将结合交期、起订量及尺码配比计算建议。"
                     : hasSearch
                       ? "试试清除供应商或商品搜索条件，查看更大范围。"
                       : filters.status === "suggested"
-                        ? smiley
+                        ? smiley || branded
                           ? "可切换到全部相关商品，查看分级及未补单原因。"
                           : "先核对待完善商品，再补充供应商交期、合计起订量与尺码配比。"
                         : "可切换“全部相关商品”，或调整品牌和商品筛选条件。"
@@ -1108,7 +1182,7 @@ export function ReplenishmentPage() {
           key={`${filters.brand}/${portfolioItem}`}
           brand={filters.brand}
           productId={portfolioItem}
-          initialTab={smiley ? "planning" : "stock"}
+          initialTab={smiley || branded ? "planning" : "stock"}
           manager={canUseFeature(
             user,
             "/stock-alerts/overview",

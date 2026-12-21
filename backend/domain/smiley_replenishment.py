@@ -2,50 +2,51 @@
 from decimal import Decimal
 
 from domain.stock_phase_two import allocate
+from domain.stock_brand_rules import DEFAULTS, SMILEY, W_SIZES
 
 
-RATIOS = {"35": 10, "36": 21, "37": 26, "38": 21, "39": 14, "40": 8}
-TARGETS = {"动销": 150, "爆款": 300}
+RATIOS = dict(zip(W_SIZES, DEFAULTS[SMILEY]["ratios"]))
 
 
-def _weights(names):
+def _weights(names, ratios):
     """A combined size can represent adjacent sizes, each exactly once."""
     used, weights = set(), {}
     for name in names:
         parts = name.split("-")
-        if not any(part in RATIOS for part in parts):
+        if not any(part in ratios for part in parts):
             continue
-        if (len(parts) > 2 or any(part not in RATIOS or part in used for part in parts)
+        if (len(parts) > 2 or any(part not in ratios or part in used for part in parts)
                 or (len(parts) == 2 and int(parts[1]) != int(parts[0]) + 1)):
             return {}
         used.update(parts)
-        weights[name] = sum(RATIOS[part] for part in parts)
-    return weights if used == RATIOS.keys() else {}
+        weights[name] = sum(ratios[part] for part in parts)
+    return weights if used == ratios.keys() else {}
 
 
-def _grade(sales_180, sales_365, available):
+def _grade(sales_180, sales_365, available, rules):
     if sales_180 is None:
         return "待核对"
-    if sales_180 >= 500:
+    if sales_180 >= rules["hot_sales"]:
         return "爆款"
-    if sales_180 >= 300:
+    if sales_180 >= rules["active_sales"]:
         return "动销"
     if sales_365 is None:
         return "待核对"
-    if sales_365 <= 30:
-        return "切货" if available > 100 else "滞销"
+    if sales_365 <= rules["slow_sales"]:
+        return "切货" if available > rules["clear_stock"] else "滞销"
     return "未分级"
 
 
-def smiley_plan(*, sales_180, sales_365, names, available, stock, transit, issues=(), size_issues=()):
+def smiley_plan(*, sales_180, sales_365, names, available, stock, transit, issues=(), size_issues=(), rules=None):
+    rules = rules or DEFAULTS[SMILEY]
     available = Decimal(str(available))
-    grade = _grade(sales_180, sales_365, available)
+    grade = _grade(sales_180, sales_365, available, rules)
     # Stock issues prevent ordering but don't invalidate a sales-only grade.
     if issues and grade in ("切货", "滞销"):
         grade = "待核对"
-    target = TARGETS.get(grade)
+    target = {"动销": rules["active_target"], "爆款": rules["hot_target"]}.get(grade)
     pending = list(issues)
-    weights = _weights(names)
+    weights = _weights(names, dict(zip(W_SIZES, rules["ratios"])))
     if grade == "待核对" and not pending:
         pending.append(f"近 {180 if sales_180 is None else 365} 天日销不完整，无法确认分级")
     if target and (grade == "动销" or available < target):
@@ -55,9 +56,9 @@ def smiley_plan(*, sales_180, sales_365, names, available, stock, transit, issue
     reasons = []
     if target and available < target:
         reasons.append(f"现货 {available} 双＜{target} 双")
-    low = [name for name in weights if grade == "动销" and Decimal(str(stock.get(name, 0))) < 10]
+    low = [name for name in weights if grade == "动销" and Decimal(str(stock.get(name, 0))) < rules["low_size"]]
     if low:
-        reasons.append(f"{'、'.join(low)} 码现货＜10 双")
+        reasons.append(f"{'、'.join(low)} 码现货＜{rules['low_size']} 双")
     triggered = bool(reasons) and not pending
     targets = allocate(list(weights), weights, {}, target) if weights and target else {}
     details, quantity = [], 0

@@ -617,10 +617,10 @@ export function StockPortfolioDetail({
         if (!open) onClose()
       }}
     >
-      <DialogContent className="flex h-[min(39rem,calc(100dvh-2rem))] flex-col overflow-hidden rounded-2xl bg-card p-0 text-card-foreground shadow-xl sm:h-[min(39rem,calc(100dvh-3rem))] sm:max-w-4xl">
-        <header className="flex shrink-0 items-start justify-between gap-3 border-b border-border px-4 py-3.5 sm:px-6 sm:py-4">
-          <div className="min-w-0">
-            <p className="mb-1.5 flex flex-wrap items-center gap-x-2 text-xs font-medium text-muted-foreground">
+      <DialogContent className="flex h-[calc(100dvh-2rem)] flex-col overflow-hidden rounded-2xl bg-card p-0 text-card-foreground shadow-xl sm:h-[min(49rem,calc(100dvh-3rem))] sm:max-w-4xl">
+        <header className="flex shrink-0 items-start gap-3 px-4 pt-4 pb-2 sm:items-center sm:px-6 sm:pb-3">
+          <div className="min-w-0 flex-1 sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-x-5">
+            <p className="mb-1 flex flex-wrap items-center gap-x-2 text-xs font-medium text-muted-foreground">
               <span className="text-primary">单款进销存</span>
               {data && (
                 <span className="border-l border-border pl-2">
@@ -628,10 +628,10 @@ export function StockPortfolioDetail({
                 </span>
               )}
             </p>
-            <DialogTitle className="font-mono text-xl leading-tight wrap-anywhere sm:text-2xl">
+            <DialogTitle className="font-mono text-xl leading-tight wrap-anywhere sm:row-start-2 sm:text-2xl">
               {data?.original_sku || data?.items[0]?.sku || "商品明细"}
             </DialogTitle>
-            <DialogDescription className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
+            <DialogDescription className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs tabular-nums sm:col-start-2 sm:row-span-2 sm:row-start-1 sm:mt-0">
               <CalendarDays className="size-3.5 shrink-0" aria-hidden="true" />
               库存快照{" "}
               <time dateTime={data?.stock_date ?? undefined}>
@@ -656,20 +656,20 @@ export function StockPortfolioDetail({
           }}
           className="min-h-0 flex-1 gap-0"
         >
-          <div className="shrink-0 border-b border-border px-4 sm:px-6">
+          <div className="shrink-0 border-b border-border px-2 sm:px-6">
             <TabsList
               aria-label="单款进销存"
-              className="grid h-auto w-full grid-cols-2 gap-x-1 rounded-none bg-transparent p-0 min-[420px]:grid-cols-4 sm:inline-grid sm:w-auto sm:grid-cols-[repeat(4,minmax(7rem,1fr))] sm:gap-4"
+              className="grid h-auto w-full grid-cols-2 gap-x-1 gap-y-0 rounded-none bg-transparent p-0 min-[350px]:grid-cols-4 sm:inline-grid sm:w-auto sm:grid-cols-[repeat(4,minmax(7rem,1fr))] sm:gap-4"
             >
               {tabs.map(({ id, title, icon: Icon }) => (
                 <TabsTrigger
                   key={id}
                   value={id}
                   disabled={!data}
-                  className="min-h-11 min-w-0 gap-1.5 rounded-none border-b-2 border-transparent px-1 text-xs transition-colors hover:text-foreground enabled:cursor-pointer data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-primary data-[state=active]:shadow-none sm:gap-2 sm:px-3 sm:text-sm"
+                  className="min-h-11 min-w-0 gap-1.5 rounded-none border-b-2 border-transparent px-0 text-xs transition-colors hover:text-foreground enabled:cursor-pointer data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-primary data-[state=active]:shadow-none sm:gap-2 sm:px-3 sm:text-sm"
                 >
                   <Icon
-                    className="size-3.5 shrink-0 sm:size-4"
+                    className="hidden size-3.5 shrink-0 min-[480px]:block sm:size-4"
                     aria-hidden="true"
                   />
                   {title}
@@ -681,7 +681,7 @@ export function StockPortfolioDetail({
             ref={scroll}
             className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-muted/25 [scrollbar-gutter:stable]"
           >
-            <div className="p-4 sm:px-6 sm:py-5">
+            <div className="p-2.5 sm:px-5 sm:py-4">
               {error ? (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/20 bg-destructive/5 p-4">
                   <p role="alert" className="text-sm text-destructive">
@@ -733,10 +733,10 @@ export function StockPortfolioDetail({
                   </TabsContent>
                   <TabsContent value="planning">
                     {data.items.length > 1 && (
-                      <label className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+                      <label className="mb-3 flex min-w-0 items-center gap-3 text-sm whitespace-nowrap">
                         规划货号
                         <Select
-                          className="w-44"
+                          className="min-w-0 flex-1 font-mono sm:max-w-64"
                           value={planningId}
                           onChange={(event) =>
                             setPlanningId(Number(event.target.value))

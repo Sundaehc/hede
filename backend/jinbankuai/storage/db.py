@@ -4,6 +4,7 @@
 金额字段用 Numeric，不用 float；查询在数据库做，不拉到 Python 循环。
 """
 
+from fastapi import Request
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
@@ -55,7 +56,7 @@ def get_session_factory():
     return _SessionLocal
 
 
-def get_db():
+def get_db(request: Request):
     """FastAPI 依赖：每个请求一个会话，请求结束自动关闭。
 
     用法：
@@ -64,6 +65,8 @@ def get_db():
     """
     session = get_session_factory()()
     try:
+        # 仅当前请求使用所在应用的 US3 客户端，避免测试与正式环境共用索引。
+        session.info["us3_image_storage"] = getattr(request.app.state, "us3_image_storage", None)
         yield session
     finally:
         session.close()

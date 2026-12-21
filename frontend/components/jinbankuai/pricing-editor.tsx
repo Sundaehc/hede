@@ -1,10 +1,10 @@
 "use client"
 
-import { ZoomableImage } from "@/components/jinbankuai/ui/zoomable-image"
+import { ProductCardImage } from "@/components/jinbankuai/style-list-view"
 
 import Link from "next/link"
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
-import { ImageOff, RefreshCw } from "lucide-react"
+import { RefreshCw } from "lucide-react"
 import { useAuthSession } from "@/components/jinbankuai/auth-session"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -48,6 +48,7 @@ export function PricingEditor({
   )
   const { result, refresh } = useReadResult(load)
   const { state: session, recheck } = useAuthSession()
+  const canPrice = session.status === "authenticated" && session.user.allowed_actions?.includes("pricing:edit")
   const [amount, setAmount] = useState("")
   const [evidence, setEvidence] = useState("")
   const [correctionRevision, setCorrectionRevision] = useState<number | null>(null)
@@ -64,7 +65,6 @@ export function PricingEditor({
     result: PricingResult
     price: string
   } | null>(null)
-  const [failedImage, setFailedImage] = useState(false)
   const product = result.status === "success" ? result.data : null
   const pricing = product?.workflow.nodes.find((node) => node.node === "定价")
   const archive = product?.workflow.nodes.find((node) => node.node === "建档")
@@ -350,22 +350,7 @@ export function PricingEditor({
               <div className="min-w-0 space-y-4">
                 <div className="flex min-w-0 items-start gap-4">
                   <div className="bg-media flex size-20 shrink-0 items-center justify-center overflow-hidden rounded-lg">
-                    {product.style.image && !failedImage ? (
-                      <ZoomableImage
-                        src={
-                          product.style.image.thumbnail_url ||
-                          product.style.image.url
-                        }
-                        alt="当前款式鞋图"
-                        className="size-full object-contain"
-                        onError={() => setFailedImage(true)}
-                      />
-                    ) : (
-                      <ImageOff
-                        className="text-muted-foreground size-6"
-                        aria-label="暂无可用鞋图"
-                      />
-                    )}
+                    <ProductCardImage image={product.style.image} label="当前款式鞋图" />
                   </div>
                   <div className="min-w-0">
                     <h3 className="font-mono text-base font-semibold break-all">
@@ -445,7 +430,7 @@ export function PricingEditor({
                         </dd>
                       </div>
                     </dl>
-                    {pricing.can_correct && !pending && pendingReady && !storageError && session.status === "authenticated" &&
+                    {pricing.can_correct && !pending && pendingReady && !storageError && canPrice &&
                       <Button variant="outline" disabled={busy} onClick={startCorrection}>更正定价</Button>}
                     {!!product.workflow.pricing_corrections?.length && (
                       <details className="space-y-2 text-sm">
@@ -462,6 +447,8 @@ export function PricingEditor({
                       </details>
                     )}
                   </div>
+                ) : session.status === "authenticated" && !canPrice ? (
+                  <p className="text-muted-foreground text-sm">当前账号仅可查看定价。</p>
                 ) : readyToPrice ? (
                   <form
                     className="space-y-4"

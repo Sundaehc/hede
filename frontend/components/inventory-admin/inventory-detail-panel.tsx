@@ -23,7 +23,7 @@ import {
   DEFAULT_PURCHASE_PRINT_TEMPLATE,
   PurchasePrintTemplateEditor,
 } from "@/components/inventory-admin/purchase-print-template-editor"
-import { cancelLabelsWithLocalAgent, printLabelsWithLocalAgent } from "@/lib/local-label-print"
+import { cancelLabelsWithLocalAgent, LocalLabelPrintError, printLabelsWithLocalAgent } from "@/lib/local-label-print"
 import { getPurchasePrintToday } from "@/lib/purchase-print-date"
 import { copyTextareaText } from "@/lib/copy-textarea"
 import { useAccountPreferenceState } from "@/lib/session-query-state"
@@ -1268,6 +1268,12 @@ export function InventoryDetailPanel({
       showMessage("打印任务已发送", `已向 ${printResult.printer} 发送 ${printResult.printed} 张鞋盒标签。`)
     } catch (error) {
       if (printJobRef.current !== job || job.controller.signal.aborted) return
+      if (error instanceof LocalLabelPrintError && error.stopped) {
+        printJobRef.current = null
+        setPrintPhase("idle")
+        showMessage("打印已停止", error.message)
+        return
+      }
       showMessage("打印失败", getErrorMessage(error))
     } finally {
       if (printJobRef.current === job && !job.cancelling) {
