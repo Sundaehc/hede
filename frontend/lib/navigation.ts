@@ -235,7 +235,7 @@ export function getVisibleNavigation(
     items: group.items.filter((item) => {
       const override = user?.role_code === "super_admin" ? undefined : user?.page_access?.[item.href]
       const defaultView = !!user && item.permission === "jinbankuai.view"
-      return override !== "deny" &&
+      return override !== "deny" && (item.href !== "/admin" || hasPermission("system.admin")) &&
         (override === "allow" || defaultView || (item.href === "/scheduled-tasks"
           ? canAccessScheduledTasks
           : hasPermission(item.permission))) &&

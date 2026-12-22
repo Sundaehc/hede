@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, desc, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from api.brand_access import require_brand
 from api.excel_export import DEFAULT_WIDTH_BY_HEADER, style_excel_worksheet
 from api.fine_table_cache import clear_fine_table_cache
 from api.product_goods_cache import clear_product_goods_cache
@@ -1364,6 +1365,7 @@ def export_overview_selection(
     brand: Literal["all"] = Query(...),
     mode: Literal["price"] | None = Query(None),
 ):
+    require_brand(request, "/products", brand)
     repository = request.app.state.repository
     _validate_product_price_export_access(request, mode)
     selected = selection.selected_by_brand
@@ -1391,6 +1393,7 @@ def export_products(
     supplier_name: str | None = Query(None),
     today_only: bool = Query(False),
 ):
+    require_brand(request, "/products", brand)
     repository = request.app.state.repository
     _validate_product_export_request(repository, brand, mode)
     _validate_product_price_export_access(request, mode)
@@ -1534,6 +1537,7 @@ def check_export_products(
     activity_date_end: date_type | None = Query(None),
     today_only: bool = Query(False),
 ):
+    require_brand(request, "/products", brand)
     repository = request.app.state.repository
     _validate_product_export_request(repository, brand, mode)
     _validate_product_price_export_access(request, mode)
@@ -1724,6 +1728,7 @@ async def import_products(
     brand: str = Query(...),
     file: UploadFile = None,
 ):
+    require_brand(request, "/products", brand)
     repository = request.app.state.repository
     if not repository.is_product_archive_brand(brand):
         raise HTTPException(status_code=400, detail="无效品牌")

@@ -10,22 +10,17 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, delete, func, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
+from api.brand_access import can_view_brand, require_brand
 from api.excel_export import style_excel_worksheet
 from api.fine_table_cache import clear_fine_table_cache
 from api.operation_log_utils import build_changed_fields, summarize_changes, write_operation_log
 from api.product_goods_cache import clear_product_goods_cache
-from domain.color_barcode_schema import COLOR_BARCODE_TABLE
+from domain.color_barcode_schema import COLOR_BARCODE_TABLE, COLOR_BRAND_LABELS, color_brand_catalog
 from domain.inventory_schema import SUPPLIER_BRAND_TABLE
 
 
 router = APIRouter(prefix="/color-barcodes", tags=["color-barcodes"])
 
-COLOR_BRAND_LABELS = {
-    "cbanner_mens": "千百度男鞋/伊伴/烟斗",
-    "cbanner_womens": "千百度女鞋",
-    "smiley": "笑脸",
-    "ni": "NI",
-}
 COLOR_FIELD_LABELS = {
     "brand": "品牌",
     "color_barcode": "颜色代码",
@@ -181,19 +176,14 @@ def list_color_barcode_brands(request: Request):
         rows = connection.execute(statement).mappings().all()
         labels = _brand_labels(connection)
     counts = {str(row["brand"]): int(row["total"] or 0) for row in rows}
-    lee_cooper = [
-        code
-        for code, label in labels.items()
-        if label.casefold() == "lee cooper"
-    ]
-    brands = list(dict.fromkeys([*COLOR_BRAND_LABELS, *lee_cooper, *counts]))
+    brands = color_brand_catalog(labels, counts)
     items = [
         {
             "brand": brand,
-            "brand_label": _brand_label(brand, labels),
+            "brand_label": brands[brand],
             "total": counts.get(brand, 0),
         }
-        for brand in brands
+        for brand in brands if can_view_brand(request, "/color-barcodes", brand)
     ]
     items.sort(key=lambda item: (list(COLOR_BRAND_LABELS).index(item["brand"]) if item["brand"] in COLOR_BRAND_LABELS else 999, item["brand_label"]))
     return {"items": items}
@@ -207,6 +197,7 @@ def list_color_barcodes(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
 ):
+    require_brand(request, "/color-barcodes", brand)
     table = COLOR_BARCODE_TABLE
     criterion = _color_conditions(brand, query)
     count_statement = select(func.count()).select_from(table).where(criterion)
@@ -235,6 +226,7 @@ def export_color_barcodes(
     brand: str = Query(..., min_length=1),
     query: str | None = None,
 ):
+    require_brand(request, "/color-barcodes", brand)
     table = COLOR_BARCODE_TABLE
     normalized_brand = brand.strip()
     normalized_query = str(query or "").strip()
@@ -264,6 +256,7 @@ def export_color_barcodes(
 
 @router.post("")
 def create_color_barcode(request: Request, payload: ColorBarcodeWriteRequest, confirm_cross_brand_code: bool = False):
+    require_brand(request, "/color-barcodes", payload.brand)
     table = COLOR_BARCODE_TABLE
     values = {
         "brand": payload.brand,
@@ -294,8 +287,8 @@ def create_color_barcode(request: Request, payload: ColorBarcodeWriteRequest, co
                     labels_by_brand = _brand_labels(connection)
                     labels = "、".join(
                         f"{_brand_label(row['brand'], labels_by_brand)}（{row['color_name']}）"
-                        for row in conflicts
-                    )
+                        for row in conflicts if can_view_brand(request, "/color-barcodes", row["brand"])
+                    ) or "其他受限品牌"
                     raise HTTPException(
                         status_code=409,
                         detail=f"颜色代码“{payload.color_barcode}”已在其他品牌中使用：{labels}。是否继续创建？",
@@ -328,12 +321,14 @@ def create_color_barcode(request: Request, payload: ColorBarcodeWriteRequest, co
 
 @router.put("/{color_id}")
 def update_color_barcode(request: Request, color_id: int, payload: ColorBarcodeWriteRequest):
+    require_brand(request, "/color-barcodes", payload.brand)
     table = COLOR_BARCODE_TABLE
     try:
         with _engine(request).begin() as connection:
             existing_row = connection.execute(select(table).where(table.c.id == color_id)).mappings().first()
             if existing_row is None:
                 raise HTTPException(status_code=404, detail="颜色记录不存在")
+            require_brand(request, "/color-barcodes", existing_row["brand"])
             duplicate = _duplicate_message(connection, payload, exclude_id=color_id)
             if duplicate:
                 raise HTTPException(status_code=400, detail=duplicate)
@@ -420,6 +415,7 @@ def delete_color_barcode(request: Request, color_id: int):
     with _engine(request).begin() as connection:
         row = connection.execute(delete(table).where(table.c.id == color_id).returning(table)).mappings().first()
         if row is not None:
+            require_brand(request, "/color-barcodes", row["brand"])
             brand_labels = _brand_labels(connection)
             sync_result = _sync_products(
                 request,

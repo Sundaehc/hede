@@ -32,6 +32,8 @@ import type {
   AuthRole,
   AuthUser,
   PageAccessSettings,
+  AccessGroup,
+  AccessBrand,
   FineTableResponse,
   FineTableSnapshotListResponse,
   FineTableSnapshotResponse,
@@ -382,6 +384,8 @@ export function listAdminUsers(params: {
   if (params.status) search.set("status", params.status)
   return request<{
     items: AuthUser[]
+    access_groups?: AccessGroup[]
+    access_brands?: AccessBrand[]
     total: number
     page: number
     page_size: number
@@ -397,6 +401,7 @@ export function createAdminUser(payload: {
   role_code: string
   status: string
   page_access?: PageAccessSettings
+  group_ids?: number[]
 }) {
   return request<{ item: AuthUser; message: string }>("/auth/admin/users", {
     method: "POST",
@@ -423,13 +428,27 @@ export function updateAdminUserPageAccess(
   userId: number,
   settings: PageAccessSettings,
   expected: PageAccessSettings,
+  membership?: { group_ids: number[]; expected_group_ids: number[] },
 ) {
   return request<{ item: AuthUser; message: string }>(`/auth/admin/users/${userId}/page-access`, {
     method: "PUT",
-    body: JSON.stringify({ settings, expected }),
+    body: JSON.stringify({ settings, expected, ...membership }),
   }).then((result) => {
     requestSessionCheck(userId)
     return result
+  })
+}
+
+export function saveAccessGroup(name: string, settings: PageAccessSettings, original?: AccessGroup) {
+  return request<{ item: Omit<AccessGroup, "member_count"> }>(
+    original ? `/auth/admin/access-groups/${original.id}` : "/auth/admin/access-groups",
+    { method: original ? "PUT" : "POST", body: JSON.stringify({ name, settings, version: original?.version }) }
+  )
+}
+
+export function deleteAccessGroup(group: AccessGroup) {
+  return request<{ message: string }>(`/auth/admin/access-groups/${group.id}?version=${group.version}`, {
+    method: "DELETE",
   })
 }
 

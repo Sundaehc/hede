@@ -7,6 +7,8 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import and_, create_engine, delete, func, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
+from domain.access_policy import resolve_access
+from storage.access_groups import AccessGroups, groups_for, replace_memberships
 from domain.auth_schema import (
     AUTH_DEPARTMENT_TABLE,
     AUTH_FEISHU_ATTEMPTS,
@@ -152,7 +154,13 @@ def _user_profile_statement(source=AUTH_USER_TABLE):
     )
 
 
-def _serialize_user(user: Mapping[str, object]) -> dict[str, object]:
+def _serialize_users(connection, rows):
+    rows = list(rows)
+    memberships = groups_for(connection, [row["id"] for row in rows if row["role_code"] != "super_admin"])
+    return [_serialize_user(row, memberships[row["id"]]) for row in rows]
+
+
+def _serialize_user(user: Mapping[str, object], groups) -> dict[str, object]:
     role_code = str(user.get("role_code") or "")
     department_name = user.get("department_name")
     return {
@@ -165,14 +173,14 @@ def _serialize_user(user: Mapping[str, object]) -> dict[str, object]:
         "role_name": user.get("role_name") or role_code,
         "status": user["status"],
         "permissions": _split_permissions(user.get("permissions")),
-        "page_access": (user.get("page_access") or {}) if role_code != "super_admin" else {},
+        **resolve_access(user.get("page_access") or {}, groups, super_admin=role_code == "super_admin"),
         "created_at": user.get("created_at"),
         "updated_at": user.get("updated_at"),
         "last_login_at": user.get("last_login_at"),
     }
 
 
-class AuthRepository:
+class AuthRepository(AccessGroups):
     def __init__(self, database_url: str):
         self.engine = create_engine(database_url, future=True)
 
@@ -375,7 +383,7 @@ class AuthRepository:
             role_code = "super_admin"
         if not role_code:
             role_code = DEFAULT_ROLE_BY_DEPARTMENT.get(department_code, "operation_user")
-        if page_access and role_code == "super_admin":
+        if (page_access or payload.get("group_ids")) and role_code == "super_admin":
             raise ValueError("超级管理员拥有全部页面权限")
 
         record = {
@@ -393,8 +401,10 @@ class AuthRepository:
             ).scalar_one()
             if page_access:
                 connection.execute(insert(AUTH_PAGE_ACCESS_TABLE).values(user_id=user_id, settings=dict(page_access)))
+            if payload.get("group_ids"):
+                replace_memberships(connection, user_id, payload["group_ids"])
             profile = connection.execute(_user_profile_statement().where(AUTH_USER_TABLE.c.id == user_id)).mappings().one()
-        return _serialize_user(profile)
+            return _serialize_users(connection, [profile])[0]
 
     def authenticate(self, username: str, password: str) -> dict[str, object] | None:
         normalized_username = username.strip()
@@ -578,7 +588,11 @@ class AuthRepository:
             )).outerjoin(AUTH_ROLE_TABLE, roles.code == users.role_code)
                 .outerjoin(AUTH_PAGE_ACCESS_TABLE, AUTH_PAGE_ACCESS_TABLE.c.user_id == users.id))
               .where(users.id == user_id)).mappings().one_or_none()
-        return {**row, "permissions": _split_permissions(row["permissions"])} if row else None
+            if not row:
+                return None
+            access = resolve_access(row["page_access"] or {}, groups_for(connection, [user_id])[user_id],
+                                    super_admin=row["role_code"] == "super_admin")
+            return {**row, **access, "permissions": _split_permissions(row["permissions"])}
 
     def unbind_feishu(self, app_id: str, tenant_key: str, user_id: int) -> bool:
         users, binding = AUTH_USER_TABLE.c, AUTH_FEISHU_BINDINGS.c
@@ -640,7 +654,7 @@ class AuthRepository:
                 connection.execute(
                     update(sessions).where(session.id == stale_session.scalar_subquery()).values(last_seen_at=now)
                 )
-        result = _serialize_user(row)
+            result = _serialize_users(connection, [row])[0]
         if feishu_app is not None:
             result.update(feishu_bound=row["feishu_bound"], avatar_url=row["avatar_url"])
         return result
@@ -658,7 +672,7 @@ class AuthRepository:
     def list_users(self) -> list[dict[str, object]]:
         with self.engine.connect() as connection:
             rows = connection.execute(_user_profile_statement().order_by(AUTH_USER_TABLE.c.id)).mappings()
-            return [_serialize_user(row) for row in rows]
+            return _serialize_users(connection, rows)
 
     def list_stock_alert_assignees(self) -> list[dict[str, object]]:
         """Only expose assignment labels; do not load credentials or query each role separately."""
@@ -701,7 +715,7 @@ class AuthRepository:
                 .offset((page - 1) * page_size)
                 .limit(page_size)
             ).mappings()
-            items = [_serialize_user(row) for row in rows]
+            items = _serialize_users(connection, rows)
         return {
             "items": items,
             "total": total,
@@ -732,15 +746,18 @@ class AuthRepository:
                 .values(**values)
                 .returning(AUTH_USER_TABLE)
             ).mappings().first()
+            if row is not None and values.get("role_code") == "super_admin":
+                replace_memberships(connection, user_id, [])
         return None if row is None else self._user_with_permissions(dict(row))
 
     def get_user(self, user_id: int) -> dict[str, object] | None:
         with self.engine.connect() as connection:
             row = connection.execute(_user_profile_statement().where(AUTH_USER_TABLE.c.id == user_id)).mappings().first()
-        return None if row is None else _serialize_user(row)
+            return None if row is None else _serialize_users(connection, [row])[0]
 
     def update_user_page_access(
         self, user_id: int, settings: dict[str, str], expected: dict[str, str],
+        *, group_ids=None, expected_group_ids=None,
     ) -> tuple[dict[str, str], dict[str, object]] | None:
         users, page_access = AUTH_USER_TABLE, AUTH_PAGE_ACCESS_TABLE
         with self.engine.begin() as connection:
@@ -755,13 +772,19 @@ class AuthRepository:
             before = stored or {}
             if before != expected:
                 raise ValueError("页面权限已被修改，请重新打开后再保存")
+            if group_ids is not None:
+                current = [g["id"] for g in groups_for(connection, [user_id])[user_id]]
+                if current != sorted(set(expected_group_ids or [])):
+                    raise ValueError("用户分组已被修改，请重新打开后再保存")
+                if current != sorted(set(group_ids)):
+                    replace_memberships(connection, user_id, group_ids)
             if before != settings:
                 if stored is None:
                     connection.execute(insert(page_access).values(user_id=user_id, settings=settings))
                 else:
                     connection.execute(update(page_access).where(page_access.c.user_id == user_id).values(settings=settings))
             profile = connection.execute(_user_profile_statement().where(users.c.id == user_id)).mappings().one()
-            return before, _serialize_user(profile)
+            return before, _serialize_users(connection, [profile])[0]
 
     def list_pinned_page_tabs(self, user_id: int) -> list[str]:
         table = AUTH_PINNED_PAGE_TAB_TABLE
@@ -792,19 +815,4 @@ class AuthRepository:
         return self.list_pinned_page_tabs(user_id)
 
     def _user_with_permissions(self, user: dict[str, object]) -> dict[str, object]:
-        role_code = str(user.get("role_code") or "")
-        with self.engine.connect() as connection:
-            role = connection.execute(select(AUTH_ROLE_TABLE).where(AUTH_ROLE_TABLE.c.code == role_code)).mappings().first()
-            department = connection.execute(
-                select(AUTH_DEPARTMENT_TABLE).where(AUTH_DEPARTMENT_TABLE.c.code == user.get("department_code"))
-            ).mappings().first()
-            page_access = connection.execute(
-                select(AUTH_PAGE_ACCESS_TABLE.c.settings).where(AUTH_PAGE_ACCESS_TABLE.c.user_id == user["id"])
-            ).scalar_one_or_none()
-        return _serialize_user({
-            **user,
-            "role_name": role["name"] if role else None,
-            "permissions": role["permissions"] if role else None,
-            "page_access": page_access,
-            "department_name": department["name"] if department else None,
-        })
+        return self.get_user(int(user["id"]))

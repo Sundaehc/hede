@@ -93,7 +93,8 @@ export function AuxiliaryAttributeManagementPage() {
   const [attributeTypes, setAttributeTypes] = useState<
     ProductAuxiliaryAttributeType[]
   >([])
-  const [selectedScope, setSelectedScope] = useSessionQueryState("auxiliary-attributes:selectedScope", "")
+  const [savedScope, setSelectedScope] = useSessionQueryState("auxiliary-attributes:selectedScope", "")
+  const selectedScope = scopes.some(item => item.value === savedScope) ? savedScope : ""
   const [selectedType, setSelectedType] = useSessionQueryState("auxiliary-attributes:selectedType", "all")
   const [items, setItems] = useState<ManagedProductAuxiliaryAttributeItem[]>([])
   const [total, setTotal] = useState(0)

@@ -5,6 +5,19 @@ from sqlalchemy import BigInteger, Column, DateTime, Identity, Index, JSON, Tabl
 from domain.schema import METADATA
 
 
+COLOR_BRAND_LABELS = {
+    "cbanner_mens": "千百度男鞋/伊伴/烟斗",
+    "cbanner_womens": "千百度女鞋",
+    "smiley": "笑脸",
+    "ni": "NI",
+}
+def color_brand_catalog(labels, codes):
+    """Match the color tabs, including previously imported brands."""
+    lee_cooper = [code for code, label in labels.items() if label.casefold() == "lee cooper"]
+    brands = dict.fromkeys([*COLOR_BRAND_LABELS, *lee_cooper, *codes])
+    return {code: COLOR_BRAND_LABELS.get(code, labels.get(code, code)) for code in brands}
+
+
 COLOR_BARCODE_TABLE = Table(
     "color_barcodes",
     METADATA,

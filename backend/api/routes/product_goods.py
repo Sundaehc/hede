@@ -13,6 +13,7 @@ import re
 from sqlalchemy import Date, Text, and_, case, cast, column, delete, desc, exists, false, func, inspect, literal, or_, select, values
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from api.brand_access import require_brand
 from api.page_access import feature_access
 from api.product_goods_cache import (
     clear_product_goods_cache,
@@ -1511,6 +1512,7 @@ def get_factory_channel_dashboard(
     cache_bust: str | None = None,
 ):
     """Aggregate seasonal factory styles and sales by traditional, live and clearance channels."""
+    require_brand(request, "/factory-channel-dashboard", brand)
     user = getattr(request.state, "current_user", None)
     show_details = feature_access(user, "/factory-channel-dashboard", "detail") != "deny"
     if brand not in PRODUCT_TABLES:
@@ -2422,6 +2424,7 @@ def list_product_goods_filter_options(
     year: str | None = None,
     snapshot_date: date | None = None,
 ):
+    require_brand(request, "/product-goods", brand)
     if brand not in PRODUCT_TABLES:
         raise HTTPException(status_code=400, detail=f"Invalid brand: {brand}")
     if field not in PRODUCT_GOODS_FILTER_FIELDS:
@@ -3109,6 +3112,7 @@ def list_product_goods(
     page: int = 1,
     page_size: int = 50,
 ):
+    require_brand(request, "/product-goods", brand)
     if brand not in PRODUCT_TABLES:
         raise HTTPException(status_code=400, detail=f"Invalid brand: {brand}")
     repository = request.app.state.repository
@@ -3701,6 +3705,7 @@ def create_product_goods_calculated_snapshot(
 
 @router.patch("/product-goods/{product_id}")
 def update_product_goods(request: Request, product_id: int, body: ProductGoodsUpdateRequest, brand: str = Query(DEFAULT_BRAND)):
+    require_brand(request, "/product-goods", brand)
     if brand not in PRODUCT_TABLES:
         raise HTTPException(status_code=400, detail=f"Invalid brand: {brand}")
     repository = request.app.state.repository
@@ -3771,6 +3776,7 @@ def product_goods_export_access():
 
 @router.post("/product-goods/export-log")
 def log_product_goods_export(request: Request, body: ProductGoodsExportLogRequest):
+    require_brand(request, "/product-goods", body.brand)
     if body.brand not in PRODUCT_TABLES:
         raise HTTPException(status_code=400, detail=f"Invalid brand: {body.brand}")
 

@@ -87,6 +87,22 @@ AUTH_PAGE_ACCESS_TABLE = Table(
 )
 
 
+AUTH_ACCESS_GROUP_TABLE = Table(
+    "auth_access_groups", METADATA,
+    Column("id", Integer, primary_key=True),
+    Column("name", Text, nullable=False, unique=True),
+    Column("settings", JSON, nullable=False),
+    Column("version", Integer, nullable=False, server_default="1"),
+)
+
+AUTH_GROUP_MEMBER_TABLE = Table(
+    "auth_group_members", METADATA,
+    Column("user_id", Integer, ForeignKey("auth_users.id", ondelete="CASCADE"), primary_key=True),
+    Column("group_id", Integer, ForeignKey("auth_access_groups.id", ondelete="RESTRICT"), primary_key=True),
+)
+Index("idx_auth_group_members_group_id", AUTH_GROUP_MEMBER_TABLE.c.group_id)
+
+
 Index("idx_auth_sessions_user_id", AUTH_SESSION_TABLE.c.user_id)
 Index("idx_auth_sessions_expires_at", AUTH_SESSION_TABLE.c.expires_at)
 Index("idx_auth_users_department", AUTH_USER_TABLE.c.department_code)

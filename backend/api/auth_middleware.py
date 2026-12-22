@@ -128,8 +128,11 @@ async def auth_middleware(request: Request, call_next):
         return await call_next(request)
     if any(path == public or path.startswith(public + "/") for public in PUBLIC_PATHS):
         return await call_next(request)
-    if path in {"/export", "/products/selection/export"} and len(request.query_params.getlist("mode")) > 1:
-        return JSONResponse({"detail": "导出模式只能指定一次"}, status_code=400)
+    export_mode = None
+    if path in {"/export", "/products/selection/export"} and request.scope.get("query_string"):
+        if len(request.query_params.getlist("mode")) > 1:
+            return JSONResponse({"detail": "导出模式只能指定一次"}, status_code=400)
+        export_mode = request.query_params.get("mode")
 
     repository = getattr(request.app.state, "auth_repository", None)
     if repository is None:
@@ -161,6 +164,10 @@ async def auth_middleware(request: Request, call_next):
 
     page = api_page(request) if user.get("page_access") else None
     override = page_access(user, page) if page else None
+    if page == "/admin" and not user_has_permission(user, "system.admin"):
+        return JSONResponse({"detail": "权限不足"}, status_code=403)
+    if page and (user.get("page_levels") or {}).get(page) == "ro" and request.method not in {"GET", "HEAD"}:
+        return JSONResponse({"detail": f"{PAGE_LABELS[page]}仅允许查看"}, status_code=403)
     if page and override == "deny" and not is_shared_page_read(request):
         return JSONResponse({"detail": f"没有{PAGE_LABELS[page]}的访问权限"}, status_code=403)
     if page and (action := api_feature(request, page)):
@@ -261,7 +268,7 @@ async def auth_middleware(request: Request, call_next):
         return await call_next(request)
 
     permission = required_permission_for_request(
-        request.method, path, export_mode=request.query_params.get("mode")
+        request.method, path, export_mode=export_mode
     )
     if path in {"/fine-table", "/fine-table/snapshots/by-date"} and request.query_params.get("purpose") == "export":
         permission = "fine_table.export"

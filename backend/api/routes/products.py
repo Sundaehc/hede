@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
+from api.brand_access import can_view_brand, require_brand
 from api.product_barcode_export import build_product_barcode_export
 from api.routes.import_export import _product_export_brand_labels
 
@@ -178,7 +179,8 @@ def _validate_size_group(request: Request, size_range: object) -> None:
 
 @router.get("/products/brands")
 def list_product_archive_brands(request: Request):
-    return {"items": request.app.state.inventory_repository.list_product_archive_brands()}
+    brands = request.app.state.inventory_repository.list_product_archive_brands()
+    return {"items": [item for item in brands if can_view_brand(request, "/products", item["code"])]}
 
 
 @router.get("/products")
@@ -194,6 +196,7 @@ def list_products(
     page: int = 1,
     page_size: int = 20,
 ):
+    require_brand(request, "/products", brand)
     settings = request.app.state.settings
     repository = request.app.state.repository
     us3_storage = getattr(request.app.state, "us3_image_storage", None)
@@ -244,6 +247,7 @@ def export_product_barcodes(
     brand: str = Query(...),
     query: str = Query(..., min_length=1, max_length=2000),
 ):
+    require_brand(request, "/products", brand)
     repository = request.app.state.repository
     query = _barcode_search_query(repository, brand, query)
     labels = _product_export_brand_labels(repository)
@@ -285,6 +289,7 @@ def list_product_barcodes(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
 ):
+    require_brand(request, "/products", brand)
     repository = request.app.state.repository
     query = _barcode_search_query(repository, brand, query)
     return JSONResponse(repository.list_product_barcodes(
@@ -294,6 +299,7 @@ def list_product_barcodes(
 
 @router.post("/products/selection-ids")
 def list_product_selection_ids(request: Request, body: ProductSelectionFilters):
+    require_brand(request, "/products", body.brand)
     repository = request.app.state.repository
     if body.brand != "all" and not repository.is_product_archive_brand(body.brand):
         raise HTTPException(status_code=400, detail=f"Invalid brand: {body.brand}")
@@ -303,6 +309,7 @@ def list_product_selection_ids(request: Request, body: ProductSelectionFilters):
 
 @router.get("/products/{brand}/search-options")
 def get_product_search_options(request: Request, brand: str):
+    require_brand(request, "/products", brand)
     repository = request.app.state.repository
     if brand != "all" and not repository.is_product_archive_brand(brand):
         raise HTTPException(status_code=400, detail=f"Invalid brand: {brand}")
@@ -311,6 +318,7 @@ def get_product_search_options(request: Request, brand: str):
 
 @router.get("/products/{brand}/years")
 def get_product_years(request: Request, brand: str):
+    require_brand(request, "/products", brand)
     repository = request.app.state.repository
     if brand != "all" and not repository.is_product_archive_brand(brand):
         return {"years": []}
@@ -348,6 +356,7 @@ def get_product_years(request: Request, brand: str):
 
 @router.get("/products/color-barcodes")
 def list_product_color_barcodes(request: Request, brand: ProductArchiveBrandKey):
+    require_brand(request, "/products", brand)
     source_brand = PRODUCT_COLOR_BARCODE_BRANDS.get(brand)
     if source_brand is None:
         raise HTTPException(status_code=400, detail=f"Invalid brand: {brand}")
@@ -377,6 +386,7 @@ def list_product_color_barcodes(request: Request, brand: ProductArchiveBrandKey)
 
 @router.get("/products/auxiliary-options")
 def list_product_auxiliary_options(request: Request, brand: ProductArchiveBrandKey):
+    require_brand(request, "/products", brand)
     repository = request.app.state.repository
     if not repository.is_product_archive_brand(brand):
         raise HTTPException(status_code=400, detail=f"Invalid brand: {brand}")
@@ -413,6 +423,7 @@ def list_product_recycle_bin(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
 ):
+    require_brand(request, "/products", brand)
     settings = request.app.state.settings
     repository = request.app.state.repository
     us3_storage = getattr(request.app.state, "us3_image_storage", None)
@@ -435,6 +446,7 @@ def list_product_recycle_bin(
 
 @router.post("/products/recycle-bin/{brand}/{product_id}/restore")
 def restore_product_from_recycle_bin(request: Request, brand: ProductArchiveBrandKey, product_id: int):
+    require_brand(request, "/products", brand)
     repository = request.app.state.repository
     if not repository.is_product_archive_brand(brand):
         raise HTTPException(status_code=400, detail=f"Invalid brand: {brand}")
@@ -459,6 +471,7 @@ def restore_product_from_recycle_bin(request: Request, brand: ProductArchiveBran
 
 @router.delete("/products/recycle-bin/{brand}/{product_id}")
 def permanently_delete_product(request: Request, brand: ProductArchiveBrandKey, product_id: int):
+    require_brand(request, "/products", brand)
     repository = request.app.state.repository
     if not repository.is_product_archive_brand(brand):
         raise HTTPException(status_code=400, detail=f"Invalid brand: {brand}")
@@ -483,6 +496,7 @@ def permanently_delete_product(request: Request, brand: ProductArchiveBrandKey, 
 
 @router.get("/products/{brand}/{product_id}")
 def get_product(request: Request, brand: ProductArchiveBrandKey, product_id: int):
+    require_brand(request, "/products", brand)
     settings = request.app.state.settings
     repository = request.app.state.repository
     if not repository.is_product_archive_brand(brand):
@@ -522,6 +536,7 @@ def _quality_reports(request: Request, brand: str, product_id: int):
 
 @router.get("/products/{brand}/{product_id}/quality-reports")
 def product_quality_reports(request: Request, brand: ProductArchiveBrandKey, product_id: int):
+    require_brand(request, "/products", brand)
     original_sku, reports = _quality_reports(request, brand, product_id)
     return JSONResponse(
         {"original_sku": original_sku, "items": [report.public() for report in reports]},
@@ -533,6 +548,7 @@ def product_quality_reports(request: Request, brand: ProductArchiveBrandKey, pro
 def product_quality_report_file(
     request: Request, brand: ProductArchiveBrandKey, product_id: int, report_id: str, download: bool = False,
 ):
+    require_brand(request, "/products", brand)
     _, reports = _quality_reports(request, brand, product_id)
     report = next((item for item in reports if item.id == report_id), None)
     if report is None or report.path is None:
@@ -551,6 +567,7 @@ def product_quality_report_file(
 
 @router.post("/products")
 def create_product(request: Request, body: ProductWriteRequest):
+    require_brand(request, "/products", body.brand)
     if not request.app.state.repository.is_product_archive_brand(body.brand):
         raise HTTPException(status_code=400, detail=f"Invalid brand: {body.brand}")
     record = _product_write_record(request, body)
@@ -583,6 +600,7 @@ def create_product(request: Request, body: ProductWriteRequest):
 
 @router.put("/products/{brand}/{product_id}")
 def update_product(request: Request, brand: ProductArchiveBrandKey, product_id: int, body: ProductWriteRequest, posted_change_confirmation: str | None = Query(None, max_length=64)):
+    require_brand(request, "/products", brand)
     if body.brand != brand:
         raise HTTPException(status_code=400, detail="Brand mismatch")
 
@@ -705,6 +723,7 @@ def update_product(request: Request, brand: ProductArchiveBrandKey, product_id: 
 
 @router.delete("/products/{brand}/{product_id}")
 def delete_product(request: Request, brand: ProductArchiveBrandKey, product_id: int):
+    require_brand(request, "/products", brand)
     repository = request.app.state.repository
     if not repository.is_product_archive_brand(brand):
         raise HTTPException(status_code=400, detail=f"Invalid brand: {brand}")
@@ -737,6 +756,7 @@ def batch_delete_products(request: Request, body: BatchDeleteRequest):
     if body.items:
         grouped_ids: dict[str, set[int]] = {}
         for target in body.items:
+            require_brand(request, "/products", target.brand)
             grouped_ids.setdefault(target.brand, set()).add(target.id)
 
         existing_items: list[dict[str, object]] = []
@@ -776,6 +796,7 @@ def batch_delete_products(request: Request, body: BatchDeleteRequest):
         )
         return {"deleted": deleted, "message": f"已移入回收站 {deleted} 条商品"}
 
+    require_brand(request, "/products", body.brand)
     if not body.brand or not body.ids:
         raise HTTPException(status_code=400, detail="No ids provided")
     if not repository.is_product_archive_brand(body.brand):

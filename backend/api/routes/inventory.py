@@ -36,6 +36,10 @@ from api.inventory_selection import (
     INVENTORY_EXPORT_DOCUMENT_LIMIT, InventoryExportRequest, InventoryExportSelection, InventorySelectionFilters,
 )
 from api.product_cost_access import is_product_cost_field, request_can_view_product_cost
+from api.brand_access import (
+    CUSTOMERS, can_view_brand, customer_ledger_names, directory_names, require_brand,
+    require_customer_ledger, require_directory_brand, require_supplier_ledger_brand,
+)
 from api.page_access import (
     INVENTORY_DOCUMENT_PAGES, feature_access, inventory_document_page, inventory_history_action, page_access,
     require_inventory_document_access, restrict_inventory_filters,
@@ -4031,7 +4035,10 @@ def _validate_inventory_import_product_batches(repository, batches, *, require_f
                 rows, brand, lookup, sizes, require_full_code=require_full_code, summary=summary,
                 normalize_import_codes=True,
             ))
-    raise_product_import_errors(errors)
+    message = None
+    if errors and all(not error["product_code"] for error in errors):
+        message = f"有 {len(errors)} 行缺少商品编码，请补填后重新预检查。本次未导入任何数据。"
+    raise_product_import_errors(errors, message=message)
 
 
 def _validate_inventory_import_products(repository, rows: list[dict[str, object]], brand: str) -> None:
@@ -4196,6 +4203,10 @@ def _build_purchase_details_from_rows(
                 _, original_sku, color_barcode, color_name, size = _split_purchase_product_code(
                     raw_code, color_barcodes, brand,
                 )
+        # A short legacy code may consist entirely of a color and size.
+        # Never turn a non-empty source code into an empty goods code.
+        if not original_sku:
+            original_sku, color_barcode, color_name, size = raw_code, "", "", ""
         parsed_original_sku = original_sku
         matched_product_code = _first_text(
             product_info.get("_archive_sku"),
@@ -4373,7 +4384,8 @@ def _build_purchase_details_from_rows(
             item["quantity"] = item["quantity"] + bucket_quantity
             # A style may span many sizes in one detail. Keep only a complete
             # code that was actually supplied for this particular size.
-            if archive_size and size in bucket_sizes and len(bucket_sizes) == 1 and raw_code != original_sku:
+            parsed_size = not is_purchase_order and not row["size_quantities"] and size
+            if (archive_size or parsed_size) and size in bucket_sizes and len(bucket_sizes) == 1 and raw_code != original_sku:
                 item["size_codes"][size].add(raw_code)
             for size_key, size_quantity in bucket_sizes.items():
                 item["size_quantities"][size_key] += size_quantity
@@ -4458,7 +4470,7 @@ def _build_purchase_details_from_excel(
         fallback_unit_price=fallback_unit_price,
         document_type=document_type,
         prefer_lookup_unit_price=prefer_lookup_unit_price,
-        require_archive_product=True,
+        require_archive_product=document_type not in ACCOUNTING_DOCUMENT_TYPES,
         preserve_explicit_zero_price=preserve_explicit_zero_price,
         wholesale_customer=wholesale_customer,
         wholesale_price_date=wholesale_price_date,
@@ -5540,9 +5552,12 @@ def _preview_inventory_template(request: Request, content: bytes):
             if inferred_brand:
                 brand_by_key[document.key] = inferred_brand
                 brand_sources[document.key] = source
-                product_batches.append((inferred_brand, document.rows, document.summary))
             else:
                 unresolved_brand_keys.append(document.key)
+            # Without a brand we can only flag missing codes until the user selects a fallback.
+            rows = document.rows if inferred_brand else [row for row in document.rows if not _cell_text(row.get("product_code"))]
+            if rows:
+                product_batches.append((inferred_brand or "", rows, document.summary))
         _validate_inventory_import_product_batches(repository, product_batches)
     return {
         "kind": kind,
@@ -6210,7 +6225,9 @@ def list_inventory_brands(request: Request):
 @router.get("/inventory/general-customer-shops")
 def list_general_customer_shops(request: Request):
     repository = request.app.state.inventory_repository
-    return {"items": repository.list_general_customer_shops(user_id=_current_account_id(request))}
+    names = directory_names(request, CUSTOMERS)
+    rows = repository.list_general_customer_shops(user_id=_current_account_id(request))
+    return {"items": rows if names is None else [row for row in rows if row["customer_name"] in names]}
 
 
 @router.get("/inventory/general-customer-balances")
@@ -6230,6 +6247,9 @@ def get_general_customer_balances(
     items = request.app.state.inventory_repository.general_customer_ending_balances(
         date_start=normalized_start, date_end=normalized_end,
     )
+    names = customer_ledger_names(request)
+    if names is not None:
+        items = [row for row in items if row["name"] in names]
     return {"items": items, "date_start": normalized_start, "date_end": normalized_end}
 
 
@@ -6343,11 +6363,13 @@ def delete_inventory_account_subject(request: Request, subject_id: int):
 @router.get("/inventory/general-customer-brands")
 def list_general_customer_brands(request: Request):
     repository = request.app.state.inventory_repository
-    return {"items": repository.list_general_customer_brands(user_id=_current_account_id(request))}
+    rows = repository.list_general_customer_brands(user_id=_current_account_id(request))
+    return {"items": [row for row in rows if can_view_brand(request, CUSTOMERS, str(row["id"]))]}
 
 
 @router.post("/inventory/general-customer-brands")
 def create_general_customer_brand(request: Request, payload: dict):
+    require_brand(request, CUSTOMERS, None)
     repository = request.app.state.inventory_repository
     name = str(payload.get("name") or "").strip()
     if not name:
@@ -6375,6 +6397,7 @@ def create_general_customer_brand(request: Request, payload: dict):
 
 @router.put("/inventory/general-customer-brands/order")
 def reorder_general_customer_brands(request: Request, payload: dict):
+    require_brand(request, CUSTOMERS, None)
     repository = request.app.state.inventory_repository
     user_id = _current_account_id(request, required=True)
     ids = _ordered_ids(payload)
@@ -6403,6 +6426,7 @@ def update_general_customer_brand(request: Request, brand_id: int, payload: dict
     existing = repository.get_general_customer_brand_by_name(name)
     if existing and existing.get("id") != brand_id:
         raise HTTPException(status_code=400, detail=f"品牌 '{name}' 已存在")
+    require_brand(request, CUSTOMERS, str(brand_id))
     before = repository.get_general_customer_brand(brand_id)
     if before is None:
         raise HTTPException(status_code=404, detail="Brand not found")
@@ -6429,6 +6453,7 @@ def update_general_customer_brand(request: Request, brand_id: int, payload: dict
 @router.delete("/inventory/general-customer-brands/{brand_id}")
 def delete_general_customer_brand(request: Request, brand_id: int):
     repository = request.app.state.inventory_repository
+    require_brand(request, CUSTOMERS, str(brand_id))
     before = repository.get_general_customer_brand(brand_id)
     if before is None:
         raise HTTPException(status_code=404, detail="Brand not found")
@@ -6457,6 +6482,7 @@ def delete_general_customer_brand(request: Request, brand_id: int):
 def create_general_customer_shop(request: Request, payload: dict):
     repository = request.app.state.inventory_repository
     customer_name = str(payload.get("customer_name") or "").strip()
+    require_directory_brand(request, CUSTOMERS, customer_name)
     shop_name = str(payload.get("shop_name") or "").strip()
     if not customer_name:
         raise HTTPException(status_code=400, detail="品牌名称不能为空")
@@ -6488,6 +6514,7 @@ def reorder_general_customer_shops(request: Request, payload: dict):
     repository = request.app.state.inventory_repository
     user_id = _current_account_id(request, required=True)
     customer_name = str(payload.get("customer_name") or "").strip()
+    require_directory_brand(request, CUSTOMERS, customer_name)
     if not customer_name:
         raise HTTPException(status_code=400, detail="请选择品牌")
     ids = _ordered_ids(payload)
@@ -6511,12 +6538,15 @@ def reorder_general_customer_shops(request: Request, payload: dict):
 def update_general_customer_shop(request: Request, shop_id: int, payload: dict):
     repository = request.app.state.inventory_repository
     payload["customer_name"] = str(payload.get("customer_name") or "").strip()
+    require_directory_brand(request, CUSTOMERS, payload["customer_name"])
     payload["shop_name"] = str(payload.get("shop_name") or "").strip()
     if not payload["customer_name"]:
         raise HTTPException(status_code=400, detail="品牌名称不能为空")
     if not payload["shop_name"]:
         raise HTTPException(status_code=400, detail="店铺名称不能为空")
     before = repository.get_general_customer_shop(shop_id)
+    if before:
+        require_directory_brand(request, CUSTOMERS, before.get("customer_name"))
     if before is None:
         raise HTTPException(status_code=404, detail="Shop not found")
     try:
@@ -6549,6 +6579,8 @@ def set_general_customer_shop_status(request: Request, shop_id: int, payload: di
     if not isinstance(is_active, bool):
         raise HTTPException(status_code=400, detail="is_active 必须为布尔值")
     before = repository.get_general_customer_shop(shop_id)
+    if before:
+        require_directory_brand(request, CUSTOMERS, before.get("customer_name"))
     if before is None:
         raise HTTPException(status_code=404, detail="Shop not found")
     item = repository.set_general_customer_shop_status(shop_id, is_active=is_active)
@@ -6568,6 +6600,8 @@ def set_general_customer_shop_status(request: Request, shop_id: int, payload: di
 def delete_general_customer_shop(request: Request, shop_id: int):
     repository = request.app.state.inventory_repository
     before = repository.get_general_customer_shop(shop_id)
+    if before:
+        require_directory_brand(request, CUSTOMERS, before.get("customer_name"))
     if before is None:
         raise HTTPException(status_code=404, detail="Shop not found")
     if not repository.delete_general_customer_shop(shop_id):
@@ -6592,7 +6626,9 @@ def delete_general_customer_shop(request: Request, shop_id: int):
 @router.get("/inventory/general-customer-units")
 def list_general_customer_units(request: Request):
     repository = request.app.state.inventory_repository
-    return {"items": repository.list_general_customer_units(user_id=_current_account_id(request))}
+    names = directory_names(request, CUSTOMERS)
+    rows = repository.list_general_customer_units(user_id=_current_account_id(request))
+    return {"items": rows if names is None else [row for row in rows if row["customer_name"] in names]}
 
 
 @router.post("/inventory/general-customer-units")
@@ -6601,6 +6637,8 @@ def create_general_customer_unit(request: Request, payload: dict):
     shop_id = int(payload.get("shop_id") or 0)
     unit_name = str(payload.get("unit_name") or "").strip()
     shop = repository.get_general_customer_shop(shop_id)
+    if shop:
+        require_directory_brand(request, CUSTOMERS, shop.get("customer_name"))
     if shop is None:
         raise HTTPException(status_code=400, detail="所属店铺不存在")
     if shop.get("is_active") is False:
@@ -6639,9 +6677,10 @@ def reorder_general_customer_units(request: Request, payload: dict):
     if shop_id <= 0:
         raise HTTPException(status_code=400, detail="请选择店铺")
     ids = _ordered_ids(payload)
+    shop = repository.get_general_customer_shop(shop_id)
+    require_directory_brand(request, CUSTOMERS, (shop or {}).get("customer_name"))
     if not repository.reorder_general_customer_units(user_id, shop_id, ids):
         raise HTTPException(status_code=409, detail="单位列表已变更，请刷新后重试")
-    shop = repository.get_general_customer_shop(shop_id)
     write_operation_log(
         request,
         module="general_customer",
@@ -6662,9 +6701,13 @@ def update_general_customer_unit(request: Request, unit_id: int, payload: dict):
     shop_id = int(payload.get("shop_id") or 0)
     unit_name = str(payload.get("unit_name") or "").strip()
     before = repository.get_general_customer_unit(unit_id)
+    if before:
+        require_directory_brand(request, CUSTOMERS, before.get("customer_name"))
     if before is None:
         raise HTTPException(status_code=404, detail="Unit not found")
     shop = repository.get_general_customer_shop(shop_id)
+    if shop:
+        require_directory_brand(request, CUSTOMERS, shop.get("customer_name"))
     if shop is None:
         raise HTTPException(status_code=400, detail="所属店铺不存在")
     if not unit_name:
@@ -6699,6 +6742,8 @@ def update_general_customer_unit(request: Request, unit_id: int, payload: dict):
 def delete_general_customer_unit(request: Request, unit_id: int):
     repository = request.app.state.inventory_repository
     before = repository.get_general_customer_unit(unit_id)
+    if before:
+        require_directory_brand(request, CUSTOMERS, before.get("customer_name"))
     if before is None:
         raise HTTPException(status_code=404, detail="Unit not found")
     try:
@@ -6743,6 +6788,10 @@ def get_counterparty_ledger(
     normalized_end = _normalize_date(date_end)
     if normalized_start and normalized_end and normalized_start > normalized_end:
         raise HTTPException(status_code=400, detail="起始日期不能晚于截止日期")
+    if counterparty_type == "supplier":
+        require_supplier_ledger_brand(request, name)
+    else:
+        require_customer_ledger(request, name)
     ledger = repository.get_counterparty_ledger(
         counterparty_type=counterparty_type,
         name=name,
@@ -6767,6 +6816,7 @@ def export_general_customer_ledger(
     if role_code != "super_admin" and department_code != "财务部":
         raise HTTPException(status_code=403, detail="仅财务部和超级管理员可以导出一般客户明细账本")
 
+    require_customer_ledger(request, name.strip())
     return _export_counterparty_ledger(request, "customer", name, date_start, date_end, sort_by, sort_direction)
 
 
@@ -6779,6 +6829,7 @@ def export_supplier_ledger(
     sort_by: LedgerSortKey = "row_number",
     sort_direction: LedgerSortDirection = "asc",
 ):
+    require_supplier_ledger_brand(request, name.strip())
     return _export_counterparty_ledger(request, "supplier", name, date_start, date_end, sort_by, sort_direction)
 
 
@@ -6802,6 +6853,10 @@ def _export_counterparty_ledger(
     if normalized_start and normalized_end and normalized_start > normalized_end:
         raise HTTPException(status_code=400, detail="起始日期不能晚于截止日期")
     repository = request.app.state.inventory_repository
+    if counterparty_type == "supplier":
+        require_supplier_ledger_brand(request, name)
+    else:
+        require_customer_ledger(request, name)
     ledger = repository.get_counterparty_ledger(
         counterparty_type=counterparty_type,
         name=customer_name,
@@ -8007,6 +8062,9 @@ def _import_inventory(request: Request, filename: str | None, content: bytes):
         doc_payload["raw_payload"] = raw_payload
 
         product_code = _cell_text(detail_payload.get("product_code"))
+        if not product_code and doc_type in PURCHASE_IMPORT_TYPES and doc_type != "进货订单":
+            product_validation_batches.append(("", [{"source_row_number": row_number}], _cell_text(doc_payload.get("summary"))))
+            continue
         priced_details = [detail_payload]
         if product_code:
             size_quantities: dict[str, Decimal] = defaultdict(Decimal)

@@ -46,6 +46,7 @@ import { OperationLogDialog } from "@/components/operation-log-dialog"
 import { Input } from "@/components/ui/input"
 import { DatePicker } from "@/components/ui/date-picker"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { canViewBrand } from "@/lib/access-groups"
 import { BRANDS, type BrandKey } from "@/lib/brands"
 import { ApiError, downloadBlob, getFineTableSnapshotByDate, listFineTable, listFineTableFilterOptions, logFineTableExport, requestPageExportAccess, type FineTableFilter, type FineTableFilterField, type FineTableFilterOption, type FineTableFilterOptionsResponse, type FineTableSort } from "@/lib/api"
 import type { FineTableItem, FineTableResponse, FineTableSnapshotResponse, ProductListItem } from "@/lib/types"
@@ -1521,7 +1522,10 @@ function getCachedFineTablePage(cache: Map<string, FineTablePageCacheEntry>, key
 
 export function FineTablePage() {
   const { hasPermission, user } = useAuth()
-  const [brand, setBrand] = useSessionQueryState<FineTableBrandKey>("fine-table:brand", DEFAULT_FINE_TABLE_BRAND)
+  const [preferredBrand, setBrand] = useSessionQueryState<FineTableBrandKey>("fine-table:brand", DEFAULT_FINE_TABLE_BRAND)
+  const visibleBrands = FINE_TABLE_BRANDS.filter(item => canViewBrand(user, "/fine-table", item.key))
+  const brand = visibleBrands.find(item => item.key === preferredBrand)?.key ?? visibleBrands[0]?.key ?? preferredBrand
+  const hasVisibleBrand = visibleBrands.length > 0
   const [appliedRouteContext, setAppliedRouteContext] = useSessionQueryState("fine-table:routeContext", "")
   const routeContextInitializedRef = useRef(false)
   const [page, setPage] = useSessionQueryState("fine-table:page", 1)
@@ -1609,6 +1613,7 @@ export function FineTablePage() {
 
   useEffect(() => {
     let cancelled = false
+    if (!hasVisibleBrand) return
     const requestId = loadRequestIdRef.current + 1
     loadRequestIdRef.current = requestId
     const isCurrentRequest = () => !cancelled && loadRequestIdRef.current === requestId
@@ -2138,6 +2143,8 @@ export function FineTablePage() {
     })
   }
 
+  if (!hasVisibleBrand) return <div className="app-content"><p role="status" className="surface-panel p-8 text-sm text-muted-foreground">此页面没有可见品牌，请联系管理员。</p></div>
+
   return (
     <div className="app-page">
       <div className="app-content-wide">
@@ -2160,7 +2167,7 @@ export function FineTablePage() {
                 className="mt-3"
               >
                 <TabsList className="h-auto w-full flex-wrap justify-start gap-1 bg-transparent p-0">
-                  {FINE_TABLE_BRANDS.map((item) => (
+                  {visibleBrands.map((item) => (
                     <TabsTrigger
                       key={item.key}
                       value={item.key}

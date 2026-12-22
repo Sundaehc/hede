@@ -23,6 +23,7 @@ from api.operation_log_utils import (
 )
 from api.product_goods_cache import clear_product_goods_cache
 from api.supplier_review_permissions import may_manage_suppliers, may_review_supplier_changes
+from api.brand_access import can_view_brand, require_brand
 from domain.gj_brand import CBANNER_MENS_BRAND, EBLAN_BRAND, EBLAN_WOMENS_SUPPLIER_BRAND, infer_supplier_brand_from_name
 from domain.schema import PRODUCT_ARCHIVE_TABLES
 from domain.supplier_change_schema import SupplierChangeConflict, SupplierNameExists
@@ -84,13 +85,15 @@ def list_suppliers(
     if date_start and date_end and parse_date(date_start) > parse_date(date_end):
         raise HTTPException(status_code=400, detail="起始日期不能晚于截止日期")
     if page is None and page_size is None and not query and not include_balances:
-        items = repository.list_suppliers(brand=normalized_brand)
+        items = [item for item in repository.list_suppliers(brand=normalized_brand)
+                 if can_view_brand(request, "/suppliers", item.get("brand"))]
         return {
             "items": items,
             "total": len(items),
             "page": 1,
             "page_size": len(items),
         }
+    require_brand(request, "/suppliers", normalized_brand)
     return repository.list_suppliers_page(
         page=page or 1, page_size=page_size or 30, query=query, brand=normalized_brand,
         include_balances=include_balances, date_start=date_start, date_end=date_end,
@@ -107,6 +110,7 @@ def export_suppliers(
 ):
     repository = request.app.state.inventory_repository
     normalized_brand = _normalize_brand(repository, brand)
+    require_brand(request, "/suppliers", normalized_brand)
     if date_start and parse_date(date_start) is None:
         raise HTTPException(status_code=400, detail="起始日期无效")
     if date_end and parse_date(date_end) is None:
@@ -275,6 +279,7 @@ def create_supplier(request: Request, payload: dict, confirm_cross_brand_code: b
     if brand == EBLAN_BRAND and infer_supplier_brand_from_name(name) == EBLAN_WOMENS_SUPPLIER_BRAND:
         brand = EBLAN_WOMENS_SUPPLIER_BRAND
     normalized_brand = _normalize_brand(repository, str(brand))
+    require_brand(request, "/suppliers", normalized_brand)
     if not name:
         raise HTTPException(status_code=400, detail="供应商名称不能为空")
     payload["name"] = name
@@ -288,8 +293,8 @@ def create_supplier(request: Request, payload: dict, confirm_cross_brand_code: b
         if conflicts:
             labels = "、".join(
                 f"{row['brand_name'] or SUPPLIER_EXPORT_BRAND_LABELS.get(row['brand'], row['brand'])}（{row['name']}）"
-                for row in conflicts
-            )
+                for row in conflicts if can_view_brand(request, "/suppliers", row["brand"])
+            ) or "其他受限品牌"
             raise HTTPException(
                 status_code=409,
                 detail=f"工厂代码“{factory_code}”已在其他品牌中使用：{labels}。是否继续创建？",
@@ -355,8 +360,13 @@ def list_supplier_changes(request: Request, page: int = Query(1, ge=1),
                           status: Literal["pending", "approved", "rejected", "all"] = "pending"):
     actor = _supplier_change_user(request)
     can_review = may_review_supplier_changes(actor)
-    response = request.app.state.inventory_repository.list_supplier_changes(
-        page=page, status=status, requester_id=None if can_review else actor["id"],
+    repository = request.app.state.inventory_repository
+    scope = {}
+    if not can_view_brand(request, "/suppliers", None):
+        scope["brands"] = [row["code"] for row in repository.list_supplier_brands()
+                           if can_view_brand(request, "/suppliers", row["code"])]
+    response = repository.list_supplier_changes(
+        page=page, status=status, requester_id=None if can_review else actor["id"], **scope,
     )
     return {**response, "items": [_public_supplier_change(row) for row in response["items"]],
             "can_review": can_review}
@@ -403,6 +413,7 @@ def get_supplier(request: Request, supplier_id: int):
     item = request.app.state.inventory_repository.get_supplier(supplier_id)
     if item is None:
         raise HTTPException(status_code=404, detail="供应商不存在")
+    require_brand(request, "/suppliers", item.get("brand"))
     return {"item": item}
 
 
@@ -414,8 +425,11 @@ def update_supplier(request: Request, supplier_id: int, payload: dict):
     if brand == EBLAN_BRAND and infer_supplier_brand_from_name(name) == EBLAN_WOMENS_SUPPLIER_BRAND:
         brand = EBLAN_WOMENS_SUPPLIER_BRAND
     normalized_brand = _normalize_brand(repository, str(brand))
+    require_brand(request, "/suppliers", normalized_brand)
     if not name or not normalized_brand:
         raise HTTPException(status_code=400, detail="请填写供应商名称并选择品牌")
+    if not can_view_brand(request, "/suppliers", None):
+        require_brand(request, "/suppliers", (repository.get_supplier(supplier_id) or {}).get("brand"))
     payload.update(name=name, brand=normalized_brand)
     notifier = getattr(request.app.state, "supplier_review_notifier", None)
     try:
@@ -447,6 +461,8 @@ def update_supplier(request: Request, supplier_id: int, payload: dict):
 def delete_supplier(request: Request, supplier_id: int):
     repository = request.app.state.inventory_repository
     before = repository.get_supplier(supplier_id)
+    if before:
+        require_brand(request, "/suppliers", before.get("brand"))
     if before is None:
         raise HTTPException(status_code=404, detail="Supplier not found")
     try:

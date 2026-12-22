@@ -7,6 +7,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 
+from api.brand_access import WAREHOUSES, can_view_brand, directory_names, require_brand, require_directory_brand
 from api.operation_log_utils import (
     WAREHOUSE_FIELD_LABELS,
     WAREHOUSE_BRAND_FIELD_LABELS,
@@ -42,7 +43,9 @@ def _ordered_ids(payload: dict) -> list[int]:
 @router.get("/warehouses")
 def list_warehouses(request: Request):
     repository = request.app.state.inventory_repository
-    return {"items": repository.list_warehouses()}
+    names = directory_names(request, WAREHOUSES)
+    rows = repository.list_warehouses()
+    return {"items": rows if names is None else [row for row in rows if row["brand"] in names]}
 
 
 @router.get("/warehouses/inventory-summary")
@@ -53,10 +56,15 @@ def list_warehouse_inventory_summary(
 ):
     _validate_inventory_date_range(date_start, date_end)
     repository = request.app.state.inventory_repository
-    return {"items": repository.list_warehouse_inventory_summary(
+    items = repository.list_warehouse_inventory_summary(
         date_start=date_start.isoformat() if date_start else None,
         date_end=date_end.isoformat() if date_end else None,
-    )}
+    )
+    names = directory_names(request, WAREHOUSES)
+    if names is not None:
+        ids = {row["id"] for row in repository.list_warehouses() if row["brand"] in names}
+        items = [row for row in items if row["warehouse_id"] in ids]
+    return {"items": items}
 
 
 @router.get("/warehouses/{warehouse_id}/inventory")
@@ -74,6 +82,8 @@ def get_warehouse_inventory(
     _validate_inventory_date_range(date_start, date_end)
     repository = request.app.state.inventory_repository
     warehouse = repository.get_warehouse(warehouse_id)
+    if warehouse:
+        require_directory_brand(request, WAREHOUSES, warehouse.get("brand"))
     if warehouse is None:
         raise HTTPException(status_code=404, detail="Warehouse not found")
     return repository.get_warehouse_inventory(
@@ -97,6 +107,8 @@ def export_warehouse_ending_inventory(
     _validate_inventory_date_range(date_start, date_end)
     repository = request.app.state.inventory_repository
     warehouse = repository.get_warehouse(warehouse_id)
+    if warehouse:
+        require_directory_brand(request, WAREHOUSES, warehouse.get("brand"))
     if warehouse is None:
         raise HTTPException(status_code=404, detail="Warehouse not found")
     warehouse_name = str(warehouse.get("name") or "")
@@ -152,6 +164,8 @@ def list_warehouse_inventory_movements(
         raise HTTPException(status_code=400, detail="请从编码库存行查看对应尺码的明细")
     repository = request.app.state.inventory_repository
     warehouse = repository.get_warehouse(warehouse_id)
+    if warehouse:
+        require_directory_brand(request, WAREHOUSES, warehouse.get("brand"))
     if warehouse is None:
         raise HTTPException(status_code=404, detail="Warehouse not found")
     return repository.list_warehouse_inventory_movements(
@@ -175,11 +189,13 @@ def list_warehouse_inventory_movements(
 @router.get("/warehouse-brands")
 def list_warehouse_brands(request: Request):
     repository = request.app.state.inventory_repository
-    return {"items": repository.list_warehouse_brands()}
+    return {"items": [row for row in repository.list_warehouse_brands()
+                      if can_view_brand(request, WAREHOUSES, str(row["id"]))]}
 
 
 @router.post("/warehouse-brands")
 def create_warehouse_brand(request: Request, payload: dict):
+    require_brand(request, WAREHOUSES, None)
     repository = request.app.state.inventory_repository
     name = str(payload.get("name") or "").strip()
     if not name:
@@ -203,6 +219,7 @@ def create_warehouse_brand(request: Request, payload: dict):
 
 @router.put("/warehouse-brands/order")
 def reorder_warehouse_brands(request: Request, payload: dict):
+    require_brand(request, WAREHOUSES, None)
     repository = request.app.state.inventory_repository
     ids = _ordered_ids(payload)
     if not repository.reorder_warehouse_brands(ids):
@@ -227,6 +244,7 @@ def update_warehouse_brand(request: Request, brand_id: int, payload: dict):
     name = str(payload.get("name") or "").strip()
     if not name:
         raise HTTPException(status_code=400, detail="品牌名称不能为空")
+    require_brand(request, WAREHOUSES, str(brand_id))
     before = repository.get_warehouse_brand(brand_id)
     if before is None:
         raise HTTPException(status_code=404, detail="Warehouse brand not found")
@@ -255,6 +273,7 @@ def update_warehouse_brand(request: Request, brand_id: int, payload: dict):
 @router.delete("/warehouse-brands/{brand_id}")
 def delete_warehouse_brand(request: Request, brand_id: int):
     repository = request.app.state.inventory_repository
+    require_brand(request, WAREHOUSES, str(brand_id))
     before = repository.get_warehouse_brand(brand_id)
     if before is None:
         raise HTTPException(status_code=404, detail="Warehouse brand not found")
@@ -285,6 +304,7 @@ def create_warehouse(request: Request, payload: dict):
     brand = str(payload.get("brand") or "").strip()
     if not name:
         raise HTTPException(status_code=400, detail="仓库名称不能为空")
+    require_directory_brand(request, WAREHOUSES, brand)
     if not brand:
         raise HTTPException(status_code=400, detail="请选择仓库品牌")
     payload["name"] = name
@@ -314,6 +334,7 @@ def create_warehouse(request: Request, payload: dict):
 def reorder_warehouses(request: Request, payload: dict):
     repository = request.app.state.inventory_repository
     brand = str(payload.get("brand") or "").strip()
+    require_directory_brand(request, WAREHOUSES, brand)
     if not brand:
         raise HTTPException(status_code=400, detail="请选择仓库品牌")
     ids = _ordered_ids(payload)
@@ -340,9 +361,12 @@ def update_warehouse(request: Request, warehouse_id: int, payload: dict):
     if not name:
         raise HTTPException(status_code=400, detail="仓库名称不能为空")
     before = repository.get_warehouse(warehouse_id)
+    if before:
+        require_directory_brand(request, WAREHOUSES, before.get("brand"))
     if before is None:
         raise HTTPException(status_code=404, detail="Warehouse not found")
     brand = str(payload.get("brand") or before.get("brand") or "").strip()
+    require_directory_brand(request, WAREHOUSES, brand)
     if not brand:
         raise HTTPException(status_code=400, detail="请选择仓库品牌")
     if not repository.get_warehouse_brand_by_name(brand):
@@ -373,6 +397,8 @@ def update_warehouse(request: Request, warehouse_id: int, payload: dict):
 def delete_warehouse(request: Request, warehouse_id: int):
     repository = request.app.state.inventory_repository
     before = repository.get_warehouse(warehouse_id)
+    if before:
+        require_directory_brand(request, WAREHOUSES, before.get("brand"))
     if before is None:
         raise HTTPException(status_code=404, detail="Warehouse not found")
     if not repository.delete_warehouse(warehouse_id):

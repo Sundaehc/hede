@@ -27,8 +27,9 @@ vi.mock("@/lib/api", async () => {
   }
 })
 
+const session = vi.hoisted(() => ({ user: undefined as { role_code: string; page_access: Record<string, string> } | undefined }))
 vi.mock("@/components/auth/auth-provider", () => ({
-  useAuth: () => ({ hasPermission: () => true }),
+  useAuth: () => ({ hasPermission: () => true, user: session.user }),
 }))
 
 const NULL_FIELDS = {
@@ -129,6 +130,7 @@ const sampleResponse = {
 
 describe("ProductAdminPage", () => {
   beforeEach(() => {
+    session.user = undefined
     mockBatchDeleteProducts.mockReset()
     mockCreateProduct.mockReset()
     mockListProductArchiveBrands.mockReset()
@@ -150,6 +152,22 @@ describe("ProductAdminPage", () => {
     mockCreateProduct.mockResolvedValue({ item: sampleResponse.items[0], message: "created" })
     mockUpdateProduct.mockResolvedValue({ item: sampleResponse.items[0], message: "updated" })
     mockBatchDeleteProducts.mockResolvedValue({ deleted: 2, message: "已移入回收站 2 条商品" })
+  })
+
+  it("switches a forbidden deep link to the visible dynamic brand and hides the overview", async () => {
+    session.user = { role_code: "product_user", page_access: { "/products:brand:ns": "allow" } }
+    const previousUrl = window.location.href
+    try {
+      window.history.replaceState(null, "", "/products?brand=cbanner_mens")
+      render(<ProductAdminPage />)
+      await waitFor(() => expect(mockListProducts).toHaveBeenCalledWith(expect.objectContaining({ brand: "ns" })))
+      expect(mockListProducts.mock.calls.every(([request]) => request.brand === "ns")).toBe(true)
+      expect(screen.queryByRole("tab", { name: "总览" })).not.toBeInTheDocument()
+      expect(screen.queryByRole("tab", { name: "千百度男鞋" })).not.toBeInTheDocument()
+      expect(screen.getByRole("tab", { name: "NS" })).toHaveAttribute("aria-selected", "true")
+    } finally {
+      window.history.replaceState(null, "", previousUrl)
+    }
   })
 
   it("fetches the total overview on first render", async () => {

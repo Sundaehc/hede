@@ -75,7 +75,8 @@ export function ColorBarcodeManagementPage() {
   const canDelete = canUseFeature(user, "/color-barcodes", "delete", canManage)
   const canExport = canUseFeature(user, "/color-barcodes", "export", canManage)
   const [brands, setBrands] = useState<ColorBarcodeBrandSummary[]>([])
-  const [selectedBrand, setSelectedBrand] = useSessionQueryState("color-barcodes:selectedBrand", "")
+  const [savedBrand, setSelectedBrand] = useSessionQueryState("color-barcodes:selectedBrand", "")
+  const selectedBrand = brands.some(item => item.brand === savedBrand) ? savedBrand : ""
   const [items, setItems] = useState<ManagedColorBarcodeItem[]>([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useSessionQueryState("color-barcodes:page", 1)

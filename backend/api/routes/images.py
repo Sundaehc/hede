@@ -9,6 +9,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy.exc import SQLAlchemyError
 
+from api.brand_access import require_brand
 from api.fine_table_cache import clear_fine_table_cache
 from api.product_goods_cache import clear_product_goods_cache
 from api.operation_log_utils import actor_from_request
@@ -233,6 +234,7 @@ def refresh_product_images(
     brand: ProductArchiveBrandKey | None = None,
     overwrite: bool = False,
 ):
+    require_brand(request, "/products", brand)
     repository = request.app.state.repository
     settings = request.app.state.settings
     actor = actor_from_request(request)

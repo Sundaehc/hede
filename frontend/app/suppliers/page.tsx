@@ -23,6 +23,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { ConfirmDialog, MessageDialog } from "@/components/confirm-dialog"
+import { canViewBrand } from "@/lib/access-groups"
 import { useAuth } from "@/components/auth/auth-provider"
 import { OperationLogDialog } from "@/components/operation-log-dialog"
 import {
@@ -111,7 +112,9 @@ export default function SuppliersPage() {
   const [items, setItems] = useState<SupplierItem[]>([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useSessionQueryState("suppliers:page", 1)
-  const [brand, setBrand] = useSessionQueryState<SupplierBrand | "all">("suppliers:brand", DEFAULT_SUPPLIER_TAB)
+  const [preferredBrand, setBrand] = useSessionQueryState<SupplierBrand | "all">("suppliers:brand", DEFAULT_SUPPLIER_TAB)
+  const supplierBrandOptions = canViewBrand(user, "/suppliers", "all") ? [{ code: "all", name: "总览" }, ...brands] : brands
+  const brand = supplierBrandOptions.find(item => item.code === preferredBrand)?.code ?? supplierBrandOptions[0]?.code ?? ""
   const [queryInput, setQueryInput] = useSessionQueryState("suppliers:queryInput", "")
   const [query, setQuery] = useSessionQueryState("suppliers:query", "")
   const [dateStartInput, setDateStartInput] = useSessionQueryState("suppliers:dateStartInput", "")
@@ -162,6 +165,7 @@ export default function SuppliersPage() {
   }, [])
 
   const load = useCallback(async () => {
+    if (!brand) { setIsLoading(false); return }
     setIsLoading(true)
     setLoadError("")
     try {
@@ -185,7 +189,7 @@ export default function SuppliersPage() {
   const loadBrands = useCallback(async () => {
     try {
       const response = await listSupplierBrands()
-      setBrands(response.items)
+      setBrands(response.items.filter(item => canViewBrand(user, "/suppliers", item.code)))
       setBrand((current) => {
         if (current === "all" || response.items.some((item) => item.code === current)) return current
         return DEFAULT_SUPPLIER_TAB
@@ -194,7 +198,7 @@ export default function SuppliersPage() {
       setBrands([])
       showMessage("加载失败", getErrorMessage(error))
     }
-  }, [setBrand, showMessage])
+  }, [setBrand, showMessage, user])
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -328,7 +332,6 @@ export default function SuppliersPage() {
   const canViewLedger = canUseFeature(user, "/suppliers", "ledger", true)
   const canExportSuppliers = canUseFeature(user, "/suppliers", "export", true)
   const canOpenSupplierChanges = canManageSuppliers || canReviewSupplierChanges(user)
-  const supplierBrandOptions = [{ code: "all", name: "总览" }, ...brands]
 
   return (
     <div className="app-page">
@@ -341,7 +344,7 @@ export default function SuppliersPage() {
             <span className="min-w-20 rounded-full border border-border bg-muted/45 px-3 py-1 text-center text-sm text-muted-foreground tabular-nums">{formatNumber(total)} 个</span>
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            {canExportSuppliers && <Button size="sm" variant="outline" onClick={handleExport} disabled={isExporting} className="cursor-pointer">
+            {canExportSuppliers && <Button size="sm" variant="outline" onClick={handleExport} disabled={isExporting || !brand} className="cursor-pointer">
               <Download className="h-4 w-4" />
               <span className="ml-1.5">{isExporting ? "导出中..." : "导出"}</span>
             </Button>}
@@ -368,6 +371,7 @@ export default function SuppliersPage() {
 
         <div className="surface-panel mb-3 p-1.5">
           <Tabs defaultValue={DEFAULT_SUPPLIER_TAB} value={brand} onValueChange={(value) => { setBrand(value); setPage(1) }}>
+            {!brand && !isLoading && <p role="status" className="text-sm text-muted-foreground">暂无可见品牌</p>}
             <TabsList className="flex flex-wrap justify-start gap-1 bg-transparent p-0">
               {supplierBrandOptions.map((item) => (
                 <TabsTrigger key={item.code} value={item.code} className="cursor-pointer">

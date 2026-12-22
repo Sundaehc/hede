@@ -18,6 +18,7 @@ import {
   SlidersHorizontal,
   Truck,
 } from "lucide-react"
+import { canViewBrand } from "@/lib/access-groups"
 import { useAuth } from "@/components/auth/auth-provider"
 import { canUseFeature } from "@/lib/feature-access"
 import { Button } from "@/components/ui/button"
@@ -258,11 +259,16 @@ export function ReplenishmentPage() {
     "detail",
     true
   )
-  const [filters, setFilters] = useSessionQueryState<ReplenishmentFilters>(
+  const options = useStockModuleOptions(getStockAlertOptions)
+  const visible = (code: string) => canViewBrand(user, "/stock-alerts/replenishment", code)
+  const brands = (options.data?.brands ?? []).filter(b => visible(b.value))
+  const [storedFilters, setFilters] = useSessionQueryState<ReplenishmentFilters>(
     "stock-alerts:replenishment:filters",
     DEFAULT_FILTERS
   )
-  const [draft, setDraft] = useState(filters)
+  const filters = visible(storedFilters.brand) ? storedFilters : { ...DEFAULT_FILTERS, brand: brands[0]?.value ?? "" }
+  const [storedDraft, setDraft] = useState(filters)
+  const draft = visible(storedDraft.brand) ? storedDraft : filters
   const smiley = filters.brand === "smiley"
   const canManageSupplier =
     !smiley &&
@@ -272,8 +278,6 @@ export function ReplenishmentPage() {
       "rules",
       hasPermission("product.manage")
     )
-  const options = useStockModuleOptions(getStockAlertOptions)
-  const brands = options.data?.brands ?? []
   const optionsError = Boolean(options.error)
   const [revision, setRevision] = useState(0)
   const [editingSupplier, setEditingSupplier] = useState<string | null>(null)
@@ -282,6 +286,8 @@ export function ReplenishmentPage() {
   const bypassCache = useRef(false)
   const { data, error, loading, refreshing } = useStockModuleQuery({
     group: "replenishment",
+    previousDataKey: filters.brand,
+    enabled: Boolean(filters.brand),
     queryKey: JSON.stringify(filters),
     revision,
     resources: STOCK_FACT_RESOURCES,
@@ -342,6 +348,7 @@ export function ReplenishmentPage() {
     setFilters(next)
   }
   const hasRows = Boolean(data?.items.length)
+  if (!filters.brand) return <div className="app-content"><p role="status" className="surface-panel p-8 text-sm text-muted-foreground">{optionsError ? "品牌加载失败" : options.data ? "此页面没有可见品牌，请联系管理员。" : "加载品牌中…"}</p></div>
   const hasSearch = Boolean(filters.supplier || filters.query)
 
   return (

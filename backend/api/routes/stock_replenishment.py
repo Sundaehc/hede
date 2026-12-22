@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from api.brand_access import require_brand
 from api.operation_log_utils import write_operation_log
 from api.page_access import feature_access, page_access
 from api.routes.auth import user_has_permission
@@ -30,6 +31,7 @@ def list_replenishment(request: Request, brand: str = Query(min_length=1, max_le
     grade: str = Query(default="", max_length=12),
     deduct_transit: bool = False, page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=100), refresh: bool = False):
+    require_brand(request, "/stock-alerts/replenishment", brand)
     _validate_brand(request, brand)
     grades = GRADES.get(brand, ("切货", "滞销", "动销", "爆款", "未分级", "待核对") if brand == "smiley" else ())
     if grade and grade not in grades:
@@ -79,6 +81,7 @@ def _brand_response(record, can_edit):
 
 @router.get("/brand-rules")
 def get_brand_rules(request: Request, brand: str = Query(min_length=1, max_length=100)):
+    require_brand(request, "/stock-alerts/replenishment", brand)
     can_edit = _brand_access(request, brand)
     record = request.app.state.stock_brand_rules.get(brand)
     return _brand_response(record, can_edit)
@@ -86,6 +89,7 @@ def get_brand_rules(request: Request, brand: str = Query(min_length=1, max_lengt
 
 @router.put("/brand-rules")
 def save_brand_rules(request: Request, body: BrandRuleWrite):
+    require_brand(request, "/stock-alerts/replenishment", body.brand)
     if not _brand_access(request, body.brand):
         raise HTTPException(403, "没有维护补货规则权限")
     user = request.state.current_user
@@ -108,6 +112,7 @@ def save_brand_rules(request: Request, body: BrandRuleWrite):
 @router.get("/rules")
 def get_replenishment_rules(request: Request, brand: str = Query(min_length=1, max_length=100),
     supplier: str = Query(min_length=1, max_length=200)):
+    require_brand(request, "/stock-alerts/replenishment", brand)
     _validate_brand(request, brand)
     catalog = supplier_catalog(request.app.state.repository, brand)
     if supplier not in catalog:
@@ -129,6 +134,7 @@ class ReplenishmentRuleWrite(BaseModel):
 
 @router.put("/rules")
 def save_replenishment_rules(request: Request, body: ReplenishmentRuleWrite):
+    require_brand(request, "/stock-alerts/replenishment", body.brand)
     _validate_brand(request, body.brand)
     catalog = supplier_catalog(request.app.state.repository, body.brand)
     groups = catalog.get(body.supplier)

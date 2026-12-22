@@ -1,6 +1,8 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useContext, useEffect, useState } from "react"
+import { FeatureAccessContext } from "@/components/auth/feature-access-context"
+import { canViewBrand } from "@/lib/access-groups"
 import Link from "next/link"
 import {
   Archive,
@@ -168,9 +170,10 @@ function RuleEditor({
 }
 
 export function BrandRulesPage({ initialBrand }: { initialBrand?: string }) {
+  const user = useContext(FeatureAccessContext)
   const options = useStockModuleOptions(getStockAlertOptions)
   const brands = (options.data?.brands ?? []).filter((b) =>
-    supported.includes(b.value)
+    supported.includes(b.value) && canViewBrand(user, "/stock-alerts/replenishment", b.value)
   )
   const [selected, setSelected] = useState(initialBrand)
   const brand =

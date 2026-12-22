@@ -1,10 +1,11 @@
 "use client"
 
-import { useFeatureAccess } from "@/components/auth/feature-access-context"
+import { canViewBrand } from "@/lib/access-groups"
+import { FeatureAccessContext, useFeatureAccess } from "@/components/auth/feature-access-context"
 
 import { useSessionQueryState } from "@/lib/session-query-state"
 
-import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { type DragEvent, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
 import { ChevronDown, ChevronRight, Edit, GripVertical, History, PauseCircle, Plus, RotateCcw, Search, Trash2, X } from "lucide-react"
 
 import { ConfirmDialog, MessageDialog } from "@/components/confirm-dialog"
@@ -87,6 +88,7 @@ function moveById<T extends { id: number }>(items: T[], sourceId: number, target
 
 export function GeneralCustomerShopsTab({ standalone = false }: GeneralCustomerShopsTabProps) {
   const canUse = useFeatureAccess("/general-customer-shops")
+  const fullDirectory = canViewBrand(useContext(FeatureAccessContext), "/general-customer-shops", "all")
   const canCreate = canUse("create")
   const canEdit = canUse("edit")
   const canDelete = canUse("delete")
@@ -416,7 +418,7 @@ export function GeneralCustomerShopsTab({ standalone = false }: GeneralCustomerS
         </form>
         <div className="grid gap-4 xl:grid-cols-[280px_minmax(0,1fr)]">
           <section className="surface-panel p-4">
-            <div className="flex items-center justify-between gap-2"><p className="text-sm font-medium">品牌</p><Button size="sm" onClick={() => openBrand()} disabled={!canCreate} className="cursor-pointer"><Plus className="h-4 w-4" /><span className="ml-1">新增</span></Button></div>
+            <div className="flex items-center justify-between gap-2"><p className="text-sm font-medium">品牌</p><Button size="sm" onClick={() => openBrand()} disabled={!canCreate || !fullDirectory} className="cursor-pointer"><Plus className="h-4 w-4" /><span className="ml-1">新增</span></Button></div>
             <form className="mt-3 flex gap-2" onSubmit={(event) => { event.preventDefault(); submitQuery() }}><div className="relative min-w-0 flex-1"><Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><Input value={queryInput} onChange={(event) => setQueryInput(event.target.value)} placeholder="搜索品牌、店铺或单位" className="pl-9" /></div>{(query || queryInput) && <Button type="button" variant="outline" size="icon" className="cursor-pointer" onClick={() => { setQuery(""); setQueryInput("") }}><X className="h-4 w-4" /></Button>}</form>
             <div className="mt-3 space-y-1.5">
               {isDirectoryLoading && filteredBrands.length === 0 && <div className="py-10 text-center text-sm text-muted-foreground">加载中...</div>}
@@ -424,7 +426,7 @@ export function GeneralCustomerShopsTab({ standalone = false }: GeneralCustomerS
               {filteredBrands.map((brand) => (
                 <div key={brand.id} onDragOver={(event) => { if (draggedBrandId === null || draggedBrandId === brand.id) return; event.preventDefault(); const nextTarget = { id: brand.id, placement: dropPlacement(event) }; setBrandDropTarget((current) => current?.id === nextTarget.id && current.placement === nextTarget.placement ? current : nextTarget) }} onDrop={(event) => { event.preventDefault(); void handleBrandDrop(brand.id, brandDropTarget?.id === brand.id ? brandDropTarget.placement : "before") }} className={`group relative flex items-center gap-1 overflow-hidden rounded-xl border p-2 transition-all duration-150 ${brand.id === activeBrand?.id ? "border-foreground bg-muted/70" : "border-border bg-card"} ${draggedBrandId === brand.id ? "scale-[0.98] opacity-45" : ""} ${brandDropTarget?.id === brand.id && draggedBrandId !== brand.id ? brandDropTarget.placement === "before" ? "translate-y-2" : "-translate-y-2" : ""}`}>
                   {brandDropTarget?.id === brand.id && draggedBrandId !== brand.id && <span aria-hidden="true" className={`pointer-events-none absolute inset-x-2 z-10 h-0.5 rounded-full bg-primary shadow-sm ${brandDropTarget.placement === "before" ? "top-0" : "bottom-0"}`} />}
-                  <button type="button" draggable={canEdit && !isReordering} onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; setBrandDropTarget(null); setDraggedBrandId(brand.id) }} onDragEnd={() => { setDraggedBrandId(null); setBrandDropTarget(null) }} className="flex size-8 shrink-0 cursor-grab items-center justify-center rounded-md text-muted-foreground hover:bg-muted active:cursor-grabbing" aria-label={`拖拽排序品牌 ${brand.name}`} title="拖拽排序"><GripVertical className="h-4 w-4" /></button>
+                  <button type="button" draggable={fullDirectory && canEdit && !isReordering} onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; setBrandDropTarget(null); setDraggedBrandId(brand.id) }} onDragEnd={() => { setDraggedBrandId(null); setBrandDropTarget(null) }} className="flex size-8 shrink-0 cursor-grab items-center justify-center rounded-md text-muted-foreground hover:bg-muted active:cursor-grabbing" aria-label={`拖拽排序品牌 ${brand.name}`} title="拖拽排序"><GripVertical className="h-4 w-4" /></button>
                   <button type="button" onClick={() => setSelectedBrandId(brand.id)} className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 text-left text-sm"><span className="truncate font-medium">{brand.name}</span><span className="flex items-center gap-1 text-xs text-muted-foreground">{brand.shop_count}<ChevronRight className="h-4 w-4" /></span></button>
                   <Button size="icon" variant="ghost" className="h-8 w-8 cursor-pointer" onClick={() => openBrand(brand)} disabled={!canEdit}><Edit className="h-4 w-4" /></Button><Button size="icon" variant="ghost" className="h-8 w-8 cursor-pointer" onClick={() => setDeleteBrandTarget(brand)} disabled={!canDelete}><Trash2 className="h-4 w-4 text-destructive" /></Button>
                 </div>

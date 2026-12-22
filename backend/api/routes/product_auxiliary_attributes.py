@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, delete, func, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
+from api.brand_access import can_view_brand, require_brand
 from api.excel_export import style_excel_worksheet
 from api.operation_log_utils import build_changed_fields, summarize_changes, write_operation_log
 from domain.product_auxiliary_attribute_schema import (
@@ -160,6 +161,7 @@ def get_auxiliary_attribute_metadata(request: Request):
                 "total": counts.get(value, 0),
             }
             for value, label in AUXILIARY_ATTRIBUTE_SCOPE_LABELS.items()
+            if can_view_brand(request, "/auxiliary-attributes", value)
         ],
         "attribute_types": [
             {"value": attribute_type, "field": field}
@@ -177,6 +179,7 @@ def list_auxiliary_attributes(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
 ):
+    require_brand(request, "/auxiliary-attributes", brand_scope)
     normalized_scope = brand_scope.strip()
     if normalized_scope not in AUXILIARY_ATTRIBUTE_SCOPE_LABELS:
         raise HTTPException(status_code=400, detail="无效的适用品牌")
@@ -212,6 +215,7 @@ def export_auxiliary_attributes(
     attribute_type: str | None = None,
     query: str | None = None,
 ):
+    require_brand(request, "/auxiliary-attributes", brand_scope)
     normalized_scope = brand_scope.strip()
     if normalized_scope not in AUXILIARY_ATTRIBUTE_SCOPE_LABELS:
         raise HTTPException(status_code=400, detail="无效的适用品牌")
@@ -260,6 +264,7 @@ def export_auxiliary_attributes(
 
 @router.post("")
 def create_auxiliary_attribute(request: Request, payload: AuxiliaryAttributeWriteRequest):
+    require_brand(request, "/auxiliary-attributes", payload.brand_scope)
     _validate_payload(payload)
     table = PRODUCT_AUXILIARY_ATTRIBUTE_TABLE
     values = {
@@ -300,6 +305,7 @@ def update_auxiliary_attribute(
     attribute_id: int,
     payload: AuxiliaryAttributeWriteRequest,
 ):
+    require_brand(request, "/auxiliary-attributes", payload.brand_scope)
     _validate_payload(payload)
     table = PRODUCT_AUXILIARY_ATTRIBUTE_TABLE
     values = {
@@ -322,6 +328,7 @@ def update_auxiliary_attribute(
             ).mappings().first()
             if existing is None:
                 raise HTTPException(status_code=404, detail="辅助属性不存在")
+            require_brand(request, "/auxiliary-attributes", existing["brand_scope"])
             row = connection.execute(
                 update(table)
                 .where(table.c.id == attribute_id)
@@ -357,6 +364,8 @@ def delete_auxiliary_attribute(request: Request, attribute_id: int):
         row = connection.execute(
             delete(table).where(table.c.id == attribute_id).returning(table)
         ).mappings().first()
+        if row is not None:
+            require_brand(request, "/auxiliary-attributes", row["brand_scope"])
     if row is None:
         raise HTTPException(status_code=404, detail="辅助属性不存在")
 

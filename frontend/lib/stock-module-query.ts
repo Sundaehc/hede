@@ -27,6 +27,7 @@ export function useStockModuleQuery<T>({
   queryKey,
   previousDataKey,
   revision = 0,
+  enabled = true,
   resources,
   load,
   ttl = 30_000,
@@ -38,6 +39,7 @@ export function useStockModuleQuery<T>({
   /** Only reuse previous results from this display scope, when provided. */
   previousDataKey?: string
   revision?: number
+  enabled?: boolean
   resources: readonly BusinessDataResource[]
   load: (signal: AbortSignal, refreshFacts: boolean) => Promise<T>
   ttl?: number
@@ -48,6 +50,7 @@ export function useStockModuleQuery<T>({
   const scope = JSON.stringify([
     user?.id ?? "anonymous",
     user?.permissions ?? [],
+    user?.page_access ?? {},
   ])
   const family = JSON.stringify([scope, group])
   const [businessDay] = useState(() =>
@@ -81,6 +84,7 @@ export function useStockModuleQuery<T>({
     current?.revision !== revision && (revision > 0 || !cached?.fresh)
 
   useEffect(() => {
+    if (!enabled) return
     const controller = new AbortController()
     const refreshFacts = stockModuleFactsChanged(family, factsToken)
     if (lastRevision.current !== revision || refreshFacts)
@@ -121,7 +125,7 @@ export function useStockModuleQuery<T>({
           }))
       })
     return () => controller.abort()
-  }, [key, family, previousDataKey, revision, ttl, retention, factsToken])
+  }, [key, family, previousDataKey, revision, ttl, retention, factsToken, enabled])
 
   return {
     data,

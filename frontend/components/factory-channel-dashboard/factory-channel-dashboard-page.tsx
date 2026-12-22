@@ -27,7 +27,9 @@ import { DateRangeControl } from "@/components/ui/date-range-control"
 import { Input } from "@/components/ui/input"
 import { Select } from "@/components/ui/select"
 import { getFactoryChannelDashboard } from "@/lib/api"
-import { useFeatureAccess } from "@/components/auth/feature-access-context"
+import { useContext } from "react"
+import { FeatureAccessContext, useFeatureAccess } from "@/components/auth/feature-access-context"
+import { canViewBrand } from "@/lib/access-groups"
 import { BRANDS, type BrandKey } from "@/lib/brands"
 import type {
   FactoryChannelDashboardItem,
@@ -280,9 +282,13 @@ function SeasonTable({
 }
 
 export function FactoryChannelDashboardPage() {
+  const user = useContext(FeatureAccessContext)
   const canViewDetail = useFeatureAccess("/factory-channel-dashboard")("detail")
   const factorySearchId = useId()
-  const [brand, setBrand] = useSessionQueryState<DashboardBrand>("factory-channel-dashboard:brand", DEFAULT_BRAND)
+  const [preferredBrand, setBrand] = useSessionQueryState<DashboardBrand>("factory-channel-dashboard:brand", DEFAULT_BRAND)
+  const visibleBrands = DASHBOARD_BRANDS.filter(item => canViewBrand(user, "/factory-channel-dashboard", item.key))
+  const brand = visibleBrands.find(item => item.key === preferredBrand)?.key ?? visibleBrands[0]?.key ?? preferredBrand
+  const hasVisibleBrand = visibleBrands.length > 0
   const [appliedRouteContext, setAppliedRouteContext] = useSessionQueryState("factory-channel-dashboard:routeContext", "")
   const routeContextInitializedRef = useRef(false)
   const [routeContextReady, setRouteContextReady] = useState(false)
@@ -316,7 +322,7 @@ export function FactoryChannelDashboardPage() {
   }, [appliedRouteContext, setAppliedRouteContext, setBrand, setSalesYear])
 
   useEffect(() => {
-    if (!routeContextReady) return
+    if (!routeContextReady || !hasVisibleBrand) return
     const queryKey = JSON.stringify([brand, salesYear, dateStart, dateEnd, refreshToken])
     if (autoSelectedQueryRef.current === queryKey) {
       autoSelectedQueryRef.current = ""
@@ -418,6 +424,8 @@ export function FactoryChannelDashboardPage() {
   const incompleteSources = salesDateCoverage?.sources.filter((source) => source.missing_date_count > 0) ?? []
   const pendingRefreshSources = salesDateCoverage?.sources.filter((source) => source.pending_refresh_date_count > 0) ?? []
 
+  if (!hasVisibleBrand) return <div className="app-content"><p role="status" className="surface-panel p-8 text-sm text-muted-foreground">此页面没有可见品牌，请联系管理员。</p></div>
+
   return (
     <main className="min-h-svh bg-background px-3 py-4 sm:px-5 lg:px-6">
       <div className="@container mx-auto max-w-[1680px]">
@@ -449,7 +457,7 @@ export function FactoryChannelDashboardPage() {
               <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">
                 品牌
                 <Select className="h-8 min-w-0 py-1 text-xs text-foreground shadow-none" value={brand} onChange={(event) => setBrand(event.target.value as DashboardBrand)}>
-                  {DASHBOARD_BRANDS.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
+                  {visibleBrands.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
                 </Select>
               </label>
               <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">

@@ -15,6 +15,9 @@ export type AuthUser = {
   status: string
   permissions: string[]
   page_access?: PageAccessSettings
+  personal_access?: PageAccessSettings
+  group_ids?: number[]
+  page_levels?: Record<string, "ro" | "rw">
   feishu_bound?: boolean
   feishu_binding?: { origin: string; allowed: boolean }
   avatar_url?: string | null
@@ -23,7 +26,16 @@ export type AuthUser = {
   last_login_at?: string | null
 }
 
-export type PageAccessSettings = Record<string, "allow" | "deny">
+export type AccessLevel = "allow" | "deny" | "ro" | "rw"
+export type PageAccessSettings = Record<string, AccessLevel>
+export type AccessGroup = {
+  id: number
+  name: string
+  settings: PageAccessSettings
+  member_count: number
+  version: number
+}
+export type AccessBrand = { code: string; name: string; archive: boolean; page?: string }
 
 export type AuthDepartment = {
   id: number

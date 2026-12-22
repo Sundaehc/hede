@@ -4,42 +4,10 @@ from collections.abc import Mapping
 
 from fastapi import HTTPException, Request
 
-from api.feature_catalog import PAGE_FEATURES
+from domain.access_policy import PAGE_FEATURES, PAGE_LABELS
 from domain.inventory_sources import normalize_document_type
 from jinbankuai.access_catalog import MANAGE as JINBANKUAI_MANAGE, PAGE_LABELS as JINBANKUAI_PAGES
 
-
-PAGE_LABELS = {
-    **JINBANKUAI_PAGES,
-    "/products": "商品信息档案",
-    "/fine-table": "商品精细表",
-    "/product-goods": "商品货品表",
-    "/factory-channel-dashboard": "工厂渠道看板",
-    "/purchase-orders": "采购单管理",
-    "/purchase-order-details": "采购明细",
-    "/inventory": "经营历程",
-    "/inventory-purchase-details": "商品进货明细",
-    "/inventory-sales-details": "商品销售明细",
-    "/suppliers": "供应商管理",
-    "/supplier-brands": "品牌管理",
-    "/warehouses": "仓库管理",
-    "/general-customer-shops": "一般客户",
-    "/account-subjects": "科目管理",
-    "/stock-alerts/overview": "库存经营总览",
-    "/stock-alerts/seasonal-analysis": "季度新品分析",
-    "/stock-alerts/new-product-stocking": "新品提前备货分析",
-    "/stock-alerts/new-products": "新品零动销预警",
-    "/stock-alerts/slow-sales": "低售罄、滞销预警",
-    "/stock-alerts/replenishment": "补货建议",
-    "/stock-alerts/tasks": "预警待办",
-    "/size-groups": "尺码组管理",
-    "/color-barcodes": "颜色管理",
-    "/auxiliary-attributes": "辅助属性管理",
-    "/product-tags": "商品标签",
-    "/scheduled-tasks": "定时任务",
-    "/admin": "用户管理",
-    "/account-settings": "个人设置",
-}
 
 HISTORY_FEATURES = ("export", "create", "edit", "delete", "import")
 PURCHASE_FEATURES = (*HISTORY_FEATURES, "print", "print_template", "requirements")
@@ -94,7 +62,7 @@ PAGE_API_PREFIXES = (
     ("/product-auxiliary-attributes", "/auxiliary-attributes"),
     ("/product-tags", "/product-tags"),
     ("/scheduled-tasks", "/scheduled-tasks"),
-    ("/auth/admin/users", "/admin"),
+    ("/auth/admin", "/admin"),
 )
 
 SHARED_READS = {
@@ -387,7 +355,7 @@ def api_feature(request: Request, page: str) -> str | None:
     if page == "/scheduled-tasks":
         return {"runs": "runs", "history": "history", "business-statuses": "business"}.get(path.rsplit("/", 1)[-1])
     if page == "/admin":
-        if path.endswith("/page-access"):
+        if path.startswith("/auth/admin/access-groups") or path.endswith("/page-access"):
             return None
         if path.endswith("/feishu"):
             return "unbind"

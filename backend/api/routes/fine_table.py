@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from sqlalchemy import Numeric, Text, and_, any_, bindparam, case, cast, delete, desc, false, func, insert, or_, select, update
 from sqlalchemy.dialects.postgresql import ARRAY, insert as pg_insert
 
+from api.brand_access import require_brand
 from api.fine_table_cache import (
     get_fine_table_cache,
     get_fine_table_result_cache,
@@ -1164,6 +1165,7 @@ def fine_table_export_access():
 
 @router.post("/fine-table/export-log")
 def log_fine_table_export(request: Request, body: FineTableExportLogRequest):
+    require_brand(request, "/fine-table", body.brand)
     brand_label = (body.brand_label or str(body.brand)).strip()
     exported_rows = max(0, int(body.exported_rows or 0))
     total_rows = max(0, int(body.total_rows or 0)) if body.total_rows is not None else None
@@ -1208,6 +1210,7 @@ def create_fine_table_snapshot(
     brand: BrandKey = Query(DEFAULT_BRAND),
     snapshot_date: date | None = None,
 ):
+    require_brand(request, "/fine-table", brand)
     repository = request.app.state.repository
     _ensure_snapshot_tables(repository.engine)
     resolved_snapshot_date = snapshot_date or date.today()
@@ -1300,6 +1303,7 @@ def list_fine_table_snapshots(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
 ):
+    require_brand(request, "/fine-table", brand)
     repository = request.app.state.repository
     _ensure_snapshot_tables(repository.engine)
     conditions = [FINE_TABLE_SNAPSHOT_BATCH_TABLE.c.brand == brand]
@@ -1332,6 +1336,7 @@ def get_fine_table_snapshot_by_date(
     sort_by: str | None = None,
     sort_direction: Literal["asc", "desc"] = "desc",
 ):
+    require_brand(request, "/fine-table", brand)
     repository = request.app.state.repository
     _ensure_snapshot_tables(repository.engine)
     with repository.engine.connect() as connection:
@@ -1381,6 +1386,7 @@ def get_fine_table_snapshot(
         if batch is None:
             raise HTTPException(status_code=404, detail="Snapshot not found")
 
+        require_brand(request, "/fine-table", batch["brand"])
         snapshot_date = batch["snapshot_date"]
         if not isinstance(snapshot_date, date):
             raise HTTPException(status_code=500, detail="Invalid snapshot date")
@@ -1779,6 +1785,7 @@ def list_fine_table_filter_options(
     sku_prefix: str | None = None,
     snapshot_date: date | None = None,
 ):
+    require_brand(request, "/fine-table", brand)
     if not _is_supported_fine_table_filter_field(field):
         raise HTTPException(status_code=400, detail=f"不支持按 {field or '该字段'} 筛选")
     parsed_filters = _parse_fine_table_filters(filters)
@@ -1945,6 +1952,7 @@ def list_fine_table(
     sort_by: str | None = None,
     sort_direction: Literal["asc", "desc"] = "desc",
 ):
+    require_brand(request, "/fine-table", brand)
     _validate_fine_table_sort(sort_by)
     settings = request.app.state.settings
     repository = request.app.state.repository

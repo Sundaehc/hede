@@ -1,5 +1,6 @@
 "use client"
 
+import { canViewBrand } from "@/lib/access-groups"
 import { useSessionQueryState } from "@/lib/session-query-state"
 import { getBusinessDataChangeToken } from "@/lib/business-data-sync"
 import { useCrossTabRefresh } from "@/lib/use-cross-tab-refresh"
@@ -94,9 +95,11 @@ export default function WarehousesPage() {
   const canEdit = canUseFeature(user, "/warehouses", "edit", true)
   const canDelete = canUseFeature(user, "/warehouses", "delete", true)
   const canViewInventory = canUseFeature(user, "/warehouses", "inventory", true)
-  const [brands, setBrands] = useSessionQueryState<WarehouseBrandItem[]>("warehouses:brands:v1", [])
-  const [warehouses, setWarehouses] = useSessionQueryState<WarehouseItem[]>("warehouses:items:v1", [])
-  const [directoryLoaded, setDirectoryLoaded] = useSessionQueryState("warehouses:directoryLoaded:v1", false)
+  const fullDirectory = canViewBrand(user, "/warehouses", "all")
+  const scope = fullDirectory ? "" : JSON.stringify(Object.entries(user?.page_access ?? {}).filter(([key]) => key.startsWith("/warehouses:brand")))
+  const [brands, setBrands] = useSessionQueryState<WarehouseBrandItem[]>("warehouses:brands:v1" + scope, [])
+  const [warehouses, setWarehouses] = useSessionQueryState<WarehouseItem[]>("warehouses:items:v1" + scope, [])
+  const [directoryLoaded, setDirectoryLoaded] = useSessionQueryState("warehouses:directoryLoaded:v1" + scope, false)
   const [isLoading, setIsLoading] = useState(!directoryLoaded)
   const directoryRequest = useRef(0)
   const [queryInput, setQueryInput] = useSessionQueryState("warehouses:queryInput", "")
@@ -107,7 +110,7 @@ export default function WarehousesPage() {
   const [dateEnd, setDateEnd] = useSessionQueryState("warehouses:dateEnd", dateRange.end)
   const [summaryRevision, setSummaryRevision] = useState(0)
   const [cacheCheckedAt] = useState(() => Date.now())
-  const [summary, setSummary] = useSessionQueryState<InventorySummaryCache>("warehouses:inventorySummary:v1", EMPTY_SUMMARY)
+  const [summary, setSummary] = useSessionQueryState<InventorySummaryCache>("warehouses:inventorySummary:v1" + scope, EMPTY_SUMMARY)
   const [summaryFailure, setSummaryFailure] = useState<{
     key: string
     error: string
@@ -417,7 +420,7 @@ export default function WarehousesPage() {
           <section className="surface-panel p-4">
             <div className="flex items-center justify-between gap-3">
               <p className="text-sm font-medium text-foreground">品牌</p>
-              <Button size="sm" onClick={openCreateBrand} disabled={!canCreate} className="cursor-pointer">
+              <Button size="sm" onClick={openCreateBrand} disabled={!canCreate || !fullDirectory} className="cursor-pointer">
                 <Plus className="h-4 w-4" />
                 <span className="ml-1.5">新增品牌</span>
               </Button>
@@ -451,7 +454,7 @@ export default function WarehousesPage() {
                     {brandDropTarget?.id === brand.id && draggedBrandId !== brand.id && <span aria-hidden="true" className={`pointer-events-none absolute inset-x-2 z-10 h-0.5 rounded-full bg-primary shadow-sm ${brandDropTarget.placement === "before" ? "top-0" : "bottom-0"}`} />}
                     <button
                       type="button"
-                      draggable={canEdit && !isReordering}
+                      draggable={fullDirectory && canEdit && !isReordering}
                       onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; setBrandDropTarget(null); setDraggedBrandId(brand.id) }}
                       className="relative flex size-8 shrink-0 cursor-grab items-center justify-center rounded-md text-muted-foreground hover:bg-muted active:cursor-grabbing"
                       aria-label={`拖拽排序品牌 ${brand.name}`}

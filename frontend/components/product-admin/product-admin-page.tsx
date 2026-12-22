@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import dynamic from "next/dynamic"
 import { RotateCcw, Trash2, X } from "lucide-react"
 
+import { canViewBrand } from "@/lib/access-groups"
 import { useAuth } from "@/components/auth/auth-provider"
 import { canUseFeature } from "@/lib/feature-access"
 import { ConfirmDialog, MessageDialog } from "@/components/confirm-dialog"
@@ -48,7 +49,10 @@ function getErrorMessage(error: unknown) {
 
 export function ProductAdminPage() {
   const { hasPermission, user } = useAuth()
-  const [brand, setBrand] = useSessionQueryState<ProductArchiveBrandKey>("products:brand", DEFAULT_BRAND)
+  const [preferredBrand, setBrand] = useSessionQueryState<ProductArchiveBrandKey>("products:brand", DEFAULT_BRAND)
+  const [managedBrands, setManagedBrands] = useState<SupplierBrandItem[]>([])
+  const productArchiveBrands = resolveProductArchiveBrands(managedBrands).filter(item => canViewBrand(user, "/products", item.key))
+  const brand = productArchiveBrands.find(item => item.key === preferredBrand)?.key ?? productArchiveBrands[0]?.key ?? ""
   const [appliedRouteContext, setAppliedRouteContext] = useSessionQueryState("products:routeContext", "")
   const routeContextInitializedRef = useRef(false)
   const [routeContextReady, setRouteContextReady] = useState(false)
@@ -90,9 +94,7 @@ export function ProductAdminPage() {
   const [previewImage, setPreviewImage] = useState<{ src: string; alt: string } | null>(null)
   const [operationLogOpen, setOperationLogOpen] = useState(false)
   const [barcodeSearchOpen, setBarcodeSearchOpen] = useState(false)
-  const [managedBrands, setManagedBrands] = useState<SupplierBrandItem[]>([])
   const [archiveBrandsReady, setArchiveBrandsReady] = useState(false)
-  const productArchiveBrands = resolveProductArchiveBrands(managedBrands)
   const [recycleOpen, setRecycleOpen] = useState(false)
   const [recycleBrand, setRecycleBrand] = useState<ProductArchiveBrandKey | "all">("all")
   const [recycleItems, setRecycleItems] = useState<ProductRecycleItem[]>([])
@@ -169,7 +171,7 @@ export function ProductAdminPage() {
   }, [appliedRouteContext, archiveBrandsReady, managedBrands, setAppliedRouteContext, setBrand, setPage, setSearchInput, setSubmittedQuery])
 
   useEffect(() => {
-    if (!routeContextReady) return
+    if (!routeContextReady || !brand) return
     let cancelled = false
     async function loadSearchOptions() {
       try {
@@ -206,7 +208,7 @@ export function ProductAdminPage() {
     let cancelled = false
 
     async function loadProducts() {
-      if (!routeContextReady) return
+      if (!routeContextReady || !brand) return
       setIsLoading(true)
       setError(null)
 
@@ -433,6 +435,9 @@ export function ProductAdminPage() {
   const canGenerateCopywriting = canViewProducts && (["美工部", "财务部"].includes(user?.department_code ?? "") || user?.role_code === "super_admin")
     && canUseFeature(user, "/products", "copywriting", true)
   const recycleTotalPages = Math.max(1, Math.ceil(recycleTotal / 20))
+  if (!brand) return <div className="app-content"><p role="status" className="surface-panel p-8 text-sm text-muted-foreground">
+    {archiveBrandsReady ? "此页面没有可见品牌，请联系管理员。" : "加载品牌中…"}
+  </p></div>
 
   return (
     <div className="app-page">
@@ -752,7 +757,7 @@ export function ProductAdminPage() {
             <div className="space-y-4 overflow-y-auto p-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap gap-1.5">
-                  {[{ key: "all" as const, label: "全部品牌" }, ...productArchiveBrands.filter((item) => item.key !== "all")].map((item) => (
+                  {productArchiveBrands.map((item) => (
                     <Button
                       key={item.key}
                       type="button"
@@ -761,7 +766,7 @@ export function ProductAdminPage() {
                       className="cursor-pointer"
                       onClick={() => { setRecycleBrand(item.key); setRecyclePage(1) }}
                     >
-                      {item.label}
+                      {item.key === "all" ? "全部品牌" : item.label}
                     </Button>
                   ))}
                 </div>

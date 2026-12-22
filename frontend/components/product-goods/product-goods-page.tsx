@@ -66,6 +66,7 @@ import {
   type ProductGoodsFilter,
   type ProductGoodsFilterOptionsResponse,
 } from "@/lib/api"
+import { canViewBrand } from "@/lib/access-groups"
 import { BRANDS, type BrandKey } from "@/lib/brands"
 import type { ProductGoodsItem, ProductGoodsResponse } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -1805,7 +1806,10 @@ const ProductGoodsRiskGrid = memo(function ProductGoodsRiskGrid({
 
 export function ProductGoodsPage() {
   const { hasPermission, user } = useAuth()
-  const [brand, setBrand] = useSessionQueryState<Exclude<BrandKey, "all">>("product-goods:brand", DEFAULT_BRAND)
+  const [preferredBrand, setBrand] = useSessionQueryState<Exclude<BrandKey, "all">>("product-goods:brand", DEFAULT_BRAND)
+  const visibleBrands = GOODS_BRANDS.filter(item => canViewBrand(user, "/product-goods", item.key))
+  const brand = visibleBrands.find(item => item.key === preferredBrand)?.key ?? visibleBrands[0]?.key ?? preferredBrand
+  const hasVisibleBrand = visibleBrands.length > 0
   const [appliedRouteContext, setAppliedRouteContext] = useSessionQueryState("product-goods:routeContext", "")
   const routeContextInitializedRef = useRef(false)
   const [routeContextReady, setRouteContextReady] = useState(false)
@@ -1940,7 +1944,7 @@ export function ProductGoodsPage() {
     [brand, dataView, filters, pageSize, query, snapshotDate]
   )
   useEffect(() => {
-    if (!routeContextReady) return
+    if (!routeContextReady || !hasVisibleBrand) return
     let cancelled = false
     const prefetchTimers = new Set<number>()
     const requestId = loadRequestIdRef.current + 1
@@ -2607,6 +2611,8 @@ export function ProductGoodsPage() {
     setPageInput(String(nextPage))
     if (nextPage !== page) setPage(nextPage)
   }
+  if (!hasVisibleBrand) return <div className="app-content"><p role="status" className="surface-panel p-8 text-sm text-muted-foreground">此页面没有可见品牌，请联系管理员。</p></div>
+
   return (
     <div className="app-page">
       <div className="app-content space-y-4">
@@ -2619,7 +2625,7 @@ export function ProductGoodsPage() {
                 {snapshotDate ? ` · 历史快照 ${snapshotDate}` : " · 当前数据"}
               </p>
               <div className="mt-3 flex w-full flex-wrap items-center gap-1">
-                {GOODS_BRANDS.map((item) => (
+                {visibleBrands.map((item) => (
                   <button
                     key={item.key}
                     type="button"

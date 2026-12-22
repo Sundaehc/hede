@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Path, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from api.brand_access import require_brand
 from api.product_copywriting import COPYWRITING_TEMPLATE_VERSION, build_product_copywriting_prompt, product_copywriting_facts, product_facts_hash
 from api.product_copywriting_jobs import lease_is_active, prepare_copywriting, run_claimed_copywriting
 from api.routes.auth import user_has_permission
@@ -43,6 +44,7 @@ def _editable_prompt(row: dict | None, item: dict) -> dict:
 
 
 def _authorized_product(request: Request, brand: str, product_id: int) -> tuple[dict, dict]:
+    require_brand(request, "/products", brand)
     user = getattr(request.state, "current_user", None)
     if not user:
         raise HTTPException(status_code=401, detail="未登录")

@@ -19,6 +19,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
 
+from domain.color_barcode_schema import COLOR_BARCODE_TABLE
 from domain.inventory_schema import GENERAL_CUSTOMER_BRAND_TABLE, GENERAL_CUSTOMER_SHOP_TABLE, GENERAL_CUSTOMER_SORT_PREFERENCE_TABLE, GENERAL_CUSTOMER_UNIT_TABLE, INVENTORY_ACCOUNT_SUBJECT_TABLE, INVENTORY_DETAIL_TABLE, INVENTORY_TABLE, JST_STOCK_TABLE, PURCHASE_ORDER_REQUIREMENT_TABLE, PURCHASE_PRINT_TEMPLATE_TABLE, SUPPLIER_BRAND_TABLE, SUPPLIER_TABLE, WAREHOUSE_BRAND_TABLE, WAREHOUSE_TABLE
 from domain.inventory_schema import POSTGRES_NORMALIZED_SUMMARY, SUMMARY_SEARCH_WHITESPACE
 from domain.inventory_sources import ACCOUNTING_DOCUMENT_TYPES, ACCOUNT_SUBJECT_CATEGORIES
@@ -1637,6 +1638,11 @@ class InventoryRepository:
 
     # ── Suppliers ──────────────────────────────────────────────────
 
+    def list_color_brand_codes(self) -> list[str]:
+        with self.engine.connect() as connection:
+            code = COLOR_BARCODE_TABLE.c.brand
+            return list(connection.scalars(select(code).distinct().order_by(code)))
+
     def list_supplier_brands(self) -> list[dict[str, object]]:
         statement = select(SUPPLIER_BRAND_TABLE).order_by(SUPPLIER_BRAND_TABLE.c.sort_order, SUPPLIER_BRAND_TABLE.c.id)
         with self.engine.connect() as connection:
@@ -1949,9 +1955,12 @@ class InventoryRepository:
                 return {"before": dict(before), "review": dict(review)}
             return self._apply_supplier_change(connection, before, proposed)
 
-    def list_supplier_changes(self, *, page: int, status: str, requester_id: int | None):
+    def list_supplier_changes(self, *, page: int, status: str, requester_id: int | None, brands=None):
         table = SUPPLIER_CHANGE_TABLE
         conditions = []
+        if brands is not None:
+            conditions.extend([table.c.before["brand"].as_string().in_(brands),
+                               table.c.proposed["brand"].as_string().in_(brands)])
         if requester_id is not None:
             conditions.append(table.c.requester_id == requester_id)
         if status != "all":
@@ -1971,6 +1980,10 @@ class InventoryRepository:
             review = connection.execute(select(table).where(table.c.id == request_id).with_for_update()).mappings().first()
             if review is None:
                 return None
+            from domain.access_policy import brand_visible
+
+            if not all(brand_visible(actor, "/suppliers", review[key].get("brand")) for key in ("before", "proposed")):
+                raise SupplierChangeConflict("无权操作该品牌的变更申请")
             if review["status"] != "pending":
                 raise SupplierChangeConflict("申请已处理，请刷新后查看")
             result = {}

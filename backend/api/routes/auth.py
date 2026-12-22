@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import re
+
 from collections.abc import Mapping
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -21,6 +23,8 @@ from api.operation_log_utils import (
     write_operation_log,
 )
 from api.page_access import ACCESS_LABELS, FEATURE_LABELS, PURCHASE_DOCUMENT_TYPE, feature_access, page_access, require_feature
+from domain.access_policy import BRAND_PAGES, PAGE_LABELS
+from domain.color_barcode_schema import color_brand_catalog
 from storage.auth_repository import SESSION_COOKIE_NAME, SESSION_MAX_AGE_SECONDS
 
 
@@ -57,7 +61,8 @@ router = APIRouter(prefix="/auth", route_class=AuthRoute)
 
 DepartmentCode = str
 StatusCode = Literal["active", "disabled"]
-PageAccessSettings = Annotated[dict[str, Literal["allow", "deny"]], Field(max_length=len(ACCESS_LABELS))]
+PageAccessSettings = Annotated[dict[str, Literal["allow", "deny", "ro", "rw"]], Field(max_length=2000)]
+GroupIds = Annotated[list[Annotated[int, Field(strict=True, gt=0)]], Field(max_length=100)]
 PageTabPath = Literal[
     "/products", "/fine-table", "/product-goods", "/factory-channel-dashboard",
     "/purchase-orders", "/purchase-order-details", "/inventory", "/inventory-purchase-details", "/inventory-sales-details", "/suppliers",
@@ -111,6 +116,8 @@ class AdminPageAccessRequest(BaseModel):
 
     settings: PageAccessSettings
     expected: PageAccessSettings
+    group_ids: GroupIds | None = None
+    expected_group_ids: GroupIds | None = None
 
 
 class AdminUserCreateRequest(BaseModel):
@@ -123,21 +130,31 @@ class AdminUserCreateRequest(BaseModel):
     role_code: str
     status: StatusCode = "active"
     page_access: PageAccessSettings = Field(default_factory=dict)
+    group_ids: GroupIds = Field(default_factory=list)
 
 
 def validate_page_access_keys(*settings: PageAccessSettings) -> None:
-    if any(item.keys() - ACCESS_LABELS.keys() for item in settings):
-        raise HTTPException(400, "包含不可配置的页面或功能")
+    for item in settings:
+        for key, value in item.items():
+            page, _, brand = key.partition(":brand:")
+            valid_brand = page in BRAND_PAGES and brand != "all" and re.fullmatch(r"[\w.-]{1,100}", brand)
+            if key not in ACCESS_LABELS and not valid_brand:
+                raise HTTPException(400, "包含不可配置的页面、功能或品牌")
+            if value in {"ro", "rw"} and key not in PAGE_LABELS:
+                raise HTTPException(400, "只有页面可以设置读写级别")
 
 
 def page_access_changes(before: Mapping[str, str], after: Mapping[str, str]) -> list[dict[str, object]]:
     changes = []
-    for key, label in ACCESS_LABELS.items():
+    for key in sorted(before.keys() | after.keys()):
+        page, _, brand = key.partition(":brand:")
+        label = ACCESS_LABELS.get(key, f"{PAGE_LABELS.get(page, page)} · 品牌 {brand}")
         if before.get(key) == after.get(key):
             continue
         display = {None: "沿用默认", "allow": "允许使用", "deny": "禁止使用"} if key in FEATURE_LABELS else {
             None: "沿用默认", "allow": "允许访问", "deny": "禁止访问",
         }
+        display.update(ro="只读 RO", rw="读写 RW")
         changes.append({
             "field": key, "label": label, "before": display.get(before.get(key), "沿用默认"),
             "after": display[after.get(key)],
@@ -392,6 +409,7 @@ def admin_list_users(
             user["feishu_bound"] = user["id"] in bound_ids
     return {
         **payload,
+        **(access_catalog(request) if hasattr(repository, "list_access_groups") else {}),
         "items": items,
     }
 
@@ -403,15 +421,17 @@ def admin_create_user(request: Request, body: AdminUserCreateRequest):
     require_feature(request, "/admin", "create")
     repository = request.app.state.auth_repository
 
-    payload = body.model_dump(exclude={"page_access"})
+    payload = body.model_dump(exclude={"page_access", "group_ids"})
+    if body.group_ids:
+        payload["group_ids"] = sorted(set(body.group_ids))
     payload["username"] = body.username.strip()
     payload["display_name"] = body.display_name.strip()
     payload["department_code"] = body.department_code.strip()
     payload["role_code"] = body.role_code.strip()
     if payload["role_code"] == "super_admin" and actor.get("role_code") != "super_admin":
         raise HTTPException(403, "只有超级管理员可以创建超级管理员账号")
-    if body.page_access:
-        if actor.get("role_code") != "super_admin":
+    if body.page_access or body.group_ids:
+        if body.page_access and actor.get("role_code") != "super_admin":
             raise HTTPException(403, "只有超级管理员可以设置页面权限")
         if payload["role_code"] == "super_admin":
             raise HTTPException(403, "超级管理员拥有全部页面权限")
@@ -455,6 +475,7 @@ def admin_create_user(request: Request, body: AdminUserCreateRequest):
     after_log["password"] = "已设置"
     changes = build_changed_fields({}, after_log, USER_FIELD_LABELS)
     changes.extend(page_access_changes({}, body.page_access))
+    changes.extend(membership_changes([], body.group_ids))
     label = user_entity_label(user)
     write_operation_log(
         request,
@@ -515,12 +536,22 @@ def admin_update_user(request: Request, user_id: int, body: AdminUserUpdateReque
 @router.put("/admin/users/{user_id}/page-access")
 def admin_update_page_access(request: Request, user_id: int, body: AdminPageAccessRequest):
     actor = require_permission(request, "system.admin")
-    if actor.get("role_code") != "super_admin":
-        raise HTTPException(403, "只有超级管理员可以修改页面权限")
-    validate_page_access_keys(body.settings, body.expected)
     request.state.current_user = actor
+    if actor.get("role_code") != "super_admin":
+        if user_id == actor["id"] or body.group_ids is None or body.settings != body.expected:
+            raise HTTPException(403, "只有超级管理员可以修改页面权限")
+        require_feature(request, "/admin", "edit")
+        target = request.app.state.auth_repository.get_user(user_id)
+        if target and user_has_permission(target, "system.admin"):
+            raise HTTPException(403, "只有超级管理员可以管理管理员分组")
+    validate_page_access_keys(body.settings, body.expected)
+    if (body.group_ids is None) != (body.expected_group_ids is None):
+        raise HTTPException(400, "请同时提交当前分组和原分组")
+    membership = {} if body.group_ids is None else {
+        "group_ids": body.group_ids, "expected_group_ids": body.expected_group_ids,
+    }
     try:
-        result = request.app.state.auth_repository.update_user_page_access(user_id, body.settings, body.expected)
+        result = request.app.state.auth_repository.update_user_page_access(user_id, body.settings, body.expected, **membership)
     except PermissionError as error:
         raise HTTPException(403, str(error)) from error
     except ValueError as error:
@@ -530,6 +561,7 @@ def admin_update_page_access(request: Request, user_id: int, body: AdminPageAcce
     before, user = result
     label = user_entity_label(user)
     changes = page_access_changes(before, body.settings)
+    changes.extend(membership_changes(body.expected_group_ids or [], body.group_ids or []))
     if changes:
         try:
             write_operation_log(
@@ -539,3 +571,88 @@ def admin_update_page_access(request: Request, user_id: int, body: AdminPageAcce
         except Exception:
             logging.getLogger(__name__).exception("Could not write user page access audit log")
     return {"item": sanitize_user(user), "message": "页面权限已保存"}
+
+
+def membership_changes(before, after):
+    if set(before) == set(after):
+        return []
+    return [{"field": "group_ids", "label": "权限分组", "before": sorted(set(before)), "after": sorted(set(after))}]
+
+
+def access_catalog(request: Request):
+    inventory = getattr(request.app.state, "inventory_repository", None)
+    brands = inventory.list_supplier_brands() if inventory else []
+    colors = color_brand_catalog(
+        {b["code"]: b["name"] for b in brands if b.get("product_archive_enabled")},
+        getattr(inventory, "list_color_brand_codes", lambda: [])(),
+    )
+    directories = [
+        {"code": str(row["id"]), "name": row["name"], "page": page, "archive": False}
+        for page, loader in (("/warehouses", "list_warehouse_brands"),
+                             ("/general-customer-shops", "list_general_customer_brands"))
+        for row in getattr(inventory, loader, lambda: [])()
+    ]
+    directories.extend({"code": code, "name": label, "page": "/color-barcodes", "archive": False}
+                       for code, label in colors.items())
+    return {
+        "access_groups": request.app.state.auth_repository.list_access_groups(),
+        "access_brands": [{"code": brand["code"], "name": brand["name"],
+                           "archive": bool(brand.get("product_archive_enabled"))} for brand in brands] + directories,
+    }
+
+
+class AccessGroupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    name: str = Field(min_length=1, max_length=50)
+    settings: PageAccessSettings
+    version: int | None = Field(default=None, gt=0)
+
+
+def group_admin(request):
+    actor = require_permission(request, "system.admin")
+    if actor.get("role_code") != "super_admin":
+        raise HTTPException(403, "只有超级管理员可以定义分组权限")
+    request.state.current_user = actor
+    return request.app.state.auth_repository
+
+
+@router.get("/admin/access-groups")
+def list_groups(request: Request):
+    require_permission(request, "system.admin")
+    return {"items": request.app.state.auth_repository.list_access_groups()}
+
+
+@router.post("/admin/access-groups", status_code=201)
+@router.put("/admin/access-groups/{group_id}")
+def save_group(request: Request, body: AccessGroupRequest, group_id: int | None = None):
+    repository = group_admin(request)
+    validate_page_access_keys(body.settings)
+    if request.method == "POST" and group_id is not None:
+        raise HTTPException(400, "创建分组时不能指定编号")
+    try:
+        before, item = repository.save_access_group(body.name, body.settings, group_id=group_id, version=body.version)
+    except IntegrityError as exc:
+        raise HTTPException(409, "分组名称已存在") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    changes = page_access_changes(before.get("settings", {}), body.settings)
+    if before.get("name") != body.name:
+        changes.append({"field": "name", "label": "分组名称", "before": before.get("name"), "after": body.name})
+    write_operation_log(
+        request, module="user", action="update" if before else "create", entity_type="auth_access_group",
+        entity_id=item["id"], entity_label=body.name, summary=f"保存权限分组 {body.name}", changed_fields=changes,
+    )
+    return {"item": item}
+
+
+@router.delete("/admin/access-groups/{group_id}")
+def delete_group(request: Request, group_id: int, version: int = Query(gt=0)):
+    repository = group_admin(request)
+    try:
+        item = repository.delete_access_group(group_id, version)
+    except (ValueError, IntegrityError) as exc:
+        raise HTTPException(409, str(exc) if isinstance(exc, ValueError) else "分组仍有成员") from exc
+    write_operation_log(request, module="user", action="delete", entity_type="auth_access_group",
+                        entity_id=group_id, entity_label=item["name"], summary=f"删除权限分组 {item['name']}")
+    return {"message": "分组已删除"}
