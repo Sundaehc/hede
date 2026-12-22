@@ -1,5 +1,6 @@
 """Validate and bind manually entered or imported materials to a permanent shoe identity."""
 
+from datetime import datetime, timezone
 from hashlib import sha256
 from hmac import compare_digest, digest
 import json
@@ -13,7 +14,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import aliased
 
 from jinbankuai.config import get_settings
-from jinbankuai.storage import feishu_materials, jinbankuai_repository as repo, materials_fields as fields, meeting_workflow as workflow
+from jinbankuai.storage import feishu_materials, jinbankuai_repository as repo, materials_fields as fields, meeting_workflow as workflow, suppliers
 from jinbankuai.storage.materials_workbook import CODE, ParsedWorkbook, parse_workbook
 from jinbankuai.storage.models import (
     JbkBuyerStyleLink, JbkBuyerSubmission, JbkBuyerSubmissionSupplier,
@@ -23,6 +24,8 @@ from jinbankuai.storage.models import (
 NAME = "资料收集"
 EVENT = "materials_imported"
 CORRECTED = "materials_corrected"
+FACTORY_CHANGED = "materials_factory_changed"
+FACTORY_SUPPLIER = "factory_supplier"
 UPLOAD = "manual_upload"
 COLLECTION = "materials_collection"
 CACHE = get_settings().incoming_dir / "manual_materials" / SCHEMA
@@ -75,7 +78,42 @@ def collection_data(node_data):
     return None
 
 
+def _original_suppliers():
+    # The submitted supplier is a snapshot, never a write target for factory changes.
+    return (select(JbkBuyerStyleLink.permanent_style_id, JbkBuyerStyleLink.style_no, JbkBuyerSubmissionSupplier)
+            .select_from(JbkBuyerSubmissionSupplier)
+            .join(JbkBuyerSubmission, JbkBuyerSubmission.draft_uuid == JbkBuyerSubmissionSupplier.draft_uuid)
+            .join(JbkBuyerStyleLink, JbkBuyerStyleLink.source_key == JbkBuyerSubmission.source_key)
+            .where(JbkBuyerSubmission.state == "submitted",
+                   JbkBuyerSubmission.permanent_style_id == JbkBuyerStyleLink.permanent_style_id))
+
+
+def _factory_suppliers(db, rows):
+    result, missing = {}, {}
+    for style, node in rows:
+        saved = (node.data or {}).get(FACTORY_SUPPLIER)
+        if saved:
+            if saved.get("name") == style.factory:
+                result[style.permanent_style_id] = saved
+        elif style.factory:
+            missing[style.permanent_style_id] = style
+    if missing:
+        matches = {}
+        for identity, number, supplier in db.execute(_original_suppliers().where(
+                JbkBuyerStyleLink.permanent_style_id.in_(missing))):
+            style = missing[identity]
+            if style.style_no == number and style.factory == supplier.name:
+                matches.setdefault(identity, set()).add((supplier.supplier_id, supplier.name, supplier.factory_code))
+        # Never guess an ID from a name shared by multiple source suppliers.
+        for identity, values in matches.items():
+            if len(values) == 1:
+                key, name, code = values.pop()
+                result[identity] = {"id": key, "name": name, "factory_code": code}
+    return result
+
+
 def _payloads(db, rows, *, include_upload=False, include_collection=False):
+    factories = _factory_suppliers(db, rows) if include_upload else {}
     images = repo.style_image_choices(db, [style.style_no for style, _ in rows])
     return [{
         "permanent_style_id": style.permanent_style_id,
@@ -83,6 +121,8 @@ def _payloads(db, rows, *, include_upload=False, include_collection=False):
         "image": images.get(style.style_no), "buyer_label": style.buyer,
         "brand_name": get_settings().brand_name,
         "factory": style.factory, "factory_no": style.factory_no, "current_node": style.current_node,
+        "factory_supplier": factories.get(style.permanent_style_id),
+        "can_edit_factory": include_upload and get_settings().jinbankuai_write_enabled and state.status in ("active", "passed"),
         "status": "completed" if state.status == "passed" else "pending",
         "revision": state.revision, "entered_at": state.entered_at, "completed_at": state.completed_at,
         "can_submit": state.status == "active" and get_settings().jinbankuai_write_enabled,
@@ -100,16 +140,16 @@ def list_items(db, *, status, page, page_size, style_no=None, permanent_style_id
     if permanent_style_id is not None:
         stmt = stmt.where(JbkStyle.permanent_style_id == permanent_style_id)
     if factory and (keyword := factory.strip()):
-        supplier_code = exists(select(JbkBuyerSubmissionSupplier.draft_uuid).join(
-            JbkBuyerSubmission, JbkBuyerSubmission.draft_uuid == JbkBuyerSubmissionSupplier.draft_uuid,
-        ).join(
-            JbkBuyerStyleLink, JbkBuyerStyleLink.source_key == JbkBuyerSubmission.source_key,
-        ).where(JbkBuyerStyleLink.permanent_style_id == JbkStyle.permanent_style_id,
-                JbkBuyerStyleLink.style_no == JbkStyle.style_no, JbkBuyerSubmission.state == "submitted",
-                JbkBuyerSubmission.permanent_style_id == JbkStyle.permanent_style_id,
-                JbkBuyerSubmissionSupplier.factory_code.icontains(keyword, autoescape=True)))
+        saved = JbkWorkflowNode.data[FACTORY_SUPPLIER]
+        supplier_code = exists(_original_suppliers().where(
+            JbkBuyerStyleLink.permanent_style_id == JbkStyle.permanent_style_id,
+            JbkBuyerStyleLink.style_no == JbkStyle.style_no, JbkBuyerSubmissionSupplier.name == JbkStyle.factory,
+            JbkBuyerSubmissionSupplier.factory_code.icontains(keyword, autoescape=True)))
         stmt = stmt.where(or_(JbkStyle.factory.icontains(keyword, autoescape=True),
-                              JbkStyle.factory_no.icontains(keyword, autoescape=True), supplier_code))
+                              JbkStyle.factory_no.icontains(keyword, autoescape=True),
+                              and_(saved["name"].astext == JbkStyle.factory,
+                                   saved["factory_code"].astext.icontains(keyword, autoescape=True)),
+                              and_(saved["id"].astext.is_(None), supplier_code)))
     if status != "all":
         stmt = stmt.where(JbkWorkflowNode.status == ("passed" if status == "completed" else "active"))
     total = db.scalar(select(func.count()).select_from(stmt.subquery()))
@@ -154,12 +194,17 @@ def corrections(db, identity, *, page, page_size):
     if row is None:
         return None
     query = select(JbkWorkflowEvent).where(JbkWorkflowEvent.style_id == row[0].id,
-                                          JbkWorkflowEvent.event_type == CORRECTED)
+                                          JbkWorkflowEvent.event_type.in_((CORRECTED, FACTORY_CHANGED)))
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     history = db.scalars(query.order_by(JbkWorkflowEvent.id.desc()).offset((page - 1) * page_size).limit(page_size))
     items = []
     for event in history:
         change = event.payload["correction"]
+        if event.event_type == FACTORY_CHANGED:
+            items.append({"request_id": event.request_id, "occurred_at": event.occurred_at,
+                          "actor": event.actor, "reason": change["reason"], "event_type": FACTORY_CHANGED,
+                          "before": change["before"], "after": change["after"]})
+            continue
         before = change["before"]
         before_receipt = before.get("collection_receipt") or {}
         after_receipt = event.payload.get("collection_receipt") or {}
@@ -454,6 +499,62 @@ def workbook(db, identity):
     return (raw, upload["filename"]) if sha256(raw).hexdigest() == upload["sha256"] else None
 
 
+def change_factory(db, identity, *, actor, request_id, expected_actor_open_id, expected_revision,
+                   expected_factory, expected_supplier_id, supplier_id, supplier_name, factory_code, reason):
+    if not get_settings().jinbankuai_write_enabled or not actor.get("id") or actor["id"] != expected_actor_open_id:
+        raise workflow.WorkflowConflict("账号或办理权限已变化，请重新登录后核对")
+    reason = _correction_reason(reason)
+    if not reason:
+        raise workflow.WorkflowConflict("请填写工厂变更原因")
+    style, node, _ = _lock_submission(db, identity, None)
+    proposed = {"id": supplier_id, "name": supplier_name, "factory_code": factory_code}
+    fingerprint = _digest([FACTORY_CHANGED, identity, actor["id"], expected_revision, expected_factory,
+                           expected_supplier_id, proposed, reason])
+    db.execute(text("select pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": "workflow:" + request_id})
+    previous = db.scalar(select(JbkWorkflowEvent).where(JbkWorkflowEvent.request_id == request_id))
+    if previous is not None:
+        if (previous.style_id != style.id or previous.event_type != FACTORY_CHANGED
+                or previous.fingerprint != fingerprint or previous.actor.get("id") != actor["id"]):
+            raise workflow.WorkflowConflict("原请求已用于不同款、工厂、原因、账号或版本")
+        return {**previous.result, "replayed": True}
+    _verify_revision(node, expected_revision)
+    old = _factory_suppliers(db, [(style, node)]).get(identity) or {}
+    if style.factory != expected_factory or old.get("id") != expected_supplier_id:
+        raise workflow.WorkflowConflict("当前工厂已变化，请刷新后核对")
+    try:
+        supplier = suppliers.get(db, supplier_id)
+    except DBAPIError as exc:
+        raise workflow.WorkflowConflict("暂无法核对中台供应商，未更换工厂，请稍后重试") from exc
+    if not supplier or supplier != proposed or len(supplier["name"]) > 128:
+        raise workflow.WorkflowConflict("工厂已失效、信息已变化或名称过长，请重新选择")
+    if supplier == old or (not old and supplier["name"] == style.factory):
+        raise workflow.WorkflowConflict("工厂没有变化，请选择新工厂")
+    now = datetime.now(timezone.utc)
+    number = None if repo.is_pending_style_no(style.style_no) else style.style_no
+    before = {"style_no": number, "fields": {"factory": style.factory, "factory_code": old.get("factory_code"),
+                                              "supplier_id": old.get("id")}}
+    after = {"style_no": number, "fields": {"factory": supplier["name"], "factory_code": supplier["factory_code"],
+                                             "supplier_id": supplier["id"]}}
+    # This is an independent edit. Preserve the submitted document, node owner, completion and approval facts.
+    style.factory = supplier["name"]
+    style.local_updated_at = now
+    node.data = {**(node.data or {}), FACTORY_SUPPLIER: supplier}
+    node.revision += 1
+    # 只使旧的待审表单失效，不重开或修改已审批结论。
+    if node.status == "passed":
+        review = workflow.node(db, style.id, workflow.ORDER_APPROVAL)
+        if review and review.status == "active":
+            review.revision += 1
+    result = {"request_id": request_id, "permanent_style_id": identity, "event_type": FACTORY_CHANGED,
+              "node": NAME, "status": node.status, "revision": node.revision, "previous_factory": expected_factory,
+              "supplier": supplier, "occurred_at": now.isoformat().replace("+00:00", "Z"), "replayed": False}
+    db.add(JbkWorkflowEvent(style_id=style.id, request_id=request_id, fingerprint=fingerprint, node=NAME,
+                            event_type=FACTORY_CHANGED, revision=node.revision, occurred_at=now, actor=actor,
+                            payload={"correction": {"reason": reason, "before": before, "after": after}}, result=result))
+    db.flush()
+    return result
+
+
 def _recorded_result(event, style_no):
     submitted = event.payload.get(COLLECTION) or event.payload[UPLOAD]
     return {**event.result, "style_no": submitted.get("style_no") or style_no,
@@ -465,6 +566,9 @@ def request_result(db, request_id, *, actor_id):
     if event is None or (event.actor or {}).get("id") != actor_id:
         return {"request_id": request_id, "state": "unknown", "result": None, "retry_allowed": False,
                 "message": "暂未查到本次资料收集提交。保留原请求 ID 继续核对，不自动重发"}
+    if event.event_type == FACTORY_CHANGED:
+        return {"request_id": request_id, "state": "recorded", "retry_allowed": False,
+                "result": {**event.result, "replayed": True}, "message": "已查到本次工厂变更"}
     if event.event_type not in (EVENT, CORRECTED) or not any((event.payload or {}).get(key) for key in (COLLECTION, UPLOAD)):
         raise workflow.WorkflowConflict("该请求 ID 属于其他办理入口")
     style = db.get(JbkStyle, event.style_id)
@@ -483,6 +587,10 @@ def _record(db, style, node, links, request_id, actor, evidence, submitted, uplo
     payload = {"permanent_style_id": style.permanent_style_id, "evidence": evidence,
                "fields": fields_summary, COLLECTION: submitted,
                "materials_bound_style_no": repo.is_pending_style_no(old_number) or bool(previous.get("materials_bound_style_no"))}
+    if previous.get(FACTORY_SUPPLIER):
+        # A later workbook/correction may contain a historical factory. Keep the separately verified supplier.
+        payload[FACTORY_SUPPLIER] = previous[FACTORY_SUPPLIER]
+        fields_summary["factory"] = style.factory
     if upload is not None:
         if "message_id" in upload:
             payload["collection_receipt"] = upload

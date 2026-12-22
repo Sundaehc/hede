@@ -32,7 +32,7 @@ PAGE_FEATURES = {
     f"{PREFIX}/pricing": {"edit": "提交定价"},
     f"{PREFIX}/qc-registration": {"assign": "分配 QC"},
     f"{PREFIX}/stocking-requests": {"submit": "提交备货申请", "view_all": "查看他人备货申请"},
-    f"{PREFIX}/purchase-requests": {"review": "审核采购需求"},
+    f"{PREFIX}/purchase-requests": {"create": "Excel 新增采购需求", "review": "整单初审采购需求", "confirm": "逐行采购确认"},
     f"{PREFIX}/flow-settings": {"edit": "维护流程负责人"},
     f"{PREFIX}/notification-settings": {"edit": "维护个人飞书通知"},
 }

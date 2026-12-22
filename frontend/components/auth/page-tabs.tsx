@@ -14,7 +14,16 @@ import { useSessionQueryState } from "@/lib/session-query-state"
 import { purchaseDetailId, purchaseDetailPath, usePurchaseDetailTabs } from "@/lib/purchase-detail-tabs"
 import { supplierLedgerId, supplierLedgerPath, useSupplierLedgerTabs } from "@/lib/supplier-ledger-tabs"
 import { cn } from "@/lib/utils"
-import { useJinbankuaiTabTitles } from "@/components/jinbankuai/workspace-tabs"
+import { useJinbankuaiTabTitles, useWorkspaceTabHref } from "@/components/jinbankuai/workspace-tabs"
+import {
+  NEW_STOCKING_REQUEST, PURCHASE_REQUESTS, STOCKING_REQUESTS, VIEW_PURCHASE_REQUEST, VIEW_STOCKING_REQUEST,
+} from "@/lib/jinbankuai/workspace-pages"
+
+const requestTabs = [
+  { path: VIEW_PURCHASE_REQUEST, parent: PURCHASE_REQUESTS, label: "采购需求-查看" },
+  { path: NEW_STOCKING_REQUEST, parent: STOCKING_REQUESTS, label: "运营申请" },
+  { path: VIEW_STOCKING_REQUEST, parent: STOCKING_REQUESTS, label: "运营申请-查看" },
+]
 
 export function PageTabs() {
   const { user, hasPermission } = useAuth()
@@ -65,10 +74,23 @@ export function PageTabs() {
       ...jinbankuaiParent, href: path, label: jinbankuaiTitles[path] || "款详情",
     })))
   }
+  const requestHrefs = new Map([
+    [PURCHASE_REQUESTS, useWorkspaceTabHref(PURCHASE_REQUESTS)],
+    [VIEW_PURCHASE_REQUEST, useWorkspaceTabHref(VIEW_PURCHASE_REQUEST)],
+    [VIEW_STOCKING_REQUEST, useWorkspaceTabHref(VIEW_STOCKING_REQUEST)],
+  ])
+  const tabHref = (path: string) => requestHrefs.get(path) ?? path
+  for (const { path, parent, label } of requestTabs) {
+    const list = entries.find((entry) => entry.href === parent)
+      ?? (path === VIEW_STOCKING_REQUEST ? entries.find((entry) => entry.href === PURCHASE_REQUESTS) : undefined)
+    if (list && (pathname === path || path === NEW_STOCKING_REQUEST || tabHref(path) !== path)) {
+      entries.push({ ...list, href: path, label })
+    }
+  }
   const byPath = new Map(entries.map((entry) => [entry.href, entry]))
   const currentPath = byPath.get(pathname)?.href
   const pinnedSet = new Set(pinnedPaths)
-  const paths = [...new Set([...pinnedPaths, ...openPaths, ...(currentDetailId !== null || currentLedgerId !== null || isJinbankuaiDetail ? [pathname] : [])])]
+  const paths = [...new Set([...pinnedPaths, ...openPaths, ...(currentDetailId !== null || currentLedgerId !== null || isJinbankuaiDetail || requestTabs.some((tab) => tab.path === pathname) ? [pathname] : [])])]
     .filter((path) => byPath.has(path))
   const tabs = paths.map((path) => ({ ...byPath.get(path)!, pinned: pinnedSet.has(path) }))
 
@@ -137,7 +159,12 @@ export function PageTabs() {
     const detailId = purchaseDetailId(path)
     const ledgerId = supplierLedgerId(path)
     removeTabs(new Set([path]))
-    if (path === pathname && (destination || detailId !== null || ledgerId !== null)) router.push(destination || (ledgerId !== null ? "/suppliers" : "/purchase-orders"), { scroll: false })
+    const parent = requestTabs.find((tab) => tab.path === path)?.parent
+    if (path === pathname && (destination || parent || detailId !== null || ledgerId !== null)) {
+      const fallback = parent && byPath.has(parent) ? parent : parent ? PURCHASE_REQUESTS
+        : ledgerId !== null ? "/suppliers" : "/purchase-orders"
+      router.push(tabHref(destination ?? fallback), { scroll: false })
+    }
   }
 
   return (
@@ -155,7 +182,7 @@ export function PageTabs() {
           tabs={tabs}
           pathname={pathname}
           savingPath={savingPath}
-          onSelect={(path) => router.push(path, { scroll: false })}
+          onSelect={(path) => router.push(tabHref(path), { scroll: false })}
           onClose={closeTab}
           onCloseOthers={() => removeTabs(new Set(paths.filter((path) => path !== pathname && !pinnedSet.has(path) && path !== savingPath)))}
         >
@@ -163,6 +190,7 @@ export function PageTabs() {
             const { href: path, pinned } = entry
             const active = path === pathname
             const canPin = supplierLedgerId(path) === null && !path.startsWith("/jinbankuai/styles/")
+              && !requestTabs.some((tab) => tab.path === path)
             return (
               <div
                 key={path}
@@ -174,7 +202,7 @@ export function PageTabs() {
                 )}
               >
                 <Link
-                  href={path}
+                  href={tabHref(path)}
                   scroll={false}
                   prefetch={false}
                   aria-current={active ? "page" : undefined}

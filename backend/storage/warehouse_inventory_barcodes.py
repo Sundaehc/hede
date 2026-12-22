@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from sqlalchemy import JSON, Numeric, Text, case, cast, func, literal, or_, select, true, union_all
 
+from domain.inventory_schema import INVENTORY_DETAIL_TABLE, INVENTORY_TABLE
+from domain.product_defaults import BARCODE_COLOR_SIZE_RULE, BARCODE_SIZE_RULE, fixed_barcode_build_rule
 from domain.product_size_code import build_product_size_code
+from domain.size_group_schema import SIZE_GROUP_ITEMS_TABLE
 from storage.inventory_detail_barcodes import _load_profiles, _text
 
 
@@ -77,6 +80,7 @@ def _expand_postgres_stock_distributions(statement):
     ).subquery("warehouse_raw_sizes")
     keys = [raw_matches.c[key] for key in (
         "product_identity_id", "product_code", "product_name", "color_name", "color_spec", "size_text", "quantity",
+        "document_color", "document_size_range", "document_brand", "document_codes",
     )]
     matches = select(
         *keys, func.min(raw_matches.c.id).label("id"),
@@ -105,33 +109,152 @@ def _expand_postgres_stock_distributions(statement):
         .where(or_(quantity != 0, sizes.c.unit_count == 1)).cte("warehouse_expanded_stock")
 
 
+def document_columns(detail, documents):
+    # Keep snapshots only for the SKU they were imported for. Do not copy
+    # every detail's material/price metadata into the size distribution CTE.
+    extra = detail.c.extra_fields
+    return (
+        func.nullif(func.trim(detail.c.color_barcode), "").label("document_color"),
+        func.nullif(func.trim(extra["size_range"].as_string()), "").label("document_size_range"),
+        func.nullif(func.lower(func.trim(documents.c.document_brand)), "").label("document_brand"),
+        case((extra["size_code_sku"].as_string() == detail.c.product_code, cast(extra, Text))).label("document_codes"),
+    )
+
+
+def document_group_columns(detail, dialect):
+    # Only the documents contributing to this warehouse, date and size can
+    # provide a code. Preserve the stock grouping even when documents differ.
+    c = detail.c
+    key = literal("size_code:") + c.inventory_size_key
+    if dialect == "postgresql":
+        code = cast(c.document_codes, JSON).op("->>", return_type=Text)(key.self_group())
+    else:
+        code = func.json_extract(c.document_codes, literal('$."') + key + literal('"'))
+    code = func.nullif(func.trim(code), "")
+
+    def unique(value, name):
+        return case((func.min(value) == func.max(value), func.min(value))).label(name)
+
+    return [
+        func.min(c.id).label("id"),
+        unique(c.document_color, "document_color"),
+        unique(c.document_size_range, "document_size_range"),
+        unique(c.document_brand, "document_brand"),
+        unique(code, "document_barcode"),
+        (func.min(code) != func.max(code)).label("barcode_conflict"),
+        (func.min(c.document_color) != func.max(c.document_color)).label("color_conflict"),
+        (func.min(c.document_size_range) != func.max(c.document_size_range)).label("size_range_conflict"),
+        (func.min(c.document_brand) != func.max(c.document_brand)).label("brand_conflict"),
+    ]
+
+
+def _confirmed_size_keys(connection):
+    """Accept a historical key verbatim only if size groups agree it is its own barcode."""
+    items = SIZE_GROUP_ITEMS_TABLE.c
+    confirmed, ambiguous = set(), set()
+    for name, barcode in connection.execute(select(items.size_name, items.barcode).distinct()):
+        name, barcode = _text(name), _text(barcode)
+        if name == barcode and name:
+            confirmed.add(name)
+        else:
+            ambiguous.update((name, barcode))
+    return confirmed - ambiguous
+
+
+def _unallocated_examples(connection, batch):
+    # The aggregate retains a contributing detail ID per group. Give the
+    # operator one document to inspect, never a size inferred from other rows.
+    ids = {row["id"] for row in batch if row["unallocated"]}
+    if not ids:
+        return {}
+    detail, record = INVENTORY_DETAIL_TABLE, INVENTORY_TABLE
+    examples = {}
+    statement = select(detail.c.id, detail.c.size_quantities, record.c.document_number).select_from(
+        detail.join(record, record.c.id == detail.c.document_id)
+    ).where(detail.c.id.in_(ids), detail.c.quantity != 0, record.c.deleted_at.is_(None))
+    for detail_id, quantities, number in connection.execute(statement):
+        if _text(number):
+            reason = "尺码数量缺失" if not quantities else "尺码数量缺失或与明细数量不一致"
+            examples[detail_id] = f"{reason}，请核对单据（例：{_text(number)}）"
+    return examples
+
+
+def _stock_barcode(item, profile, sizes, issue, confirmed_keys, unallocated_example):
+    key = _text(item["inventory_size_key"])
+    goods = _text(item["product_code"])
+    saved = _text(item.pop("document_barcode", None))
+    color = _text(item.pop("document_color", None))
+    size_range = _text(item.pop("document_size_range", None))
+    brand = _text(item.pop("document_brand", None))
+    code_conflict = item.pop("barcode_conflict", False)
+    color_conflict = item.pop("color_conflict", False)
+    range_conflict = item.pop("size_range_conflict", False)
+    brand_conflict = item.pop("brand_conflict", False)
+    profile = profile or {}
+    archive_goods = _text(profile.get("sku"))
+    if not color_conflict:
+        color = color or _text(profile.get("color_code"))
+    size = sizes.get(size_range, {}).get(key) or sizes.get(_text(profile.get("size_range")), {}).get(key)
+    size_code = _text(size["barcode"]) if size else ""
+    rule = _text(profile.get("barcode_build_rule"))
+    if not rule:
+        rule = fixed_barcode_build_rule(brand, goods)
+        if not rule and brand == "nike":
+            rule = BARCODE_SIZE_RULE
+        if not rule and color:
+            rule = BARCODE_COLOR_SIZE_RULE
+
+    # A recorded size can outlive its original range. Never translate a
+    # missing size using a different group's name-to-code convention.
+    if not size and not range_conflict and not item["unallocated"]:
+        if (not size_range and not profile.get("size_range")) or key in confirmed_keys:
+            size_code = key
+    barcode = ""
+    if item["unallocated"] or not key:
+        issue = unallocated_example or "尺码数量缺失或与明细数量不一致，请核对单据"
+    elif code_conflict:
+        issue = "同一货号尺码存在多个单据商品编码，请核对单据"
+    elif brand_conflict and not item.get("product_identity_id"):
+        issue = "同一货号尺码存在多个单据品牌，请核对单据"
+    elif saved:
+        barcode = saved
+    elif color_conflict and rule != BARCODE_SIZE_RULE:
+        issue = "同一货号尺码存在多个单据颜色条码，请核对单据"
+    elif range_conflict:
+        issue = "同一货号尺码存在多个单据尺码段，请核对单据"
+    elif not goods and not archive_goods:
+        issue = "请联系商品部维护商品货号"
+    elif rule not in {BARCODE_SIZE_RULE, BARCODE_COLOR_SIZE_RULE}:
+        if profile:
+            issue = "请联系商品部维护条码构成逻辑"
+    elif rule == BARCODE_COLOR_SIZE_RULE and not color:
+        issue = "请联系商品部维护颜色条码"
+    elif not size_code:
+        issue = "请联系商品部维护尺码组及尺码条码"
+    else:
+        # Some old importers stored a full code in product_code. Require
+        # the matching suffix and never strip a known archive SKU.
+        suffix = size_code if rule == BARCODE_SIZE_RULE else color + size_code
+        if goods and goods != archive_goods and len(goods) > len(suffix) and goods.endswith(suffix):
+            barcode = goods
+        else:
+            barcode = build_product_size_code(goods or archive_goods, color, size_code, rule)
+    item.update(barcode=barcode, color_barcode=color, size_barcode=size_code,
+                size_name=size["size_name"] if size else key, barcode_issue="" if barcode else issue)
+
+
 def enrich_stock_barcodes(repository, result):
-    """Only raw balances are cached; archive rules are resolved afresh per page."""
+    """Apply document snapshots first, resolving missing fields from current archives."""
     items = result["items"]
+    if not items:
+        return result
     with repository.engine.connect() as connection:
+        confirmed_keys = _confirmed_size_keys(connection)
         for start in range(0, len(items), 1000):
             batch = items[start:start + 1000]
             profiles, sizes = _load_profiles(connection, batch)
+            examples = _unallocated_examples(connection, batch)
             for item in batch:
                 profile, issue = profiles[item["id"]]
-                size = sizes.get(_text(profile["size_range"]), {}).get(item["inventory_size_key"]) if profile else None
-                color = _text(profile["color_code"]) if profile else ""
-                barcode = ""
-                if item["unallocated"]:
-                    issue = "尺码数量缺失或与明细数量不一致，请核对单据"
-                elif profile:
-                    rule = _text(profile["barcode_build_rule"])
-                    if not _text(profile["sku"]):
-                        issue = "请联系商品部维护商品货号"
-                    elif rule not in {"货号+尺码", "货号+颜色代码+尺码"}:
-                        issue = "请联系商品部维护条码构成逻辑"
-                    elif rule == "货号+颜色代码+尺码" and not color:
-                        issue = "请联系商品部维护颜色条码"
-                    elif not size or not _text(size["barcode"]):
-                        issue = "请联系商品部维护尺码组及尺码条码"
-                    else:
-                        barcode = build_product_size_code(profile["sku"], color, size["barcode"], rule)
-                        issue = ""
-                item.update(barcode=barcode, color_barcode=color, size_barcode=_text(size["barcode"]) if size else "",
-                            size_name=size["size_name"] if size else item["inventory_size_key"], barcode_issue=issue)
+                _stock_barcode(item, profile, sizes, issue, confirmed_keys, examples.get(item["id"]))
     return result

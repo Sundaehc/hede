@@ -183,6 +183,15 @@ export interface FeishuOwner {
 }
 
 export interface CurrentUser {
+  can_create_stocking_request?: boolean
+  /** 未提供采购权限的服务仍使用原有只读待审列表。 */
+  purchase_access?: {
+    can_create: boolean
+    can_filter: boolean
+    can_read_reviews: boolean
+    can_read_confirmations?: boolean
+    can_read_orders: boolean
+  }
   open_id: string
   name: string
   avatar_url: string | null
@@ -403,6 +412,28 @@ export interface StyleSourceCheck {
   result: "no_match" | "missing_date" | "needs_review" | null
 }
 
+export interface PendingPurchaseRequest {
+  request_id: string
+  line_no: number
+  goods_no: string
+  quantity: number
+  expected_arrival_date: string
+  source: "stocking_request" | "manual"
+  status: "pending"
+  revision?: number
+  can_review?: boolean
+  channel?: string
+  category?: string
+  description?: string
+  inventory_quantity?: number | null
+  sales_7d?: number | null
+  sales_30d?: number | null
+  applicant_open_id: string
+  applicant_name: string
+  applicant_avatar_url?: string | null
+  submitted_at: string
+}
+
 export interface PurchaseOrderItem {
   /** 中台商品身份，由后端返回，不能替代待确认的鞋款永久 UUID */
   product_identity_id?: number | null
@@ -447,10 +478,14 @@ export interface OperationLogQuery {
 }
 
 export type ActivityCategory = "business" | "system"
+export type ActivityExecutionType = "manual" | "automatic" | "history" | "unknown"
 export type ActivityModule = "materials" | "review" | "qc" | "pricing" | "picking" | "buyer" | "tasks" | "archive" | "workflow" | "settings"
 
 export interface ActivityLogItem {
   id: string
+  execution_type: ActivityExecutionType
+  trigger_name: string | null
+  execution_basis: string | null
   created_at: string
   label: string
   module: ActivityModule | null
@@ -474,6 +509,7 @@ export interface ActivityLogPage {
 
 export interface ActivityLogQuery {
   category?: ActivityCategory
+  execution_type?: ActivityExecutionType
   module?: ActivityModule
   style_reference?: string
   q?: string
@@ -529,6 +565,7 @@ export interface BuyerMediaItem {
 }
 
 export interface BuyerSourceItem {
+  operations_marks?: PickingOperationsSummary[] | null
   source_key: string
   source_record_uuid: string
   source_revision: number
@@ -613,17 +650,37 @@ export interface PickingRequestResult {
 
 export type PickingOperationsKind = "demand" | "exclusive"
 
-export interface PickingOperationsMark {
+export interface PickingOperationsSummary {
   kind: PickingOperationsKind
+  platform?: string | null
+  actor_name: string | null
+}
+
+export interface PickingOperationsMark extends PickingOperationsSummary {
   remark: string | null
   actor_open_id: string
-  actor_name: string | null
   confirmed_at: string | null
+}
+
+export interface PickingOperationsCancelRequest {
+  expected_revision: number
+  expected_confirmed_at: string
+  expected_actor_open_id: string
+}
+
+export interface PickingOperationsCancelled {
+  cancelled: true
+  source_record_uuid: string
+  source_revision: number
+  cancelled_at: string
 }
 
 export interface PickingOperationsRequest {
   expected_revision: number
   expected_confirmed_at: string | null
+  expected_cancelled_at?: string | null
+  expected_actor_open_id?: string
+  platform?: string | null
   kind: PickingOperationsKind
   remark: string | null
 }
@@ -632,6 +689,9 @@ export interface BuyerSourceDetail extends BuyerSourceItem {
   buyer_text: string | null
   media: BuyerMediaItem[]
   operations_marks?: PickingOperationsMark[] | null
+  own_mark_cancelled_at?: string | null
+  own_platform?: string | null
+  platform_options?: string[] | null
 }
 
 export interface BuyerSourceQuery {

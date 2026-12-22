@@ -43,11 +43,11 @@ tests/
 !backend/tests/
 backend/tests/*
 !backend/tests/test_buyer_submission_us3.py
-!backend/tests/test_jinbankuai_access.py
-!backend/tests/test_jinbankuai_style_images.py
+!backend/tests/test_jinbankuai_*.py
 !backend/tests/test_inventory_export_jobs.py
 !backend/tests/test_new_product_stocking.py
 !backend/tests/test_inventory_import_product_validation.py
+!backend/tests/test_warehouse_inventory_barcodes.py
 !backend/tests/test_shared_product_archive_daily.py
 !backend/tests/test_feishu_offboarding.py
 !backend/tests/test_stock_overview.py

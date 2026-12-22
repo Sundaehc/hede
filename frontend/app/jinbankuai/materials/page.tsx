@@ -11,7 +11,7 @@ import { ConfirmationDialog } from "@/components/jinbankuai/ui/confirmation-dial
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/jinbankuai/ui/skeleton"
 import { listMaterialsCollection } from "@/lib/jinbankuai/api"
-import type { MaterialsFilter } from "@/lib/jinbankuai/materials-collection"
+import { currentFactoryLabel, type MaterialsFilter } from "@/lib/jinbankuai/materials-collection"
 import { showRecordTime } from "@/lib/jinbankuai/style-detail"
 import { IDENTITY_UUID } from "@/lib/jinbankuai/style-identity"
 import { useReadResult } from "@/lib/jinbankuai/use-read-result"
@@ -54,7 +54,7 @@ function MaterialsWorkspace({ selected, invalidLink }: { selected: string | null
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE))
   const loading = result.status === "loading" || (!!data && page > pages)
 
-  useEffect(() => { if (data && page > pages) setPage(pages) }, [data, page, pages])
+  if (data && page > pages) setPage(pages)
   useEffect(() => {
     if (selected || !focusOnClose.current) return
     focusOnClose.current = false
@@ -160,7 +160,7 @@ function MaterialsWorkspace({ selected, invalidLink }: { selected: string | null
               return <StyleListCard key={item.permanent_style_id} title={title} selected={active}
                 media={<ProductCardImage image={item.image} label={`${title} 的鞋图`} />} subtitle={item.permanent_style_id}
                 status={<ProductCardStatus tone={completed ? "success" : "warning"}>{completed ? "已完成" : "待收集"}</ProductCardStatus>}
-                fields={[["工厂", item.factory ?? "—"], ["工厂货号", item.factory_no ?? "—"], ["买手", item.buyer_label ?? "—"],
+                fields={[["工厂", currentFactoryLabel(item)], ["工厂货号", item.factory_no ?? "—"], ["买手", item.buyer_label ?? "—"],
                   ...(completed ? [["完成时间", showRecordTime(item.completed_at)] as const] : [])]}
                 activation={{
                   "aria-haspopup": "dialog",

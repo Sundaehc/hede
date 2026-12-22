@@ -1,16 +1,23 @@
 "use client"
 
-import { Suspense, useCallback, type ReactNode } from "react"
+import Link from "next/link"
+import { Fragment, Suspense, useCallback, useEffect, useRef, type ReactNode } from "react"
 import { Clock } from "lucide-react"
 import { useSearchParams } from "next/navigation"
 import { useAuthSession } from "@/components/jinbankuai/auth-session"
 import { OwnerBadge } from "@/components/jinbankuai/owner-badges"
-import { Button } from "@/components/ui/button"
+import { DemandStatusBadge } from "@/components/jinbankuai/demand-status-badge"
+import { Button, buttonClassName } from "@/components/ui/button"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { useRememberTabQuery, useWorkspaceTabHref } from "@/components/jinbankuai/workspace-tabs"
 import { getPersonByOpenId, getStockingDetail, type StockingDetail, type StockingSubmissionKey } from "@/lib/jinbankuai/api"
+import { show } from "@/lib/jinbankuai/fields"
+import { isStockingTime } from "@/lib/jinbankuai/stocking-time"
 import { showRecordTime } from "@/lib/jinbankuai/style-detail"
 import { useReadResult } from "@/lib/jinbankuai/use-read-result"
+import { STOCKING_REQUESTS, VIEW_STOCKING_REQUEST } from "@/lib/jinbankuai/workspace-pages"
 import { StockingApplicationInfo } from "../stocking-application-info"
+import { StockingDemandLink } from "../stocking-demand-link"
 import { StockingGoodsImage } from "../stocking-goods-image"
 
 const metrics = [
@@ -67,10 +74,41 @@ function SubmissionFooter({ application }: { application: StockingDetail }) {
   )
 }
 
-function SubmittedApplication({ applicant_open_id, submitted_at }: StockingSubmissionKey) {
+function LineReview({ line, highlighted }: { line: StockingDetail["lines"][number]; highlighted: boolean }) {
+  if (!line.status && !line.reviewer_name && !line.reviewed_at && !line.review_note && !line.demand_no &&
+      line.approved_quantity == null && !line.approved_arrival_date) return null
+  return (
+    <TableRow role="row" className={`max-lg:block ${highlighted ? "bg-warning/10 hover:bg-warning/10" : "bg-muted/30"}`}>
+      <TableCell role="cell" colSpan={columns.length} className="px-4 py-2.5 whitespace-normal [overflow-wrap:anywhere] max-lg:block">
+        <dl aria-label={`第 ${line.line_no} 行审核结果`} className="flex flex-wrap items-baseline gap-x-5 gap-y-2 text-sm [&_dt]:text-muted-foreground [&>div]:flex [&>div]:min-w-0 [&>div]:gap-2 [&_dt]:shrink-0">
+          <div className="items-center"><dt>审核状态</dt><dd><DemandStatusBadge status={line.status} /></dd></div>
+          {(line.reviewer_name || line.reviewed_at) && <div><dt>审核人</dt><dd>{show(line.reviewer_name)}</dd></div>}
+          {line.reviewed_at && <div><dt>审核时间</dt><dd className="tabular">{showRecordTime(line.reviewed_at)}</dd></div>}
+          {line.approved_quantity != null && <div><dt>核准数量</dt><dd className="tabular">{line.approved_quantity}</dd></div>}
+          {line.approved_arrival_date && <div><dt>核准到货日期</dt><dd className="tabular">{line.approved_arrival_date}</dd></div>}
+          {line.demand_no && <div><dt>需求单</dt><dd className="min-w-0"><StockingDemandLink demandNo={line.demand_no} /></dd></div>}
+          {line.review_note && <div className="basis-full"><dt>{line.status === "rejected" ? "驳回原因" : "审核意见"}</dt><dd className="whitespace-pre-wrap">{line.review_note}</dd></div>}
+        </dl>
+      </TableCell>
+    </TableRow>
+  )
+}
+
+function SubmittedApplication({ applicant_open_id, submitted_at, lineNo }: StockingSubmissionKey & { lineNo: number | null }) {
   const load = useCallback((signal: AbortSignal) => getStockingDetail({ applicant_open_id, submitted_at },
     AbortSignal.any([signal, AbortSignal.timeout(15000)])), [applicant_open_id, submitted_at])
   const { result, refresh } = useReadResult(load)
+  const targetRow = useRef<HTMLTableRowElement>(null)
+  useEffect(() => {
+    if (result.status !== "success" || !lineNo || !targetRow.current) return
+    const frame = requestAnimationFrame(() => {
+      const target = targetRow.current
+      if (!target) return
+      target.focus({ preventScroll: true })
+      target.scrollIntoView({ block: target.offsetHeight > window.innerHeight * 0.6 ? "start" : "center", inline: "nearest" })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [result.status, lineNo])
 
   if (result.status === "loading") return loadingPanel
   if (result.status === "error") {
@@ -83,12 +121,16 @@ function SubmittedApplication({ applicant_open_id, submitted_at }: StockingSubmi
   }
 
   const application = result.data
+  const hasSelection = lineNo !== null && application.lines.some((line) => line.line_no === lineNo)
   return (
     <>
       <StockingApplicationInfo application={application} />
       <section className="surface-panel min-w-0 overflow-hidden" aria-labelledby="submitted-details-heading">
-        <div className="border-border border-b px-4 py-3.5 md:px-5">
+        <div className="border-border flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-4 py-3.5 md:px-5">
           <h2 id="submitted-details-heading" className="text-base font-semibold">申请明细</h2>
+          {application.status && <DemandStatusBadge status={application.status} stockingSummary />}
+          {application.reviewer_name && <span className="text-muted-foreground min-w-0 text-sm [overflow-wrap:anywhere]">审核人 {application.reviewer_name}</span>}
+          {lineNo !== null && !hasSelection && <p role="status" className="text-warning-text text-sm">未找到指定明细，已显示原申请的全部明细。</p>}
         </div>
         <Table aria-label="本次申请的全部明细" role="table" className="max-lg:block lg:[&_tr>:not(:last-child)]:border-r">
           <TableHeader role="rowgroup" className="bg-muted/60 max-lg:sr-only">
@@ -99,18 +141,33 @@ function SubmittedApplication({ applicant_open_id, submitted_at }: StockingSubmi
             </TableRow>
           </TableHeader>
           <TableBody role="rowgroup" className="max-lg:block">
-            {application.lines.map((line) => (
-              <TableRow key={line.line_no} role="row" className="border-border [&>td]:border-border max-lg:grid max-lg:grid-cols-2 max-lg:[&>td:not(:last-child)]:border-b max-lg:[&>td:nth-child(odd):not(:last-child)]:border-r max-lg:[&>td:last-child]:col-span-full">
-                <DetailCell label="序号">{line.line_no}</DetailCell>
-                <DetailCell label="图片"><StockingGoodsImage goodsNo={line.goods_no} /></DetailCell>
-                <DetailCell label="货号"><span className="font-mono">{line.goods_no}</span></DetailCell>
-                <DetailCell label="申请数量"><span className="tabular block lg:text-right">{line.quantity}</span></DetailCell>
-                <DetailCell label="期望到货日期">{line.expected_arrival_date}</DetailCell>
-                {metrics.map(([label, field]) => (
-                  <DetailCell key={field} label={label}><span className="tabular block lg:text-right">{line[field] ?? "—"}</span></DetailCell>
-                ))}
-              </TableRow>
-            ))}
+            {application.lines.map((line) => {
+              const highlighted = line.line_no === lineNo
+              return (
+                <Fragment key={line.line_no}>
+                  <TableRow
+                    role="row"
+                    ref={highlighted ? targetRow : undefined}
+                    aria-current={highlighted ? "true" : undefined}
+                    tabIndex={highlighted ? -1 : undefined}
+                    className={`border-border [&>td]:border-border max-lg:grid max-lg:grid-cols-2 max-lg:[&>td:not(:last-child)]:border-b max-lg:[&>td:nth-child(odd):not(:last-child)]:border-r max-lg:[&>td:last-child]:col-span-full ${highlighted ? "bg-warning/10 hover:bg-warning/10 focus-visible:outline-ring scroll-mt-32 md:scroll-mt-24 focus-visible:outline-2 focus-visible:-outline-offset-2" : ""}`}
+                  >
+                    <DetailCell label="序号">
+                      {line.line_no}
+                      {highlighted && <span className="text-warning-text block text-xs font-medium">当前明细</span>}
+                    </DetailCell>
+                    <DetailCell label="图片"><StockingGoodsImage goodsNo={line.goods_no} /></DetailCell>
+                    <DetailCell label="货号"><span className="font-mono">{line.goods_no}</span></DetailCell>
+                    <DetailCell label="申请数量"><span className="tabular block lg:text-right">{line.quantity}</span></DetailCell>
+                    <DetailCell label="期望到货日期">{line.expected_arrival_date}</DetailCell>
+                    {metrics.map(([label, field]) => (
+                      <DetailCell key={field} label={label}><span className="tabular block lg:text-right">{line[field] ?? "—"}</span></DetailCell>
+                    ))}
+                  </TableRow>
+                  <LineReview line={line} highlighted={highlighted} />
+                </Fragment>
+              )
+            })}
           </TableBody>
         </Table>
         <SubmissionFooter application={application} />
@@ -121,25 +178,34 @@ function SubmittedApplication({ applicant_open_id, submitted_at }: StockingSubmi
 
 function ApplicationFromUrl() {
   const params = useSearchParams()
+  useRememberTabQuery(VIEW_STOCKING_REQUEST, params.toString())
   const applicant = params.get("applicant_open_id")
   const submittedAt = params.get("submitted_at")
-  // Keep the server timestamp verbatim so JavaScript does not truncate its microseconds.
-  if (!applicant?.trim() || applicant.length > 64 || !submittedAt ||
-      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/.test(submittedAt) || !Number.isFinite(Date.parse(submittedAt))) {
-    return <p role="alert" className="surface-panel text-muted-foreground p-4 text-sm">请从运营备货申请清单选择要查看的申请。</p>
-  }
-  return <SubmittedApplication key={`${applicant}:${submittedAt}`} applicant_open_id={applicant} submitted_at={submittedAt} />
-}
-
-export default function ViewStockingRequestPage() {
+  const fromPurchase = params.get("from") === "purchase"
+  const purchaseHref = useWorkspaceTabHref("/jinbankuai/purchase-requests")
+  const rawLine = params.get("line_no")
+  const lineNo = rawLine === null ? null : /^[1-9]\d*$/.test(rawLine) && Number.isSafeInteger(Number(rawLine)) ? Number(rawLine) : 0
+  const valid = applicant?.trim() && applicant.length <= 64 && isStockingTime(submittedAt)
   return (
     <div className="app-content-wide min-w-0">
       <header className="page-header">
         <h1 className="page-title">运营申请-查看</h1>
+        <Link
+          href={fromPurchase ? purchaseHref : STOCKING_REQUESTS}
+          className={`${buttonClassName} border-border bg-card hover:bg-muted min-h-11 border md:min-h-9`}
+        >{fromPurchase ? "返回采购需求" : "返回申请清单"}</Link>
       </header>
       <div className="min-w-0 space-y-5">
-        <Suspense fallback={loadingPanel}><ApplicationFromUrl /></Suspense>
+        {valid && applicant && submittedAt ? (
+          <SubmittedApplication key={`${applicant}:${submittedAt}`} applicant_open_id={applicant} submitted_at={submittedAt} lineNo={lineNo} />
+        ) : (
+          <p role="alert" className="surface-panel text-muted-foreground p-4 text-sm">申请链接不完整，请返回清单重新选择。</p>
+        )}
       </div>
     </div>
   )
+}
+
+export default function ViewStockingRequestPage() {
+  return <Suspense fallback={loadingPanel}><ApplicationFromUrl /></Suspense>
 }

@@ -1,0 +1,24 @@
+.drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: min(100%, 30rem);
+  max-width: 100%;
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: -8px 0 32px color-mix(in oklch, var(--foreground) 9%, transparent);
+}
+.drawer::backdrop {
+  background: color-mix(in oklch, var(--foreground) 28%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .drawer[open] { animation: reveal 200ms ease-out; }
+  .drawer[open]::backdrop { animation: dim 170ms ease-out; }
+}
+@keyframes reveal { from { transform: translateX(100%); } }
+@keyframes dim { from { opacity: 0; } }

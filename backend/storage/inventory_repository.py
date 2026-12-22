@@ -26,7 +26,7 @@ from domain.inventory_template_import import validate_template_document_numbers
 from domain.ni_gendered_costs import split_sizes_by_gender
 from domain.supplier_change_schema import SUPPLIER_CHANGE_TABLE, SUPPLIER_REVIEW_NOTICE_TABLE, SupplierChangeConflict, SupplierNameExists
 from domain.inventory_brands import inventory_brand_filter_aliases, inventory_brand_options
-from domain.gj_brand import CBANNER_MENS_BRAND, EBLAN_BRAND, EBLAN_WOMENS_SUPPLIER_BRAND, SUPPLIER_BRANDS, infer_supplier_brand_from_name
+from domain.gj_brand import CBANNER_MENS_BRAND, EBLAN_BRAND, EBLAN_WOMENS_SUPPLIER_BRAND, infer_supplier_brand_from_name
 from domain import jst_stock_snapshot_schema  # noqa: F401 - register JST stock snapshot tables on METADATA
 from domain import product_goods_schema  # noqa: F401 - register goods table overrides on METADATA
 from domain import product_size_group_mapping_schema  # noqa: F401 - register product size group mappings on METADATA
@@ -3716,6 +3716,7 @@ class InventoryRepository:
         documents = (
             select(
                 record.c.id,
+                *([record.c.raw_payload["brand"].as_string().label("document_brand")] if display_mode == "barcode" else []),
                 case((before_period, inbound_direction - outbound_direction), else_=0).label("beginning_direction"),
                 case((in_period, inbound_direction), else_=0).label("inbound_direction"),
                 case((in_period, outbound_direction), else_=0).label("outbound_direction"),
@@ -3737,7 +3738,8 @@ class InventoryRepository:
             detail = (
                 select(detail.c.product_code, detail.c.product_name, detail.c.color_name,
                        detail.c.color_spec, detail.c.quantity,
-                       *([detail.c.id, detail.c.product_identity_id, detail.c.size_quantities] if display_mode == "barcode" else []))
+                       *([detail.c.id, detail.c.product_identity_id, detail.c.size_quantities,
+                          detail.c.color_barcode, detail.c.extra_fields] if display_mode == "barcode" else []))
                 .where(detail.c.document_id == documents.c.id)
                 .correlate(documents)
                 .offset(0)
@@ -3746,15 +3748,23 @@ class InventoryRepository:
             joined = documents.join(detail, true())
         else:
             joined = documents.join(detail, detail.c.document_id == documents.c.id)
+        barcode_fields = []
+        barcode_keys = ()
         if display_mode == "barcode":
-            from storage.warehouse_inventory_barcodes import expand_stock_sizes
+            from storage.warehouse_inventory_barcodes import (
+                document_columns, document_group_columns, expand_stock_sizes,
+            )
             size_source = select(
                 detail.c.id, detail.c.product_identity_id, detail.c.product_code, detail.c.product_name,
                 detail.c.color_name, detail.c.color_spec, detail.c.size_quantities,
                 func.coalesce(detail.c.quantity, 0).label("quantity"),
+                *document_columns(detail, documents),
                 documents.c.beginning_direction, documents.c.inbound_direction, documents.c.outbound_direction,
             ).select_from(joined).where(detail.c.product_code.ilike(f"%{product_code.strip()}%") if product_code else true())
             detail = expand_stock_sizes(size_source, self.engine.dialect.name, aggregate=True)
+            barcode_fields = document_group_columns(detail, self.engine.dialect.name)
+            barcode_keys = ("product_identity_id", "inventory_size_key", "unallocated",
+                            *(column.name for column in barcode_fields))
             joined = detail
             documents = detail
         extra_groups = [detail.c.product_identity_id, detail.c.inventory_size_key, detail.c.unallocated] if display_mode == "barcode" else []
@@ -3775,7 +3785,7 @@ class InventoryRepository:
                 detail.c.color_name,
                 detail.c.color_spec,
                 *extra_groups,
-                *([func.min(detail.c.id).label("id")] if display_mode == "barcode" else []),
+                *barcode_fields,
                 beginning_qty,
                 inbound_qty,
                 outbound_qty,
@@ -3815,8 +3825,7 @@ class InventoryRepository:
             def stock_rows(cursor):
                 for row in cursor.mappings():
                     item = {key: row[key] for key in (
-                        "id", "product_identity_id", "product_code", "product_name", "color_name", "color_spec",
-                        "inventory_size_key", "unallocated",
+                        "product_code", "product_name", "color_name", "color_spec", *barcode_keys,
                     )}
                     for field in fields:
                         value = Decimal(str(row[field] or 0))
@@ -3853,7 +3862,7 @@ class InventoryRepository:
             return self._format_decimal(Decimal(str(value or "0")))
 
         items = [{
-            **({key: row[key] for key in ("id", "product_identity_id", "inventory_size_key", "unallocated")} if display_mode == "barcode" else {}),
+            **{key: row[key] for key in barcode_keys},
             "product_code": row.get("product_code"),
             "product_name": row.get("product_name"),
             "color_name": row.get("color_name"),

@@ -380,6 +380,23 @@ class JbkBuyerSubmission(Base):
     )
 
 
+class JbkBuyerSubmissionOwner(Base):
+    """单独维护业务负责人和改派版本，缺行时沿用上传人、版本 0。"""
+
+    __tablename__ = "jbk_buyer_submission_owner"
+    draft_uuid: Mapped[str] = mapped_column(
+        String(64), ForeignKey(f"{SCHEMA}.jbk_buyer_submission.draft_uuid"), primary_key=True,
+    )
+    owner_open_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    owner_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    owner_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    __table_args__ = (
+        CheckConstraint("owner_revision > 0 AND btrim(owner_open_id) <> '' AND btrim(owner_name) <> ''",
+                        name="ck_jbk_buyer_submission_owner"),
+        {"schema": SCHEMA},
+    )
+
+
 class JbkBuyerSubmissionSupplier(Base):
     """提报时选中的中台供应商；名称和代码保留当时值。"""
 
@@ -600,6 +617,27 @@ class JbkPickingOperationsMark(Base):
 
     __table_args__ = (
         CheckConstraint("kind IN ('demand', 'exclusive')", name="ck_jbk_picking_operations_kind"),
+        {"schema": SCHEMA},
+    )
+
+
+class JbkPickingMarkState(Base):
+    """同一来源版本、同一人最近一次标记的补充状态。历史标记无行时仍然有效。"""
+
+    __tablename__ = "jbk_picking_mark_state"
+    source_key: Mapped[str] = mapped_column(String(256), primary_key=True)
+    source_revision: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    actor_open_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    platform: Mapped[str | None] = mapped_column(String(32))
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["source_key", "source_revision", "actor_open_id"],
+            [f"{SCHEMA}.jbk_picking_operations_mark.{col}" for col in ("source_key", "source_revision", "actor_open_id")],
+            deferrable=True, initially="DEFERRED", name="fk_jbk_picking_mark_state",
+        ),
+        CheckConstraint("platform IS NULL OR btrim(platform) <> ''", name="ck_jbk_picking_mark_platform"),
         {"schema": SCHEMA},
     )
 

@@ -9,14 +9,13 @@
 """
 
 import sys
-from pathlib import Path
 
 
 from sqlalchemy import inspect  # noqa: E402
 
 from jinbankuai.storage.db import get_engine  # noqa: E402
 from jinbankuai.storage.db import Base  # noqa: E402
-from jinbankuai.storage import models  # noqa: E402,F401  注册模型
+from jinbankuai.storage import models, purchase_demands  # noqa: E402,F401  注册模型
 from jinbankuai.storage.models import SCHEMA  # noqa: E402
 
 

@@ -17,9 +17,13 @@ function RequiredMark() {
   return <span aria-hidden="true" className="text-danger-text ml-0.5">*</span>
 }
 
-export function StockingApplicationInfo({ application }: {
-  application?: Pick<StockingRequestBody, "channel" | "category" | "description">
-}) {
+type ApplicationFields = Pick<StockingRequestBody, "channel" | "category" | "description">
+
+type ApplicationInfoProps =
+  | { application: ApplicationFields; value?: never; onChange?: never }
+  | { application?: never; value: ApplicationFields; onChange: (value: ApplicationFields) => void }
+
+export function StockingApplicationInfo({ application, value, onChange }: ApplicationInfoProps) {
   const headingId = useId()
 
   return (
@@ -35,7 +39,8 @@ export function StockingApplicationInfo({ application }: {
               <select
                 className={selectClass}
                 name={name}
-                defaultValue={application?.[name] ?? ""}
+                value={(application ?? value)[name]}
+                onChange={(event) => onChange?.({ ...value, [name]: event.currentTarget.value })}
                 disabled={!!application}
                 required={!application}
               >
@@ -62,12 +67,14 @@ export function StockingApplicationInfo({ application }: {
             <span className="pt-2">申请说明<RequiredMark /></span>
             <textarea
               name="description"
+              value={value.description}
               required
               maxLength={2000}
               rows={3}
               placeholder="请输入申请说明"
               onChange={(event) => {
                 const field = event.currentTarget
+                onChange({ ...value, description: field.value })
                 field.setCustomValidity(!field.value || field.value.trim() ? "" : "请输入申请说明。")
               }}
               className="border-input placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 w-full min-w-0 resize-y rounded-md border bg-transparent px-3 py-2 text-base outline-none focus-visible:ring-[3px] md:text-sm"

@@ -45,7 +45,7 @@ DEFAULT_SMILEY_FINE_TABLE_ROOT = Path(
     r"\\Hede\运营组资料\1.补单表\2026年精细表\笑脸分析表"
 )
 DEFAULT_NI_IMAGE_ROOT = Path(
-    r"\\192.168.10.229\图片\产品45主图随时更新\45主图\NI图片"
+    r"\\192.168.10.229\图片\产品45主图随时更新\45主图\NI45度图"
 )
 DEFAULT_LEE_COOPER_IMAGE_ROOT = Path(
     r"\\192.168.10.229\图片\产品45主图随时更新\45主图\Lee cooper 45度图"

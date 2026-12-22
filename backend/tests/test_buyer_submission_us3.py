@@ -7,7 +7,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
-from sqlalchemy import Integer, JSON, MetaData, create_engine, select
+from sqlalchemy import Integer, JSON, MetaData, create_engine, event, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -18,7 +18,7 @@ from jinbankuai.storage import buyer_submission as buyer, jinbankuai_repository 
 from jinbankuai.storage.db import get_db
 from jinbankuai.storage.models import (
     JbkBuyerMedia, JbkBuyerSource, JbkBuyerStyleLink, JbkBuyerSubmission,
-    JbkBuyerSubmissionSupplier, SCHEMA,
+    JbkBuyerSubmissionOwner, JbkBuyerSubmissionSupplier, SCHEMA,
 )
 from storage.us3_image_storage import UCloudUS3ImageStorage
 
@@ -73,9 +73,13 @@ def api(monkeypatch, tmp_path):
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False},
         execution_options={"schema_translate_map": {SCHEMA: None}},
     )
+    @event.listens_for(engine, "connect")
+    def register_btrim(connection, _):
+        connection.create_function("btrim", 1, str.strip)
+
     # Only adapt DDL for in-memory SQLite. Keep production mappings unchanged.
     metadata = MetaData()
-    for model in (JbkBuyerSubmission, JbkBuyerSubmissionSupplier, JbkBuyerSource, JbkBuyerStyleLink, JbkBuyerMedia):
+    for model in (JbkBuyerSubmission, JbkBuyerSubmissionOwner, JbkBuyerSubmissionSupplier, JbkBuyerSource, JbkBuyerStyleLink, JbkBuyerMedia):
         table = model.__table__.to_metadata(metadata)
         if "id" in table.c:
             table.c.id.type = Integer()

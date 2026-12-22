@@ -13,7 +13,7 @@ export const PAGE_FEATURES: Record<string, Readonly<Record<string, string>>> = {
   "/jinbankuai/pricing": { edit: "提交定价" },
   "/jinbankuai/qc-registration": { assign: "分配 QC" },
   "/jinbankuai/stocking-requests": { submit: "提交备货申请", view_all: "查看他人备货申请" },
-  "/jinbankuai/purchase-requests": { review: "审核采购需求" },
+  "/jinbankuai/purchase-requests": { create: "Excel 新增采购需求", review: "整单初审采购需求", confirm: "逐行采购确认" },
   "/jinbankuai/flow-settings": { edit: "维护流程负责人" },
   "/jinbankuai/notification-settings": { edit: "维护个人飞书通知" },
   "/products": { ...document, price_export: "物价导出", refresh_images: "刷新图片", copywriting: "生成图片提示词", quality: "查看质检报告", ...logs },

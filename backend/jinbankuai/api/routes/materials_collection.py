@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from jinbankuai.api.routes.auth import _secret, current_user
-from jinbankuai.api.schemas import ApiResponse, PageData, StyleImage
+from jinbankuai.api.schemas import ApiResponse, PageData, StyleImage, SupplierOption
 from jinbankuai.storage import materials_collection as collection
 from jinbankuai.storage import materials_fields as fields
 from jinbankuai.storage.db import get_db
@@ -76,6 +76,7 @@ class MaterialsVersion(BaseModel):
 
 
 class MaterialsCorrection(BaseModel):
+    event_type: Literal["materials_corrected", "materials_factory_changed"] = "materials_corrected"
     request_id: str
     occurred_at: datetime
     actor: dict
@@ -97,12 +98,40 @@ class MaterialsItem(BaseModel):
     revision: int
     can_submit: bool
     can_correct: bool | None = None
+    can_edit_factory: bool = False
+    factory_supplier: SupplierOption | None = None
     can_edit_style_no: bool | None = None
     unavailable_reason: str | None = None
     entered_at: datetime
     completed_at: datetime | None = None
     upload: UploadDetails | None = None
     collection: MaterialsSubmission | None = None
+
+
+class FactoryChangeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    request_id: str = ModelField(pattern=REQUEST_ID_PATTERN)
+    expected_actor_open_id: str = ModelField(min_length=1, max_length=128)
+    expected_revision: int = ModelField(ge=0)
+    expected_factory: str | None = ModelField(max_length=128)
+    expected_supplier_id: str | None = ModelField(max_length=19)
+    supplier_id: str = ModelField(pattern=r"^[1-9][0-9]{0,18}$")
+    supplier_name: str = ModelField(min_length=1, max_length=128)
+    factory_code: str | None = ModelField(max_length=fields.MAX_FIELD_TEXT)
+    reason: str = ModelField(min_length=1, max_length=fields.MAX_REMARK)
+
+
+class FactoryChangeResult(BaseModel):
+    request_id: str
+    permanent_style_id: str
+    node: Literal["资料收集"]
+    event_type: Literal["materials_factory_changed"]
+    status: Literal["active", "passed"]
+    revision: int
+    previous_factory: str | None
+    supplier: SupplierOption
+    occurred_at: datetime
+    replayed: bool
 
 
 class MaterialsPreview(UploadDetails):
@@ -268,6 +297,18 @@ def _commit_submission(db, submitter):
     except OSError as exc:
         db.rollback()
         raise HTTPException(503, "原资料暂不能保存，请稍后核对提交结果") from exc
+
+
+@router.post("/materials-collection/{permanent_style_id}/factory", response_model=ApiResponse[FactoryChangeResult],
+             summary="单独更换本款工厂，保留原资料、工厂货号和审批状态")
+def change_factory(permanent_style_id: IdentityPath, body: FactoryChangeInput, request: Request,
+                   response: Response, db: Session = Depends(get_db)):
+    from jinbankuai.api.routes.jinbankuai import _require_login, _require_write, _workflow_actor
+    user = _require_login(request)
+    _require_write()
+    response.headers["Cache-Control"] = NO_STORE
+    return ApiResponse(data=_commit_submission(db, lambda: collection.change_factory(
+        db, permanent_style_id, actor=_workflow_actor(user), **body.model_dump())))
 
 
 @router.post("/materials-collection/{permanent_style_id}/validate", response_model=ApiResponse[ValidationResult],

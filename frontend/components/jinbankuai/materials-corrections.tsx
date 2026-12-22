@@ -35,7 +35,7 @@ function CorrectionList({ id }: { id: string }) {
       {!items.length && <p className="text-muted-foreground">暂无更正记录。</p>}
       {items.map((entry) => (
         <details key={entry.request_id} className="border-border min-w-0 rounded-md border p-3">
-          <summary className="cursor-pointer [overflow-wrap:anywhere]">{entry.actor.name || entry.actor.id} · {showRecordTime(entry.occurred_at)}</summary>
+          <summary className="cursor-pointer [overflow-wrap:anywhere]">{entry.event_type === "materials_factory_changed" ? "变更工厂" : "更正资料"} · {entry.actor.name || entry.actor.id} · {showRecordTime(entry.occurred_at)}</summary>
           <p className="my-2 whitespace-pre-wrap [overflow-wrap:anywhere]">更正原因 {entry.reason}</p>
           <div className="grid min-w-0 gap-4 lg:grid-cols-2">
             <Version title="更正前" value={entry.before} />
@@ -54,9 +54,10 @@ function CorrectionList({ id }: { id: string }) {
 function Version({ title, value }: { title: string; value: MaterialsVersion }) {
   const variants = value.collection?.variants
   const legacyFields: [string, string | number][] = []
-  for (const [key, label] of [["material", "材质"], ["cost", "含包单价"], ["factory", "工厂"], ["factory_no", "工厂货号"]]) {
+  for (const [key, label] of [["material", "材质"], ["cost", "含包单价"], ["factory", "工厂"], ["factory_code", "工厂代码"], ["factory_no", "工厂货号"]]) {
     const field = value.fields?.[key]
     if (typeof field === "string" || typeof field === "number") legacyFields.push([label, field])
+    else if (key === "factory" && field === null) legacyFields.push([label, "未设置"])
   }
   return (
     <div className="min-w-0 space-y-2">

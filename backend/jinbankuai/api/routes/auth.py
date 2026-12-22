@@ -5,13 +5,15 @@ from dataclasses import dataclass
 
 from fastapi import HTTPException, Request
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from api.page_access import feature_access, page_access, page_view_permission
 from api.routes.auth import user_has_permission
 from jinbankuai.access_catalog import MANAGE, PAGE_FEATURES, PAGE_LABELS, PREFIX, VIEW
 from jinbankuai.config import get_settings
+from jinbankuai.domain.purchase_access import PurchaseAccess, directory_role, purchase_access
 from jinbankuai.storage.db import get_session_factory
-from jinbankuai.storage.models import JbkPerson, JbkStyle, JbkTask
+from jinbankuai.storage.models import JbkPerson, JbkPersonJobTitle, JbkStyle, JbkTask
 
 TEST_PREFIX = "dev_test:"
 _READ = {"GET", "HEAD"}
@@ -23,7 +25,7 @@ _VIEW_ROLE_ACTIONS = {
 }
 _PERSONAL_RESOURCES = {
     "tasks", "buyer-submissions", "stocking-requests", "notification-settings",
-    "workflow-requests", "picking-requests", "archive-requests",
+    "workflow-requests", "picking-requests", "archive-requests", "buyer-owners", "purchase-requests", "buyer-sources",
 }
 _PAGE_BY_RESOURCE = {
     "styles": "styles", "archive-gaps": "materials", "missing": "materials",
@@ -32,6 +34,7 @@ _PAGE_BY_RESOURCE = {
     "materials-collection": "materials",
     "picking-requests": "picking", "buyer-sources": "picking",
     "buyer-style-links": "picking", "selections": "picking", "identity": "picking",
+    "buyer-owners": "buyer-submissions",
     "buyer-assets": "buyer-submissions", "suppliers": "buyer-submissions",
     "pricing-products": "pricing", "qc-registrations": "qc-registration",
     "purchase-orders": "styles", "flow": "flow-settings", "departments": "flow-settings",
@@ -76,6 +79,8 @@ def _can_act(user: dict, page: str, action: str) -> bool:
         return override == "allow"
     if (page, action) in _VIEW_ROLE_ACTIONS:
         return user_has_permission(user, VIEW)
+    if page == "purchase-requests" and action in {"create", "confirm"}:
+        return user_has_permission(user, "system.admin")
     if page == "flow-settings":
         return user_has_permission(user, "system.admin")
     return user_has_permission(user, MANAGE)
@@ -152,11 +157,68 @@ def picking_role(user: dict) -> str | None:
     return None
 
 
+def _directory_access(open_id: str) -> PurchaseAccess:
+    settings = get_settings()
+    denied = PurchaseAccess(open_id, False, False, False, False, False, False)
+    if not open_id.startswith("ou_"):
+        return denied
+    try:
+        with get_session_factory()() as db:
+            contact = db.execute(
+                select(JbkPerson.primary_department_id, JbkPerson.department_ids, JbkPersonJobTitle.job_title)
+                .outerjoin(JbkPersonJobTitle, JbkPersonJobTitle.open_id == JbkPerson.open_id)
+                .where(JbkPerson.open_id == open_id, JbkPerson.status == 1)
+            ).one_or_none()
+    except SQLAlchemyError:
+        raise HTTPException(503, "暂时无法核验采购权限，请稍后重试") from None
+    if not contact:
+        return denied
+    role = directory_role(settings, open_id, *contact)
+    return purchase_access({"open_id": open_id, "_directory_purchase_role": role})
+
+
+def _purchase_permissions(actor: dict) -> PurchaseAccess:
+    user, key = actor["main_user"], actor["open_id"]
+    settings = get_settings()
+    page = "purchase-requests"
+    can_view = _viewer(user, page)
+    stock = _can_act(user, "stocking-requests", "submit")
+    review = _can_act(user, page, "review")
+    # Keep Hede as the sole login. Explicit directory settings narrow the
+    # established grants and designate the product group and the final reviewer.
+    configured = any((
+        settings.jinbankuai_purchase_product_department_id, settings.jinbankuai_stocking_operations_department_ids,
+        settings.jinbankuai_purchase_creator_open_ids, settings.jinbankuai_purchase_reviewer_open_ids,
+        settings.jinbankuai_purchase_confirmer_open_ids, settings.jinbankuai_purchase_reader_open_ids,
+    ))
+    if configured and (stock or can_view):
+        directory = _directory_access(key)
+
+        def permitted(action: str) -> bool:
+            return can_view and feature_access(user, f"{PREFIX}/{page}", action) != "deny"
+
+        can_review = review and directory.review
+        can_confirm = directory.confirm and permitted("confirm")
+        # A denied action cannot implicitly grant access to the team's records.
+        readers = {item.strip() for item in settings.jinbankuai_purchase_reader_open_ids.split(",") if item.strip()}
+        team = can_view and directory.team and (can_review or can_confirm or key in readers)
+        return PurchaseAccess(key, stock and directory.stocking, directory.create and permitted("create"),
+                              can_review, can_confirm, team, directory.writable)
+    confirm = _can_act(user, page, "confirm")
+    return PurchaseAccess(key, stock, _can_act(user, page, "create"), review, confirm, review or confirm,
+                          settings.jinbankuai_write_enabled)
+
+
 def session_access(actor: dict) -> dict:
     """Expose the same action decisions used by the write routes to the workspace."""
     user = actor["main_user"]
     role = picking_role(actor)
+    purchase = purchase_access(actor)
     special = {
+        "stocking-requests:submit": purchase.stocking,
+        "purchase-requests:create": purchase.create,
+        "purchase-requests:review": purchase.review,
+        "purchase-requests:confirm": purchase.confirm,
         "picking:approve": role == "product_group",
         "picking:mark": role == "operations",
         "tasks:view_all": can_view_all_tasks(actor),
@@ -170,6 +232,8 @@ def session_access(actor: dict) -> dict:
             if allowed:
                 granted.append(key)
     return {
+        **({"purchase_access": purchase.public()} if _viewer(user, "purchase-requests") else {}),
+        "can_create_stocking_request": purchase.can_stock,
         "picking_role": role,
         "can_view_all_tasks": bool(actor["open_id"]) and special["tasks:view_all"],
         "can_approve_tasks": _task_scope(user, approval=True) is not None,
@@ -184,9 +248,11 @@ def _route_pages(resource: str, tail: str, method: str) -> tuple[str, ...]:
         if re.fullmatch(r"/[^/]+/image", tail):
             return ("styles", "overdue", "tasks", "materials", "pricing", "qc-registration", "review-conclusions")
         return ("styles",) if tail == "/" else ("styles", "overdue", "tasks")
+    if resource == "suppliers" and method in _READ:
+        return ("buyer-submissions", "materials")
     if resource == "buyer-assets":
         return ("buyer-submissions", "picking", "materials")
-    if resource == "stocking-requests" and tail in {"/detail", "/goods-image", "/goods-image-fallback", "/"}:
+    if resource == "stocking-requests" and method in _READ and tail in {"/detail", "/progress", "/goods-image", "/goods-image-fallback"}:
         return ("stocking-requests", "purchase-requests")
     if resource == "styles" and tail.endswith("/archive"):
         return ("materials",)
@@ -212,9 +278,9 @@ def _write_rule(actor: dict, resource: str, tail: str) -> None:
     if resource == "buyer-sources":
         if tail.endswith("/decide") and picking_role(actor) == "product_group":
             return
-        if tail.endswith("/operations-mark") and picking_role(actor) == "operations":
+        if tail.endswith(("/operations-mark", "/operations-mark/cancel")) and picking_role(actor) == "operations":
             return
-        if tail.endswith(("/decide", "/operations-mark")):
+        if tail.endswith(("/decide", "/operations-mark", "/operations-mark/cancel")):
             raise HTTPException(403, "当前账号没有对应选款权限")
         action = "bind"
     if resource in {"identity", "buyer-style-links"}:
@@ -224,7 +290,10 @@ def _write_rule(actor: dict, resource: str, tail: str) -> None:
     if resource == "review-conclusions":
         action = "approve"
     if resource == "purchase-requests":
-        action = "review"
+        action = {"/": "create", "/confirmations": "confirm"}.get(tail, "review")
+        access = purchase_access(actor)
+        access.check_write(action, actor["open_id"])
+        return
     if resource == "styles":
         if tail.endswith("/owners"):
             page = "flow-settings"
@@ -258,13 +327,19 @@ def require_business_session(request: Request) -> dict:
         permitted = any(_viewer(user, path.rsplit("/", 1)[-1]) for path in PAGE_LABELS)
     else:
         permitted = any(_viewer(user, page) for page in pages)
+    owner_search = resource == "flow" and tail == "/owner-persons" and request.method in _READ and not permitted
+    if owner_search:
+        permitted = _can_act(user, "buyer-submissions", "edit")
+    if resource == "persons" and request.method in _READ and request.query_params.get("open_id"):
+        permitted = permitted or _viewer(user, "purchase-requests") or _viewer(user, "stocking-requests")
     if not permitted:
         raise HTTPException(403, "当前账号没有进板块访问权限")
 
     scoped_activity = resource == "activity-logs" and not _viewer(user, "operation-logs")
     activity_actor_needed = scoped_activity and request.query_params.get("module") in {"buyer", "tasks"}
-    identity_needed = (resource == "session" or request.method not in _READ
-                       or resource in _PERSONAL_RESOURCES or activity_actor_needed)
+    identity_needed = (owner_search or resource == "session" or request.method not in _READ
+                       or resource in _PERSONAL_RESOURCES or activity_actor_needed
+                       or (resource == "materials-collection" and tail.startswith("/requests/")))
     identity = _identity(request, user) if identity_needed else IdentityMatch()
     actor = {
         "main_user": user, "open_id": identity.open_id, "name": user.get("display_name") or user["username"],
@@ -272,6 +347,16 @@ def require_business_session(request: Request) -> dict:
         "identity_provider": identity.provider,
         "restrict_activity_actor": activity_actor_needed,
     }
+    if resource in {"session", "purchase-requests"} or (resource == "stocking-requests" and tail in {"/", "/detail", "/progress"}):
+        actor["_purchase_access"] = _purchase_permissions(actor)
+    if resource == "buyer-owners":
+        actor["can_edit_buyer"] = _can_act(user, "buyer-submissions", "edit")
+    if owner_search:
+        from jinbankuai.storage.buyer_owners import can_assign
+
+        with get_session_factory()() as db:
+            if not can_assign(db, actor):
+                raise HTTPException(403, "当前账号没有负责人改派权限")
     if request.method not in _READ:
         _write_rule(actor, resource, tail)
     request.state.jinbankuai_user = actor
@@ -319,4 +404,4 @@ def require_workflow_event(actor: dict, event_type: str) -> None:
 def can_view_stocking_history(actor: dict, *, allow_purchase_review: bool = False) -> bool:
     user = actor["main_user"]
     return (_can_act(user, "stocking-requests", "view_all")
-            or (allow_purchase_review and _viewer(user, "purchase-requests")))
+            or (allow_purchase_review and purchase_access(actor).team))

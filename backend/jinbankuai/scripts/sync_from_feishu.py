@@ -15,7 +15,6 @@
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from pathlib import Path
 
 
 import httpx  # noqa: E402
@@ -29,10 +28,12 @@ from jinbankuai.domain.flow import (  # noqa: E402
     normalize_node,
 )
 from jinbankuai.scripts.sync_contacts import token as contacts_token  # noqa: E402
-from jinbankuai.storage.available_stock import STOCK_NODE, legacy_stock_completed_styles, lock_legacy_stock_sync  # noqa: E402
+from jinbankuai.storage.available_stock import legacy_stock_completed_styles, lock_legacy_stock_sync  # noqa: E402
 from jinbankuai.storage.db import get_session_factory  # noqa: E402
 from jinbankuai.storage.legacy_photography import preserve_on_feishu_sync, states_from_directory  # noqa: E402
-from jinbankuai.storage.models import JbkPerson, JbkStyle, JbkTask  # noqa: E402
+from jinbankuai.storage.models import (  # noqa: E402
+    JbkBuyerStyleLink, JbkBuyerSubmission, JbkPerson, JbkStyle, JbkTask, JbkWorkflowNode,
+)
 
 FEISHU = "https://open.feishu.cn/open-apis"
 
@@ -181,6 +182,37 @@ def contact_user(client: httpx.Client, tk: str, user_id: str, id_type: str) -> d
     return payload["data"]["user"]
 
 
+def sync_style_parties(db, proposed, *, dry=False):
+    """同步有变化的买手和工厂。先按款加锁再读改派/换厂记录，防止并发写回旧值。"""
+    if not proposed:
+        return
+    style_ids = list(proposed)
+    stmt = select(JbkStyle).where(JbkStyle.id.in_(style_ids)).order_by(JbkStyle.id)
+    if not dry:
+        stmt = stmt.with_for_update()
+    rows = db.scalars(stmt.execution_options(populate_existing=True)).all()
+    # 手工提报的负责人属于提报本身，确认选款时已写到款上。自动来源继续按原规则同步。
+    manual_ids = set(db.scalars(
+        select(JbkStyle.id).join(JbkBuyerStyleLink, JbkBuyerStyleLink.permanent_style_id == JbkStyle.permanent_style_id)
+        .join(JbkBuyerSubmission, JbkBuyerSubmission.source_key == JbkBuyerStyleLink.source_key)
+        .where(JbkStyle.id.in_(style_ids), JbkBuyerSubmission.state == "submitted",
+               JbkBuyerSubmission.source_key == "manual:" + JbkBuyerSubmission.draft_uuid,
+               JbkBuyerSubmission.permanent_style_id == JbkStyle.permanent_style_id)
+    ))
+    changed_ids = set(db.scalars(select(JbkWorkflowNode.style_id).where(
+        JbkWorkflowNode.style_id.in_(style_ids), JbkWorkflowNode.node == "资料收集",
+        JbkWorkflowNode.data["factory_supplier"]["id"].astext.is_not(None),
+    )))
+    for row in rows:
+        number, buyer, factory = proposed[row.id]
+        if row.style_no != number:
+            continue
+        if row.id not in manual_ids:
+            row.buyer = buyer
+        if row.id not in changed_ids:
+            row.factory = factory
+
+
 def main() -> int:
     dry = "--dry" in sys.argv
     owners_only = "--task-owners-only" in sys.argv
@@ -205,6 +237,7 @@ def main() -> int:
         stock_completed = legacy_stock_completed_styles(db)
         photo_states = states_from_directory(db)
         exist_styles = {x.style_no: x for x in db.execute(select(JbkStyle)).scalars().all()}
+        party_updates = {}
         created_s = updated_s = skipped_s = preserved_stock = preserved_photo = 0
 
         for rec in styles:
@@ -246,19 +279,22 @@ def main() -> int:
             if style_no in exist_styles:
                 obj = exist_styles[style_no]
                 # 用户 2026-11-10 口径：款在两边都有时，飞书状态覆盖全流程。
-                # 库存已确认的同一终点保留本地结论，飞书明确取消或改回其它节点仍生效。
-                preserve_stock = (
-                    style_no in stock_completed and node == STOCK_NODE and status in ("进行中", "已完成")
-                )
+                # 已核验的入库结论优先于旧主档未更新的进度，明确取消仍生效。
+                preserve_stock = style_no in stock_completed and status in ("进行中", "待启动", "已完成")
                 preserved_stock += preserve_stock
                 protected = not s.jinbankuai_feishu_wins and obj.local_updated_at is not None
-                preserve_photo = (not protected and obj.id in photo_states and
+                preserve_photo = (not protected and not preserve_stock and obj.id in photo_states and
                                   preserve_on_feishu_sync(obj, photo_states[obj.id], node=node, status=status, entered_at=enter_t))
                 preserved_photo += preserve_photo
                 if style_no in stock_completed and not preserve_stock and not protected:
                     # 撤销当前本地结论，保留原库存核验日志作历史依据。
                     obj.local_updated_at = None
                     stock_completed.discard(style_no)
+                buyer, factory = payload.pop("buyer"), payload.pop("factory")
+                if (obj.buyer, obj.factory) != (buyer, factory):
+                    party_updates[obj.id] = (style_no, buyer, factory)
+                else:
+                    party_updates.pop(obj.id, None)
                 for k, v in payload.items():
                     if k in FLOW_FIELDS and (obj.workflow_version == 2 or protected or preserve_stock or preserve_photo):
                         continue
@@ -274,6 +310,7 @@ def main() -> int:
                 db.add(JbkStyle(style_no=style_no, permanent_style_id=str(uuid4()), workflow_version=1, **payload))
                 created_s += 1
 
+        sync_style_parties(db, party_updates, dry=dry)
         if not dry:
             db.flush()
 

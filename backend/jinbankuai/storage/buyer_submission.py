@@ -2,7 +2,7 @@
 
 用户 2026-11-13 定的边界：
   - 草稿只落 jbk_buyer_submission，不进待选款、不算同意、不推进主流程
-  - 买手身份只认服务端 session，前端传的名字/ID 一律不用
+  - 上传人和提交人只认服务端 session，提报后的负责人单独授权改派
   - 提交成功才生成一条 jbk_buyer_source，走原有的核对/同意/建档链路
   - 同一 request_id 重复提交只产出一条来源，不重复发布
 
@@ -30,6 +30,7 @@ from jinbankuai.storage.models import (
     JbkBuyerSource,
     JbkBuyerStyleLink,
     JbkBuyerSubmission,
+    JbkBuyerSubmissionOwner,
     JbkBuyerSubmissionSupplier,
 )
 from jinbankuai.storage.style_images import image_mime
@@ -213,7 +214,19 @@ def _resolve_media(
     return files, None
 
 
-def _view(row: JbkBuyerSubmission) -> dict:
+def submitted_owner(row: JbkBuyerSubmission, assignment: JbkBuyerSubmissionOwner | None) -> dict:
+    """历史提报没有改派字段时，仍归原上传人。"""
+    if assignment is not None:
+        return {"open_id": assignment.owner_open_id, "name": assignment.owner_name}
+    return {"open_id": row.created_open_id, "name": row.created_name}
+
+
+def _submitted_view(db: Session, row: JbkBuyerSubmission) -> dict:
+    assignment = db.get(JbkBuyerSubmissionOwner, row.draft_uuid) if row.state == "submitted" else None
+    return _view(row, assignment)
+
+
+def _view(row: JbkBuyerSubmission, assignment: JbkBuyerSubmissionOwner | None = None) -> dict:
     return {
         "draft_uuid": row.draft_uuid,
         "title": row.title,
@@ -230,6 +243,8 @@ def _view(row: JbkBuyerSubmission) -> dict:
         "media_count": len(row.media_sha256 or []),
         "revision": row.revision,
         "state": row.state,
+        "owner": submitted_owner(row, assignment) if row.state == "submitted" else None,
+        "owner_revision": assignment.owner_revision if assignment else 0,
         "created_by": {
             "open_id": row.created_open_id,
             "name": row.created_name,
@@ -390,7 +405,7 @@ def get_draft(db: Session, draft_uuid: str) -> dict | None:
     row = db.execute(
         select(JbkBuyerSubmission).where(JbkBuyerSubmission.draft_uuid == draft_uuid)
     ).scalar_one_or_none()
-    return _view(row) if row else None
+    return _submitted_view(db, row) if row else None
 
 
 def list_drafts(
@@ -414,11 +429,12 @@ def list_drafts(
         stmt = stmt.where(JbkBuyerSubmission.state == state)
     total = db.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
     rows = db.execute(
-        stmt.order_by(JbkBuyerSubmission.updated_at.desc(), JbkBuyerSubmission.id.desc())
+        stmt.add_columns(JbkBuyerSubmissionOwner).outerjoin(JbkBuyerSubmissionOwner)
+        .order_by(JbkBuyerSubmission.updated_at.desc(), JbkBuyerSubmission.id.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
-    ).scalars().all()
-    return [_view(r) for r in rows], total
+    ).all()
+    return [_view(row, assignment) for row, assignment in rows], total
 
 
 def delete_draft(
@@ -553,7 +569,7 @@ def revise_submitted(
 
     db.commit()
     db.refresh(row)
-    return {"reason": None, "draft": _view(row)}
+    return {"reason": None, "draft": _submitted_view(db, row)}
 
 
 EVENT_ID_MAX = 64
@@ -604,8 +620,7 @@ def submit_draft(
 ) -> dict:
     """提交草稿 → 生成一条手动来源，进现有待选款。
 
-    只改状态、建来源，不动流程节点、不分配永久身份号
-    （身份号沿用现有建档时才绑定的规则）。
+    建来源并分配永久身份号。负责人默认取草稿上传人，实际提交人另记，选款结论由商品组办理。
     """
     row = db.execute(
         select(JbkBuyerSubmission).where(JbkBuyerSubmission.draft_uuid == draft_uuid).with_for_update()
@@ -615,9 +630,9 @@ def submit_draft(
 
     # 同一个 request_id 已经提交过：直接回读，不重复发布
     if row.request_id and row.request_id == request_id and row.state == "submitted":
-        return {"reason": None, "draft": _view(row), "idempotent": True}
+        return {"reason": None, "draft": _submitted_view(db, row), "idempotent": True}
     if row.state == "submitted":
-        return {"reason": "already_submitted", "draft": _view(row)}
+        return {"reason": "already_submitted", "draft": _submitted_view(db, row)}
     if row.revision != expected_revision:
         return {"reason": "revision_conflict", "current": row.revision}
 
@@ -703,7 +718,7 @@ def submit_draft(
             return {"reason": "request_conflict", "draft_uuid": other.draft_uuid}
         return {"reason": "request_conflict"}
     db.refresh(row)
-    return {"reason": None, "draft": _view(row), "idempotent": False}
+    return {"reason": None, "draft": _submitted_view(db, row), "idempotent": False}
 
 
 def get_submit_result(db: Session, *, request_id: str) -> dict | None:
@@ -713,4 +728,4 @@ def get_submit_result(db: Session, *, request_id: str) -> dict | None:
     ).scalar_one_or_none()
     if row is None:
         return None
-    return _view(row)
+    return _submitted_view(db, row)

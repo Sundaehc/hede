@@ -66,10 +66,12 @@ describe("SidebarNav management groups", () => {
     mockAuth.hasPermission.mockImplementation((p) => p === "product.view" || p === "jinbankuai.view")
     render(<SidebarNav />)
     const input = screen.getByRole("textbox", { name: "搜索菜单" })
-    for (const hidden of ["系统管理", "用户管理", "运营备货申请", "采购需求"]) {
+    for (const hidden of ["系统管理", "用户管理", "采购需求"]) {
       fireEvent.change(input, { target: { value: hidden } })
       expect(screen.getByText("没有匹配的菜单")).toBeVisible()
     }
+    fireEvent.change(input, { target: { value: "备货申请" } })
+    expect(screen.getByRole("link", { name: "运营备货申请" })).toHaveAttribute("href", "/jinbankuai/stocking-requests")
     fireEvent.change(input, { target: { value: " 进 qc " } })
     const link = screen.getByRole("link", { name: "登记QC" })
     const visit = vi.fn((event: Event) => event.preventDefault())
@@ -92,7 +94,8 @@ describe("SidebarNav management groups", () => {
     fireEvent.click(screen.getByRole("button", { name: "进" }))
     const menu = within(screen.getByRole("dialog", { name: "进" }))
     expect(menu.getByRole("link", { name: "买手提报" })).toHaveAttribute("href", "/jinbankuai/buyer-submissions")
-    expect(menu.queryByRole("link", { name: "采购需求" })).not.toBeInTheDocument()
+    expect(menu.getByRole("link", { name: "运营备货申请" })).toHaveAttribute("href", "/jinbankuai/stocking-requests")
+    expect(menu.getByRole("link", { name: "采购需求" })).toHaveAttribute("href", "/jinbankuai/purchase-requests")
     await userEvent.setup().keyboard("{Escape}")
     fireEvent.click(screen.getByRole("button", { name: "展开侧栏" }))
     expect(screen.getByRole("complementary")).toHaveAttribute("data-compact", "false")
@@ -168,6 +171,8 @@ describe("SidebarNav management groups", () => {
     const menu = within(screen.getByRole("dialog", { name: "主菜单" }))
     await user.click(menu.getByRole("button", { name: "进" }))
     expect(menu.getByRole("link", { name: "商品进度" })).toHaveAttribute("href", "/jinbankuai/styles")
+    expect(menu.getByRole("link", { name: "运营备货申请" })).toBeVisible()
+    expect(menu.queryByRole("link", { name: "采购需求" })).not.toBeInTheDocument()
     expect(menu.queryByRole("link", { name: "流程设置" })).not.toBeInTheDocument()
     await user.click(menu.getByRole("button", { name: "其他管理" }))
     expect(menu.queryByRole("button", { name: "系统管理" })).not.toBeInTheDocument()
@@ -189,10 +194,10 @@ describe("SidebarNav management groups", () => {
     mockAuth.hasPermission.mockReturnValue(false)
     render(<SidebarNav />)
     const group = within(screen.getByRole("heading", { name: /^进$/ }).parentElement!)
-    for (const name of ["商品进度", "我的待办", "买手提报", "待选款", "进板块统计"]) {
+    for (const name of ["商品进度", "我的待办", "买手提报", "待选款", "运营备货申请", "进板块统计"]) {
       expect(group.getByRole("link", { name })).toBeVisible()
     }
-    for (const name of ["定价", "采购需求", "流程设置", "操作日志", "运营备货申请"]) {
+    for (const name of ["定价", "采购需求", "流程设置", "操作日志"]) {
       expect(group.queryByRole("link", { name })).not.toBeInTheDocument()
     }
   })
@@ -210,13 +215,23 @@ describe("SidebarNav management groups", () => {
     expect(new Set(icons).size).toBe(links.length)
   })
 
-  it("hides stocking requests and purchase demand from the 进 sidebar", () => {
+  it("shows both 进 request pages to authorized users", () => {
     showAllSections()
+    const group = within(screen.getByRole("heading", { name: /^进$/ }).parentElement!)
+    expect(group.getByRole("link", { name: "运营备货申请" })).toHaveAttribute("href", "/jinbankuai/stocking-requests")
+    expect(group.getByRole("link", { name: "采购需求" })).toHaveAttribute("href", "/jinbankuai/purchase-requests")
+  })
 
-    const group = screen.getByRole("heading", { name: /^进$/ }).parentElement!
-    expect(within(group).getByRole("link", { name: "商品进度" })).toBeInTheDocument()
-    expect(within(group).queryByRole("link", { name: "运营备货申请" })).not.toBeInTheDocument()
-    expect(within(group).queryByRole("link", { name: "采购需求" })).not.toBeInTheDocument()
+  it("respects individual page grants and denials for 进 requests", () => {
+    const user = { role_code: "custom", department_code: "商品部", page_access: {
+      "/jinbankuai/stocking-requests": "deny", "/jinbankuai/purchase-requests": "allow",
+    } }
+    mockAuth.user = user
+    mockAuth.hasPermission.mockReturnValue(false)
+    navigation.pathname = "/jinbankuai/purchase-requests/view"
+    render(<SidebarNav />)
+    expect(screen.queryByRole("link", { name: "运营备货申请" })).not.toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "采购需求" })).toHaveAttribute("aria-current", "page")
   })
 
   it("uses the replenishment page permission for the brand rules entry", () => {

@@ -6,7 +6,6 @@ import { usePathname } from "next/navigation"
 import { Accordion, Dialog, Popover } from "radix-ui"
 import { cn } from "@/lib/utils"
 import { listProductGoods } from "@/lib/api"
-import { STOCKING_REQUESTS } from "@/lib/jinbankuai/workspace-pages"
 import { getVisibleNavigation, isPageAccessDenied } from "@/lib/navigation"
 import { useAuth } from "@/components/auth/auth-provider"
 import { UserAvatar } from "@/components/auth/user-avatar"
@@ -15,11 +14,6 @@ import {
   Box, ChevronDown, ChevronsDownUp, ChevronsUpDown, LogOut, Menu,
   PanelLeftClose, PanelLeftOpen, Search, SearchX, Settings, X,
 } from "lucide-react"
-
-const HIDDEN_SIDEBAR_PATHS = new Set([
-  STOCKING_REQUESTS,
-  "/jinbankuai/purchase-requests",
-])
 
 let productGoodsPrefetchStarted = false
 
@@ -227,11 +221,6 @@ function SidebarContent({ compact = false, onCompactChange, onNavigate }: {
   const userName = user?.display_name || user?.username || "未登录用户"
   const userInitial = userName.trim().slice(0, 1).toUpperCase() || "U"
   const visibleGroups = getVisibleNavigation(user, hasPermission)
-    .map((group) => ({
-      ...group,
-      items: group.items.filter((item) => !HIDDEN_SIDEBAR_PATHS.has(item.href)),
-    }))
-    .filter((group) => group.items.length > 0)
 
   const activeSection = visibleGroups.find((group) =>
     group.items.some(({ href }) => pathname === href || pathname.startsWith(href + "/"))

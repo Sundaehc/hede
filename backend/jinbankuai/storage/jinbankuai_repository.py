@@ -11,7 +11,7 @@ import uuid
 from urllib.parse import quote
 from uuid import uuid4
 
-from sqlalchemy import and_, case, cast, delete, false, func, literal, or_, select, text
+from sqlalchemy import and_, case, cast, delete, false, func, literal, or_, select, text, tuple_
 from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.orm import Session
@@ -45,9 +45,10 @@ from jinbankuai.domain.flow import (
     steps_of,
     task_business,
 )
+from jinbankuai.domain.picking_platform import picking_platform, platform_options
 from jinbankuai.storage import archive_observation, buyer_submission, contact_directory, meeting_workflow, purchase_snapshot, style_images
 from jinbankuai.storage import task_open
-from jinbankuai.storage.available_stock import STOCK_ACTOR, STOCK_NODE, STOCK_SOURCE
+from jinbankuai.storage.available_stock import LISTING_ACTORS, STOCK_NODE, STOCK_SOURCE
 from jinbankuai.storage.legacy_photography import LEGACY_MARKER, PHOTO, PHOTO_SOURCE, VISUAL, VISUAL_SOURCE, directory_entered_at
 from jinbankuai.storage.models import (
     JbkArchiveRequest,
@@ -65,6 +66,7 @@ from jinbankuai.storage.models import (
     JbkPerson,
     JbkPersonJobTitle,
     JbkPickingDecision,
+    JbkPickingMarkState,
     JbkPickingOperationsMark,
     JbkPickingRequest,
     JbkPurchaseOrder,
@@ -1116,6 +1118,7 @@ def build_timeline(db: Session, style: JbkStyle, *, node_states=None, workflow_n
     # 没有对应待办的历史款（比如飞书直接同步过来的）不然永远是「待补充」
     log_operator: dict[str, str] = {}
     stock_completion = None
+    legacy_closed = style.workflow_version == 1 and style.flow_status == "已完成" and style.current_node == STOCK_NODE
     legacy_photo = {}
     if style.workflow_version == 1:
         legacy_photo = {
@@ -1128,10 +1131,8 @@ def build_timeline(db: Session, style: JbkStyle, *, node_states=None, workflow_n
         if lg.source in (PHOTO_SAMPLE_SOURCE, PHOTO_SOURCE, VISUAL_SOURCE):
             # 系统首次识别是完成依据，不能当成节点进入时间或人工负责人。
             continue
-        if style.workflow_version == 1 and lg.source == STOCK_SOURCE:
-            if (style.current_node == STOCK_NODE and style.flow_status == "已完成"
-                    and lg.change_time == style.local_updated_at
-                    and lg.from_node == lg.to_node == STOCK_NODE):
+        if style.workflow_version == 1 and lg.source in LISTING_ACTORS:
+            if legacy_closed and lg.change_time == style.local_updated_at and lg.to_node == STOCK_NODE:
                 stock_completion = lg
             # 库存观察是完成时间，不是进入本节点的时间。
             continue
@@ -1267,7 +1268,8 @@ def build_timeline(db: Session, style: JbkStyle, *, node_states=None, workflow_n
 
         if stock_done:
             enter = style.node_enter_time or passed.get(n.name)
-            status, done_source = "done", "inventory_available"
+            status = "done"
+            done_source = "inventory_available" if stock_completion.source == STOCK_SOURCE else stock_completion.source
         elif observed_branch is not None:
             enter = directory_entered_at(observed_branch)
             if observed_branch.status == "passed":
@@ -1362,6 +1364,9 @@ def build_timeline(db: Session, style: JbkStyle, *, node_states=None, workflow_n
             done_source = None
             enter = style.node_enter_time if status == "current" else None
 
+        if legacy_closed and status == "current":
+            status, done_source, enter = "pending", None, None
+
         leave = None
         days = None
         hours = None
@@ -1409,7 +1414,7 @@ def build_timeline(db: Session, style: JbkStyle, *, node_states=None, workflow_n
                         lg.change_time
                         for lg in logs
                         if lg.to_node and normalize_node(lg.to_node) == n.name
-                        and not (style.workflow_version == 1 and lg.source == STOCK_SOURCE)
+                        and not (style.workflow_version == 1 and lg.source in LISTING_ACTORS)
                     ]
                     end = max(own) if own else enter
             else:
@@ -1473,7 +1478,7 @@ def build_timeline(db: Session, style: JbkStyle, *, node_states=None, workflow_n
                 "kind": n.kind,
                 "status": status,
                 "done_source": done_source,
-                "actor": STOCK_ACTOR if stock_done else observed_branch.actor if observed_branch else None,
+                "actor": LISTING_ACTORS[stock_completion.source] if stock_done else observed_branch.actor if observed_branch else None,
                 # 只有一个动作的环节，实际完成账号就是那个动作的操作人
                 "operator": (
                     stock_completion.operator if stock_done else
@@ -1682,7 +1687,9 @@ def task_view_subquery(view: str | None = None, base_node_no: str | None = None)
         ),
     )
 
-    legacy_started = and_(started, JbkTask.node.in_(list(NODE_BY_NAME)), ~func.coalesce(and_(
+    legacy_closed = func.coalesce(and_(JbkStyle.workflow_version == 1, JbkStyle.flow_status == "已完成",
+                                       JbkStyle.current_node == STOCK_NODE), False)
+    legacy_started = and_(started, ~legacy_closed, JbkTask.node.in_(list(NODE_BY_NAME)), ~func.coalesce(and_(
         JbkWorkflowNode.status == "passed", JbkWorkflowNode.data.has_key(LEGACY_MARKER),
     ), False))
     # 拆分停用的小步骤即使仍有sys:v2历史任务，也不能成为新大环节的可办行。
@@ -1709,9 +1716,9 @@ def task_view_subquery(view: str | None = None, base_node_no: str | None = None)
     # 明确未通过只开放审版整改，不在待办里放出后续可办状态。
     started = and_(started, or_(JbkStyle.flow_status != "阻塞", JbkTask.node.in_(("资料收集", ORDER_APPROVAL, "三方审版"))))
     historical_review = case(
-        (and_(JbkStyle.workflow_version == 1, JbkStyle.flow_status == "已完成", JbkTask.node == "定价",
+        (and_(~legacy_closed, JbkStyle.workflow_version == 1, JbkStyle.flow_status == "已完成", JbkTask.node == "定价",
               JbkTask.status.in_(TASK_OPEN_STATUS)), "pricing"),
-        (and_(JbkStyle.workflow_version == 1, JbkStyle.flow_status.is_distinct_from("已取消"),
+        (and_(~legacy_closed, JbkStyle.workflow_version == 1, JbkStyle.flow_status.is_distinct_from("已取消"),
               JbkTask.node.in_(LEGACY_FITTING_LABELS), JbkTask.status.in_(TASK_OPEN_STATUS)), "fitting"),
         else_=None,
     )
@@ -1734,7 +1741,7 @@ def task_view_subquery(view: str | None = None, base_node_no: str | None = None)
         JbkStyle.workflow_version == 2,
         and_(JbkTask.node == VISUAL, JbkWorkflowNode.data.has_key(LEGACY_MARKER)),
     )
-    enter_at = case((historical_review.is_not(None), None),
+    enter_at = case((or_(legacy_closed, historical_review.is_not(None)), None),
                     (owns_clock, JbkWorkflowNode.clock_started_at), else_=enter_at)
     stay_hours = func.floor(
         func.extract("epoch", func.now() - enter_at) / Decimal(3600)
@@ -2192,6 +2199,8 @@ def complete_task(db: Session, task_id: int, result: str, remark: str, operator:
     if task.node in RETIRED_TASK_NODE_NOS:
         raise TaskCompletionConflict("旧环节任务仅供查看，请使用当前环节待办办理")
     node = normalize_node(task.node) or task.node
+    if style is not None and style.workflow_version == 1 and style.flow_status == "已完成" and style.current_node == STOCK_NODE:
+        raise TaskCompletionConflict("历史款已入库上架结案，原任务仅供查看")
     if style is not None and task_open.is_historical_pricing_review(
         style.flow_status, style.workflow_version, node, task.status,
     ):
@@ -2603,6 +2612,7 @@ def _cover_map(db: Session, keys: list[str]) -> dict[str, dict]:
 def list_buyer_sources(
     db: Session,
     *,
+    include_operations: bool = False,
     status: str | None = None,
     active: bool | None = None,
     selection_status: str = "all",
@@ -2642,6 +2652,7 @@ def list_buyer_sources(
     decisions = _decision_map(db, [s.source_key for s in rows])
     covers = _cover_map(db, [s.source_key for s in rows])
     factories = buyer_submission.source_suppliers(db, [s.source_key for s in rows])
+    marks = _operations_summary_map(db, rows) if include_operations else {}
     items = [
         {
             "source_key": s.source_key,
@@ -2658,6 +2669,7 @@ def list_buyer_sources(
             "permanent_style_id": links.get(s.source_key),
             "decision": decisions.get(s.source_key),
             "cover_media": covers.get(s.source_key),
+            "operations_marks": marks.get((s.source_key, s.source_revision), []) if include_operations else None,
         }
         for s in rows
     ]
@@ -2827,7 +2839,9 @@ def build_archive_prefill(db: Session, *, source_key: str) -> dict | None:
     }
 
 
-def get_buyer_source(db: Session, source_record_uuid: str, *, include_operations: bool = False) -> dict | None:
+def get_buyer_source(
+    db: Session, source_record_uuid: str, *, include_operations: bool = False, actor_open_id: str | None = None,
+) -> dict | None:
     source = db.execute(
         select(JbkBuyerSource).where(JbkBuyerSource.source_record_uuid == source_record_uuid)
     ).scalar_one_or_none()
@@ -2841,6 +2855,11 @@ def get_buyer_source(db: Session, source_record_uuid: str, *, include_operations
     link = db.execute(
         select(JbkBuyerStyleLink).where(JbkBuyerStyleLink.source_key == source.source_key)
     ).scalar_one_or_none()
+    operations = own_cancelled_at = own_platform = options = None
+    if include_operations:
+        operations, own_cancelled_at, own_platform = _operations_marks(db, source, actor_open_id)
+        if actor_open_id and not own_platform:
+            options = platform_options(get_settings().jinbankuai_picking_platform_departments)
     return {
         "source_key": source.source_key,
         "source_record_uuid": source.source_record_uuid,
@@ -2856,7 +2875,10 @@ def get_buyer_source(db: Session, source_record_uuid: str, *, include_operations
         "media_count": source.media_count,
         "permanent_style_id": link.permanent_style_id if link else None,
         "decision": get_picking_decision(db, source.source_key),
-        "operations_marks": _operations_marks(db, source) if include_operations else None,
+        "operations_marks": operations,
+        "own_mark_cancelled_at": own_cancelled_at,
+        "own_platform": own_platform,
+        "platform_options": options,
         "media": [
             {
                 "sha256": m.sha256,
@@ -2997,9 +3019,49 @@ def _picking_decision_for_revision(db: Session, source: JbkBuyerSource) -> JbkPi
     ))
 
 
-def _operations_mark_dict(mark: JbkPickingOperationsMark) -> dict:
+def _mark_platforms(db: Session, open_ids: set[str]) -> dict[str, str | None]:
+    if not open_ids:
+        return {}
+    overrides = get_settings().jinbankuai_picking_platform_departments
+    rows = db.execute(select(JbkPerson.open_id, JbkPerson.primary_department_id, JbkDepartment.name).outerjoin(
+        JbkDepartment, JbkDepartment.open_department_id == JbkPerson.primary_department_id,
+    ).where(JbkPerson.status == 1, JbkPerson.open_id.in_(open_ids)))
+    return {actor: picking_platform(department, dept_id, overrides) for actor, dept_id, department in rows}
+
+
+def _mark_rows(*columns):
+    # 旧标记无状态行仍有效。旧程序改写了标记后，过期状态不能隐藏或错误归属新标记。
+    mark, state = JbkPickingOperationsMark, JbkPickingMarkState
+    return select(*columns).select_from(mark).outerjoin(state, and_(
+        mark.source_key == state.source_key, mark.source_revision == state.source_revision,
+        mark.actor_open_id == state.actor_open_id, mark.confirmed_at == state.confirmed_at,
+    ))
+
+
+def _operations_summary_map(db: Session, sources: list[JbkBuyerSource]) -> dict[tuple[str, int], list[dict]]:
+    """一次读取当前页各来源当前版的有效标记。卡片不返回飞书 ID、备注或撤销明细。"""
+    if not sources:
+        return {}
+    mark, state = JbkPickingOperationsMark, JbkPickingMarkState
+    rows = db.execute(_mark_rows(
+        mark.source_key, mark.source_revision, mark.actor_open_id, mark.actor_name, mark.kind, state.platform,
+    ).where(
+        tuple_(mark.source_key, mark.source_revision).in_([(s.source_key, s.source_revision) for s in sources]),
+        state.cancelled_at.is_(None),
+    ).order_by(mark.confirmed_at, mark.actor_open_id)).all()
+    fallback = _mark_platforms(db, {m.actor_open_id for m in rows if not m.platform})
+    result: dict[tuple[str, int], list[dict]] = {}
+    for row in rows:
+        result.setdefault((row.source_key, row.source_revision), []).append({
+            "actor_name": row.actor_name, "kind": row.kind, "platform": row.platform or fallback.get(row.actor_open_id),
+        })
+    return result
+
+
+def _operations_mark_dict(mark: JbkPickingOperationsMark, platform: str | None) -> dict:
     return {
         "kind": mark.kind,
+        "platform": platform,
         "remark": mark.remark,
         "actor_open_id": mark.actor_open_id,
         "actor_name": mark.actor_name,
@@ -3007,12 +3069,30 @@ def _operations_mark_dict(mark: JbkPickingOperationsMark) -> dict:
     }
 
 
-def _operations_marks(db: Session, source: JbkBuyerSource) -> list[dict]:
-    marks = db.scalars(select(JbkPickingOperationsMark).where(
-        JbkPickingOperationsMark.source_key == source.source_key,
-        JbkPickingOperationsMark.source_revision == source.source_revision,
-    ).order_by(JbkPickingOperationsMark.confirmed_at, JbkPickingOperationsMark.actor_open_id))
-    return [_operations_mark_dict(mark) for mark in marks]
+def _operations_marks(
+    db: Session, source: JbkBuyerSource, actor_open_id: str | None,
+) -> tuple[list[dict], datetime | None, str | None]:
+    mark, state = JbkPickingOperationsMark, JbkPickingMarkState
+    rows = db.execute(_mark_rows(mark, state.platform, state.cancelled_at).where(
+        mark.source_key == source.source_key,
+        mark.source_revision == source.source_revision,
+        or_(state.cancelled_at.is_(None), mark.actor_open_id == actor_open_id),
+    ).order_by(mark.confirmed_at, mark.actor_open_id)).all()
+    actors = {m.actor_open_id for m, platform, cancelled_at in rows if not platform and not cancelled_at}
+    if actor_open_id:
+        actors.add(actor_open_id)
+    fallback = _mark_platforms(db, actors)
+    active = [_operations_mark_dict(m, platform or fallback.get(m.actor_open_id))
+              for m, platform, cancelled_at in rows if cancelled_at is None]
+    own_cancelled_at = next((at for m, _, at in rows if m.actor_open_id == actor_open_id), None)
+    return active, own_cancelled_at, fallback.get(actor_open_id)
+
+
+def _cancelled_receipt(source: JbkBuyerSource, state: JbkPickingMarkState) -> dict:
+    return {
+        "cancelled": True, "source_record_uuid": source.source_record_uuid,
+        "source_revision": source.source_revision, "cancelled_at": state.cancelled_at,
+    }
 
 
 def save_picking_operations_mark(
@@ -3021,11 +3101,18 @@ def save_picking_operations_mark(
     *,
     expected_revision: int,
     expected_confirmed_at: datetime | None,
-    kind: str,
-    remark: str | None,
     actor_open_id: str,
     actor_name: str,
+    kind: str | None = None,
+    remark: str | None = None,
+    platform: str | None = None,
+    expected_actor_open_id: str | None = None,
+    expected_cancelled_at: datetime | None = None,
+    cancel: bool = False,
 ) -> dict:
+    # 前端传入的账号只用于核对会话。始终由会话与当前来源版本定位本人的行。
+    if (cancel or expected_actor_open_id is not None) and expected_actor_open_id != actor_open_id:
+        return {"reason": "actor_changed"}
     source = db.scalar(select(JbkBuyerSource).where(
         JbkBuyerSource.source_record_uuid == source_record_uuid,
     ).with_for_update())
@@ -3037,31 +3124,70 @@ def save_picking_operations_mark(
         return {"reason": "invalid_status"}
 
     remark = (remark or "").strip() or None
-    mark = db.get(JbkPickingOperationsMark, (source.source_key, source.source_revision, actor_open_id))
-    if mark is not None and mark.kind == kind and mark.remark == remark:
-        return {"mark": _operations_mark_dict(mark)}
-    if expected_confirmed_at != (mark.confirmed_at if mark else None):
-        return {"reason": "mark_changed"}
+    key = source.source_key, source.source_revision, actor_open_id
+    mark = db.get(JbkPickingOperationsMark, key)
+    state = db.get(JbkPickingMarkState, key)
+    matches = state is not None and mark is not None and state.confirmed_at == mark.confirmed_at
+    cancelled_at = state.cancelled_at if matches else None
+    saved_platform = state.platform if matches else None
+    if cancel:
+        if mark is None or expected_confirmed_at is None or mark.confirmed_at != expected_confirmed_at:
+            return {"reason": "mark_changed"}
+        if cancelled_at is not None:
+            return _cancelled_receipt(source, state)
+        platform = saved_platform or _mark_platforms(db, {actor_open_id}).get(actor_open_id)
+    else:
+        if kind not in ("demand", "exclusive"):
+            raise ValueError("缺少运营标记类型")
+        assigned = _mark_platforms(db, {actor_open_id}).get(actor_open_id)
+        if (assigned and platform and platform != assigned) or (
+            not assigned and platform and platform not in platform_options(get_settings().jinbankuai_picking_platform_departments)
+        ):
+            return {"reason": "platform_changed"}
+        platform = assigned or platform or (saved_platform if not cancelled_at else None)
+        # 旧客户端未提交操作者核对字段。新版无法从主部门确认时，要求本人明确选择。
+        if expected_actor_open_id and not platform:
+            return {"reason": "platform_changed"}
+        if (mark is not None and cancelled_at is None and mark.kind == kind and mark.remark == remark
+                and platform == (saved_platform or assigned)):
+            return {"mark": _operations_mark_dict(mark, platform)}
+        # 取消后保留原确认时间供重复取消核对。只有看过这次取消才能重新选择，防止迟到的 PUT 复活旧标记。
+        active_at = mark.confirmed_at if mark and cancelled_at is None else None
+        if expected_confirmed_at != active_at or expected_cancelled_at != cancelled_at:
+            return {"reason": "mark_changed"}
     if _picking_decision_for_revision(db, source) is not None:
         return {"reason": "already_decided"}
 
-    if mark is None:
+    now = datetime.now(timezone.utc)
+    if mark is not None:
+        now = max(now, (cancelled_at or mark.confirmed_at) + timedelta(microseconds=1))
+    else:
         mark = JbkPickingOperationsMark(
             source_key=source.source_key, source_revision=source.source_revision, actor_open_id=actor_open_id,
         )
         db.add(mark)
-    mark.kind, mark.remark, mark.actor_name = kind, remark, actor_name[:64]
-    mark.confirmed_at = datetime.now(timezone.utc)
+    if state is None:
+        state = JbkPickingMarkState(
+            source_key=source.source_key, source_revision=source.source_revision, actor_open_id=actor_open_id,
+        )
+        db.add(state)
+    if not cancel:
+        mark.kind, mark.remark, mark.actor_name = kind, remark, actor_name[:64]
+        mark.confirmed_at = now
+    state.platform, state.confirmed_at, state.cancelled_at = platform, mark.confirmed_at, now if cancel else None
+    result = _cancelled_receipt(source, state) if cancel else {"mark": _operations_mark_dict(mark, platform)}
     link = db.scalar(select(JbkBuyerStyleLink).where(JbkBuyerStyleLink.source_key == source.source_key))
     db.add(JbkOperationLog(
-        operator_open_id=mark.actor_open_id, operator_name=mark.actor_name, method="PUT",
-        path=f"/api/jinbankuai/buyer-sources/{source_record_uuid}/operations-mark",
-        action="picking.operations_applied", target=source_record_uuid, status_code=200, created_at=mark.confirmed_at,
+        operator_open_id=actor_open_id, operator_name=actor_name[:64], method="POST" if cancel else "PUT",
+        path=f"/api/jinbankuai/buyer-sources/{source_record_uuid}/operations-mark" + ("/cancel" if cancel else ""),
+        action="picking.operations_cancelled" if cancel else "picking.operations_applied",
+        target=source_record_uuid, status_code=200, created_at=now,
         detail={"audit_permanent_style_id": link.permanent_style_id if link else None,
-                "source_revision": source.source_revision, "kind": kind},
+                "source_revision": source.source_revision, "kind": mark.kind, "platform": platform,
+                "confirmed_at": mark.confirmed_at.isoformat()},
     ))
     db.commit()
-    return {"mark": _operations_mark_dict(mark)}
+    return result
 
 
 def _picking_replay(db: Session, source_key: str, decision: JbkPickingDecision) -> dict:
@@ -3176,6 +3302,8 @@ def decide_picking(
     db.add(row)
     before_node = style.current_node
     supplier = buyer_submission.source_suppliers(db, [source.source_key]).get(source.source_key)
+    if source.source_key == f"manual:{source.source_record_uuid}" and source.buyer_label and not style.buyer:
+        style.buyer = source.buyer_label[:64]
     if supplier and not style.factory:
         style.factory = supplier["name"][:128]
     node_result = _apply_picking_pass(

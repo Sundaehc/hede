@@ -64,6 +64,7 @@ export interface ReviewConclusionDetail extends ReviewConclusionItem {
   buyer_sources: BuyerSourceDetail[]
   history: {
     request_id: string
+    event_type?: string
     node: string
     occurred_at: string | null
     actor: ReviewActor | null

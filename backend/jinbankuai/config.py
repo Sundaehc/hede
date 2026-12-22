@@ -31,8 +31,21 @@ class Settings(BaseModel):
     # 只有这个飞书账号可以查看全员待办及切换到其他人员的视角。
     jinbankuai_task_all_viewer_open_id: str = ""
     jinbankuai_picking_roles_enabled: bool = False
+    # 备货按指定部门的运营岗位，采购按指定商品组，确认仅限一个在职飞书账号。
+    jinbankuai_stocking_operations_department_ids: str = ""
+    jinbankuai_purchase_product_department_id: str = ""
+    # 配置个人名单时进一步收窄商品组的对应操作，不能为组外人员开权。
+    jinbankuai_purchase_creator_open_ids: str = ""
+    jinbankuai_purchase_reviewer_open_ids: str = ""
+    jinbankuai_purchase_confirmer_open_ids: str = ""
+    jinbankuai_purchase_reader_open_ids: str = ""
+    jinbankuai_purchase_create_on_upload: bool = True
     # 仅指定审批人拥有选款同意权限，其余有效登录账号负责需求或专供标记。
     jinbankuai_picking_product_group_open_ids: str = ""
+    # 飞书主部门 ID → 选款平台。仅用于显示和核对归属，不授予标记或审批权限。
+    jinbankuai_picking_platform_departments: dict[str, str] = Field(default_factory=dict)
+    # 仅配置在职账号可改派已提报记录。未配置时无人可以改派。
+    jinbankuai_buyer_owner_editor_open_ids: str = ""
 
     @property
     def active_session_secret(self) -> str:
@@ -127,6 +140,7 @@ def get_settings() -> Settings:
     fields["database_url"] = values.get("JINBANKUAI_DATABASE_URL") or values.get("DATABASE_URL") or ""
     fields["session_secret"] = values.get("JINBANKUAI_SESSION_SECRET", "")
     fields.pop("api_prefix", None)
-    if "jinbankuai_user_open_ids" in fields:
-        fields["jinbankuai_user_open_ids"] = json.loads(fields["jinbankuai_user_open_ids"])
+    for key in ("jinbankuai_user_open_ids", "jinbankuai_picking_platform_departments"):
+        if key in fields:
+            fields[key] = json.loads(fields[key] or "{}")
     return Settings.model_validate(fields)

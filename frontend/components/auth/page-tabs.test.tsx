@@ -89,7 +89,8 @@ test("opens mobile navigation for the current page and closes it on route change
   expect(dialog.getByRole("link", { name: "库存经营总览" })).toHaveAttribute("aria-current", "page")
   await user.click(dialog.getByRole("button", { name: "进" }))
   expect(dialog.getByRole("link", { name: "买手提报" })).toBeVisible()
-  expect(dialog.queryByRole("link", { name: "采购需求" })).not.toBeInTheDocument()
+  expect(dialog.getByRole("link", { name: "运营备货申请" })).toBeVisible()
+  expect(dialog.getByRole("link", { name: "采购需求" })).toBeVisible()
   expect(dialog.getByRole("button", { name: "存" })).toHaveAttribute("aria-expanded", "false")
   await user.keyboard("{Escape}")
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
@@ -567,4 +568,19 @@ test("finds overflow tabs by purchase number and closes only other unpinned page
   expect(within(nav).getAllByRole("link").map((link) => link.textContent)).toEqual(["商品信息档案", "秋冬补货采购"])
   expect(window.sessionStorage.getItem("hede:session-query:v1:1:workspace:purchase-detail-tabs:v1")).not.toContain("PO-43")
   expect(api.setPageTabPinned).not.toHaveBeenCalled()
+})
+
+test("keeps procurement filters and the selected request when switching tabs", async () => {
+  const list = "/jinbankuai/purchase-requests"
+  const detail = list + "/view"
+  const key = "hede:session-query:v1:1:jinbankuai:tab-query:"
+  sessionStorage.setItem(key + list, JSON.stringify("tab=orders&page=2"))
+  sessionStorage.setItem(key + detail, JSON.stringify("request_id=example&line_no=2"))
+  const view = render(fixture())
+  await waitForPinsLoaded()
+  visitPage(view, list)
+  visitPage(view, detail)
+  expect(screen.getByRole("link", { name: "采购需求" })).toHaveAttribute("href", list + "?tab=orders&page=2")
+  expect(screen.getByRole("link", { name: "采购需求-查看" })).toHaveAttribute("href", detail + "?request_id=example&line_no=2")
+  expect(screen.queryByRole("button", { name: "固定采购需求-查看" })).not.toBeInTheDocument()
 })

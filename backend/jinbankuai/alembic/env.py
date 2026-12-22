@@ -8,7 +8,7 @@ from sqlalchemy import engine_from_config, pool
 from sqlalchemy.schema import CreateSchema
 
 from jinbankuai.config import get_settings  # noqa: E402
-from jinbankuai.storage import models  # noqa: E402,F401  注册模型
+from jinbankuai.storage import models, purchase_demands  # noqa: E402,F401  注册模型
 from jinbankuai.storage.db import Base  # noqa: E402
 from jinbankuai.storage.models import SCHEMA  # noqa: E402
 

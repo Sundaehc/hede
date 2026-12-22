@@ -15,13 +15,13 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, Response
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from jinbankuai.api.oplog import audit_context
 from jinbankuai.api.routes.auth import TEST_PREFIX, can_view_all_tasks, current_user, picking_role, require_business_session
 from jinbankuai.api.routes.auth import require_task_actor, require_workflow_event
 from jinbankuai.api.schemas import (
+    ActivityExecution,
     ActivityLogPage,
     ActivityModule,
     ApiResponse,
@@ -64,6 +64,8 @@ from jinbankuai.api.schemas import (
     PickingDecisionRequest,
     PickingDecisionResult,
     PickingNodeResult,
+    PickingOperationsCancelRequest,
+    PickingOperationsCancelled,
     PickingOperationsMark,
     PickingOperationsRequest,
     PickingRequestResult,
@@ -957,6 +959,7 @@ def list_persons(
 
 @router.get("/buyer-sources", response_model=ApiResponse[PageData[BuyerSourceItem]], summary="买手待选列表")
 def list_buyer_sources(
+    request: Request,
     status: str | None = Query(None, description="table_source_review / missing_image_review / source_excluded"),
     active: bool | None = Query(None, description="只看有效来源"),
     selection_status: Literal["all", "selected", "pending"] = Query(
@@ -973,8 +976,10 @@ def list_buyer_sources(
     分类在数据库里 count/offset/limit 之前执行，total 是筛选后的来源条数。
     无效的 selection_status 由 Literal 校验直接 422，不会被当成全部。
     """
+    user = _require_login(request)
     items, total = repo.list_buyer_sources(
         db,
+        include_operations=picking_role(user) is not None,
         status=status,
         active=active,
         selection_status=selection_status,
@@ -1022,6 +1027,8 @@ def _archive_draft(style_no, request, db):
     data = get_draft(db, style_no)
     if data is None:
         raise HTTPException(404, "未找到这个货号的建档预填")
+    if data.get("factory_conflict"):
+        raise HTTPException(409, "原建档表与资料收集的当前工厂不一致，请核对新工厂后重新准备建档资料。")
     return data
 
 
@@ -1098,10 +1105,43 @@ def list_archive_candidates(
 )
 def get_buyer_source(source_record_uuid: str, request: Request, db: Session = Depends(get_db)):
     user = _require_login(request)
-    data = repo.get_buyer_source(db, source_record_uuid, include_operations=picking_role(user) is not None)
+    role = picking_role(user)
+    data = repo.get_buyer_source(
+        db, source_record_uuid, include_operations=role is not None,
+        actor_open_id=user["open_id"] if role == "operations" else None,
+    )
     if data is None:
         raise HTTPException(status_code=404, detail=f"没有找到来源 {source_record_uuid}")
     return ApiResponse(data=BuyerSourceDetail(**data))
+
+
+def _change_picking_operations_mark(
+    source_record_uuid: str, body: PickingOperationsRequest | PickingOperationsCancelRequest,
+    request: Request, db: Session,
+):
+    user = _require_login(request)
+    if picking_role(user) != "operations":
+        raise HTTPException(status_code=403, detail="当前账号没有运营标记权限")
+    _require_write()
+    data = repo.save_picking_operations_mark(
+        db, source_record_uuid, **body.model_dump(), actor_open_id=user["open_id"], actor_name=user["name"],
+        cancel=isinstance(body, PickingOperationsCancelRequest),
+    )
+    reason = data.get("reason")
+    if reason == "not_found":
+        raise HTTPException(status_code=404, detail="找不到这条买手来源")
+    if reason == "invalid_status":
+        raise HTTPException(status_code=400, detail="当前来源不能修改运营标记")
+    conflicts = {
+        "revision_mismatch": "来源版本已变化，请刷新后重新核对",
+        "actor_changed": "登录账号已变化，请刷新后重新核对",
+        "platform_changed": "运营平台与当前可选范围不一致，请刷新后核对",
+        "mark_changed": "你的运营标记已有更新，请刷新后重新核对",
+        "already_decided": "本版本已同意选款，运营标记已锁定",
+    }
+    if reason in conflicts:
+        raise HTTPException(status_code=409, detail=conflicts[reason])
+    return data
 
 
 @router.put(
@@ -1112,26 +1152,20 @@ def get_buyer_source(source_record_uuid: str, request: Request, db: Session = De
 def set_picking_operations_mark(
     source_record_uuid: str, body: PickingOperationsRequest, request: Request, db: Session = Depends(get_db),
 ):
-    user = _require_login(request)
-    if picking_role(user) != "operations":
-        raise HTTPException(status_code=403, detail="当前账号没有运营标记权限")
-    _require_write()
-    data = repo.save_picking_operations_mark(
-        db, source_record_uuid, **body.model_dump(), actor_open_id=user["open_id"], actor_name=user["name"],
-    )
-    reason = data.get("reason")
-    if reason == "not_found":
-        raise HTTPException(status_code=404, detail="找不到这条买手来源")
-    if reason == "invalid_status":
-        raise HTTPException(status_code=400, detail="当前来源不能确认运营标记")
-    conflicts = {
-        "revision_mismatch": "来源版本已变化，请刷新后重新核对",
-        "mark_changed": "你的运营标记已有更新，请刷新后重新核对",
-        "already_decided": "本版本已同意选款，运营标记已锁定",
-    }
-    if reason in conflicts:
-        raise HTTPException(status_code=409, detail=conflicts[reason])
+    data = _change_picking_operations_mark(source_record_uuid, body, request, db)
     return ApiResponse(data=PickingOperationsMark(**data["mark"]))
+
+
+@router.post(
+    "/buyer-sources/{source_record_uuid}/operations-mark/cancel",
+    response_model=ApiResponse[PickingOperationsCancelled],
+    summary="运营取消本人对当前版本的需求或专供",
+)
+def cancel_picking_operations_mark(
+    source_record_uuid: str, body: PickingOperationsCancelRequest, request: Request, db: Session = Depends(get_db),
+):
+    data = _change_picking_operations_mark(source_record_uuid, body, request, db)
+    return ApiResponse(data=PickingOperationsCancelled(**data))
 
 
 @router.post(
@@ -1195,7 +1229,7 @@ def decide_picking(
         expected_revision=body.expected_revision,
         expected_permanent_style_id=body.expected_permanent_style_id,
         request_id=body.request_id,
-        remark=body.remark if roles_enabled else None,
+        remark=body.remark,
         actor_type="feishu",
         actor_open_id=user["open_id"],
         actor_name=user["name"][:64],
@@ -1545,6 +1579,8 @@ def save_archive(
     if reason:
         # 校验全在动数据之前，这里库里没有脏写入
         db.rollback()
+        if reason == "materials_factory_conflict":
+            raise HTTPException(status_code=409, detail="工厂已在资料收集变更，请刷新后按当前工厂建档。再次换厂请到资料收集办理。")
         if reason == "materials_approval_required":
             raise HTTPException(status_code=409, detail="请先在资料收集绑定正式货号，并完成本版资料的下单审批")
         if reason == "review_rejected":
@@ -1634,6 +1670,7 @@ def list_activity_logs(
     request: Request,
     category: Literal["business", "system"] = "business",
     module: ActivityModule | None = None,
+    execution_type: ActivityExecution | None = None,
     style_reference: str | None = Query(None, min_length=1, max_length=64, pattern=r"^[^\x00]+$"),
     q: str | None = Query(None, max_length=100, pattern=r"^[^\x00]*$"),
     page: int = Query(1, ge=1, le=2147483647),
@@ -1644,7 +1681,7 @@ def list_activity_logs(
     if category == "system" and (module or style_reference):
         raise HTTPException(422, "系统活动不按款或业务环节筛选")
     return ApiResponse(data=ActivityLogPage(**list_activity(
-        db, category=category, module=module, style_reference=style_reference,
+        db, category=category, module=module, style_reference=style_reference, execution_type=execution_type,
         q=q, page=page, page_size=page_size,
         operator_open_id=actor["open_id"] if actor["restrict_activity_actor"] else None,
     )))

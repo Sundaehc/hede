@@ -82,7 +82,7 @@ from domain.inventory_sources import (
     INVENTORY_DETAIL_COLUMNS,
     INVENTORY_EXPORT_LABELS,
 )
-from domain.schema import PRODUCT_ARCHIVE_TABLES, PRODUCT_TABLES, build_product_archive_table
+from domain.schema import PRODUCT_ARCHIVE_TABLES, build_product_archive_table
 from domain.product_archive_naming import manual_product_table_name
 from domain.size_group_schema import SIZE_GROUP_ITEMS_TABLE, SIZE_GROUPS_TABLE
 from domain.sources import CBANNER_HEJIN_BRAND
@@ -4361,7 +4361,7 @@ def _build_purchase_details_from_rows(
                     "price_band": price_band,
                     "remark": _cell_text(row.get("remark")),
                     "extra_fields": extra_fields,
-                    "raw_codes": [],
+                    "size_codes": defaultdict(set),
                 },
             )
             if row.get("remark") and not item.get("remark"):
@@ -4371,7 +4371,10 @@ def _build_purchase_details_from_rows(
                     if (field_value or field_key == "inner_color_code") and not item["extra_fields"].get(field_key):
                         item["extra_fields"][field_key] = field_value
             item["quantity"] = item["quantity"] + bucket_quantity
-            item["raw_codes"].append(raw_code)
+            # A style may span many sizes in one detail. Keep only a complete
+            # code that was actually supplied for this particular size.
+            if archive_size and size in bucket_sizes and len(bucket_sizes) == 1 and raw_code != original_sku:
+                item["size_codes"][size].add(raw_code)
             for size_key, size_quantity in bucket_sizes.items():
                 item["size_quantities"][size_key] += size_quantity
 
@@ -4398,6 +4401,10 @@ def _build_purchase_details_from_rows(
             for size in item_size_labels
             if item["size_quantities"].get(size, Decimal("0")) != 0
         }
+        for size, codes in item["size_codes"].items():
+            if size in size_quantities and len(codes) == 1:
+                extra_fields["size_code_sku"] = item["product_code"]
+                extra_fields[f"size_code:{size}"] = next(iter(codes))
         has_unit_price = bool(item.get("has_unit_price"))
         details.append({
             **({"_price_band": item["price_band"]} if item["price_band"] is not None else {}),
@@ -7695,6 +7702,26 @@ def _reimport_inventory_details_from_excel(request: Request, record_id: int, fil
     }
 
 
+def _retain_detail_size_codes(payload: dict, before: dict | None = None) -> None:
+    """Only import can set a code. Keep it through edits to unrelated fields."""
+    old = before or {}
+    previous = _dict_or_empty(old.get("extra_fields"))
+    supplied = _dict_or_empty(payload.get("extra_fields", previous))
+    if "size_code_sku" not in previous and "size_code_sku" not in supplied:
+        return
+    extra = {k: v for k, v in supplied.items() if k != "size_code_sku" and not k.startswith("size_code:")}
+    if previous.get("size_code_sku") and all(
+        _cell_text(payload.get(field, old.get(field))) == _cell_text(old.get(field))
+        for field in ("product_identity_id", "product_code", "color_barcode", "color_name")
+    ):
+        for size in _dict_or_empty(payload.get("size_quantities", old.get("size_quantities"))):
+            key = f"size_code:{size}"
+            if previous.get(key):
+                extra["size_code_sku"] = previous["size_code_sku"]
+                extra[key] = previous[key]
+    payload["extra_fields"] = extra
+
+
 @router.post("/inventory/{record_id}/details")
 def create_inventory_detail(request: Request, record_id: int, payload: dict):
     repository = request.app.state.inventory_repository
@@ -7704,6 +7731,7 @@ def create_inventory_detail(request: Request, record_id: int, payload: dict):
     _require_inventory_history_write(request, record)
     _normalize_inventory_product_identity(payload)
     _apply_purchase_archive_fields(repository, record, payload)
+    _retain_detail_size_codes(payload)
     payload["document_id"] = record_id
     detail_payloads = [
         _apply_product_archive_cost(repository, record, detail_payload)
@@ -7731,6 +7759,7 @@ def update_inventory_detail(request: Request, record_id: int, detail_id: int, pa
     _require_inventory_history_write(request, record)
     _normalize_inventory_product_identity(payload)
     _apply_purchase_archive_fields(repository, record, payload, before=before)
+    _retain_detail_size_codes(payload, before)
     payload["document_id"] = record_id
     detail_payloads = [
         _apply_product_archive_cost(repository, record, detail_payload)

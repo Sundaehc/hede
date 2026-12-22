@@ -11,6 +11,18 @@ export function useJinbankuaiTabTitles() {
   return useSessionQueryState("jinbankuai:tab-titles", EMPTY_TITLES)
 }
 
+export function useWorkspaceTabHref(path: string) {
+  const [query] = useSessionQueryState("jinbankuai:tab-query:" + path, "")
+  return query ? path + "?" + query : path
+}
+
+export function useRememberTabQuery(path: string, search: string) {
+  const [, setQuery] = useSessionQueryState("jinbankuai:tab-query:" + path, "")
+  useEffect(() => {
+    setQuery(search)
+  }, [search, setQuery])
+}
+
 export function useWorkspaceTabTitle(title: string | null) {
   const path = usePathname()
   const [, setTitles] = useJinbankuaiTabTitles()

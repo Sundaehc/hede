@@ -611,7 +611,7 @@ def public_data(data):
     """Keep submitted data, remarks and attachments out of the public workflow timeline."""
     if data is None:
         return None
-    hidden = ("collection_receipt", "catalog_draft", "manual_upload", "materials_collection", "feishu_sample_evidence",
+    hidden = ("factory_supplier", "collection_receipt", "catalog_draft", "manual_upload", "materials_collection", "feishu_sample_evidence",
               "correction", "correction_reason", "materials_bound_style_no", "materials_receipt_edited")
     if "manual_upload" in data or "materials_collection" in data:
         hidden += ("fields",)

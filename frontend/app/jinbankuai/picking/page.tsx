@@ -28,7 +28,7 @@ import {
 } from "@/components/jinbankuai/buyer-source-detail"
 import { BuyerPickingReview } from "@/components/jinbankuai/buyer-picking-review"
 import { PickingSourceApproval } from "@/components/jinbankuai/picking-source-approval"
-import { PickingOperations } from "@/components/jinbankuai/picking-operations"
+import { PickingOperations, PickingOperationTags } from "@/components/jinbankuai/picking-operations"
 import { BuyerSourceThumbnail } from "@/components/jinbankuai/buyer-source-thumbnail"
 import { ProductCardStatus, StyleCardGrid, StyleListCard, StyleViewToggle, type StyleListMode } from "@/components/jinbankuai/style-list-view"
 import { PickingDecisionSummary } from "@/components/jinbankuai/picking-decision-summary"
@@ -63,6 +63,7 @@ import { useAuthSession } from "@/components/jinbankuai/auth-session"
 import { useReadResult } from "@/lib/jinbankuai/use-read-result"
 import { ActivityLogButton } from "@/components/jinbankuai/activity-log"
 import { cn } from "@/lib/jinbankuai/utils"
+import styles from "./picking.module.css"
 
 const PAGE_SIZE = 20
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -153,22 +154,18 @@ export default function PickingPage() {
     recoveryOnly?: boolean
     remark?: string | null
   } | null>(null)
-  const [pendingWrites, setPendingWrites] = useState<PendingPickingWrite[]>([])
-  const pendingRef = useRef<PendingPickingWrite[]>([])
-  const [pendingError, setPendingError] = useState<string | null>(null)
+  const [initial] = useState(() => {
+    try {
+      return { pending: readPendingPickingWrites(), error: null }
+    } catch {
+      return { pending: [], error: "待核对请求无法读取，请联系管理员核对，暂勿提交同意" }
+    }
+  })
+  const [pendingWrites, setPendingWrites] = useState<PendingPickingWrite[]>(initial.pending)
+  const pendingRef = useRef<PendingPickingWrite[]>(initial.pending)
+  const pendingError = initial.error
   const knownDecisions = useRef(new Map<string, PickingDecision>())
   const trigger = useRef<HTMLButtonElement | null>(null)
-  useEffect(() => {
-    if (!canRecoverApproval) return
-    try {
-      const pending = readPendingPickingWrites()
-      pendingRef.current = pending
-      setPendingWrites(pending)
-      setPendingError(null)
-    } catch {
-      setPendingError("待核对请求无法读取，请联系管理员核对，暂勿提交同意")
-    }
-  }, [canRecoverApproval])
   useEffect(() => {
     const readSource = () => {
       const params = new URLSearchParams(window.location.search)
@@ -233,22 +230,18 @@ export default function PickingPage() {
     },
     [page, selection],
   )
-  const load = useCallback(
-    (signal: AbortSignal) => readList(signal),
-    [readList],
-  )
-  const { result, refresh } = useReadResult(load)
-  const outOfRange =
-    result.status === "success" &&
-    page > Math.max(1, Math.ceil(result.data.total / PAGE_SIZE))
-  const data = result.status === "success" && !outOfRange ? result.data : null
-  const loading = result.status === "loading" || outOfRange
-  useEffect(() => {
-    if (outOfRange && result.status === "success") {
+  const load = useCallback(async (signal: AbortSignal) => {
+    const response = await readList(signal)
+    const last = Math.max(1, Math.ceil(response.total / PAGE_SIZE))
+    if (!signal.aborted && page > last) {
       selectSource(null)
-      setPage(Math.max(1, Math.ceil(result.data.total / PAGE_SIZE)))
+      setPage(last)
     }
-  }, [outOfRange, result])
+    return { ...response, decisions: new Map(knownDecisions.current) }
+  }, [page, readList])
+  const { result, refresh } = useReadResult(load)
+  const data = result.status === "success" ? result.data : null
+  const loading = result.status === "loading"
 
   function closeDetail() {
     const id = selected
@@ -272,6 +265,10 @@ export default function PickingPage() {
     selectSource(uuid)
   }
 
+  function markKey(source: BuyerSourceItem) {
+    return `${source.source_record_uuid}:${source.source_revision}:${source.permanent_style_id ?? ""}:${account?.open_id ?? ""}`
+  }
+
   function refreshAll() {
     refresh()
     setDetailVersion((v) => v + 1)
@@ -285,7 +282,7 @@ export default function PickingPage() {
   }
 
   function unavailableReason(source: BuyerSourceItem) {
-    const known = knownDecisions.current.get(source.source_key)
+    const known = data?.decisions.get(source.source_key)
     if (known && !source.decision) return "本次未返回先前同意结论，请刷新核对"
     return pickingUnavailableReason(source)
   }
@@ -418,7 +415,12 @@ export default function PickingPage() {
         </div>
       </section>
 
-      <div className="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(22rem,0.85fr)_minmax(0,1.15fr)]">
+      <div className={cn(
+        "grid min-w-0 items-start gap-5",
+        mode === "cards"
+          ? "xl:grid-cols-[minmax(0,1.9fr)_minmax(22rem,1fr)]"
+          : "xl:grid-cols-[minmax(22rem,0.85fr)_minmax(0,1.15fr)]",
+      )}>
         <section
           id="buyer-source-list"
           className={cn(
@@ -508,10 +510,10 @@ export default function PickingPage() {
             </div>
           ) : mode === "cards" ? (
             <div className="p-3 sm:p-4">
-              <StyleCardGrid label="待选款来源卡片">
+              <StyleCardGrid label="待选款来源卡片" className={styles.cards}>
                 {data?.items.map((item) => {
                   const reason = canApprove ? unavailableReason(item) : null
-                  const known = knownDecisions.current.get(item.source_key)
+                  const known = data.decisions.get(item.source_key)
                   return <StyleListCard key={item.source_record_uuid} selected={selected === item.source_record_uuid}
                     title={<span className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <button type="button" className="hover:underline" id={"buyer-source-button-" + item.source_record_uuid}
@@ -521,12 +523,18 @@ export default function PickingPage() {
                     </span>}
                     media={<BuyerSourceThumbnail key={`${item.source_record_uuid}:${item.source_revision}`} source={item} card />}
                     status={<ProductCardStatus>{buyerSourceStatus(item.status)}</ProductCardStatus>}
-                    subtitle={<BuyerSourceMetadata source={item} />}
+                    subtitle={<>
+                      {pickingRole && (
+                        <PickingOperationTags marks={item.operations_marks}
+                          previewMark={previewRole ? previewMarks[markKey(item)] : undefined} />
+                      )}
+                      <BuyerSourceMetadata source={item} />
+                    </>}
                     fields={[
                       ["附件", `${item.media_count} 张附件`],
-                      ...(item.permanent_style_id || !item.active ? [["来源状态", <span className="flex flex-wrap justify-end gap-1"><BuyerSourceFlags source={item} /></span>]] as const : []),
+                      ...(item.permanent_style_id || !item.active ? [["来源状态", <span key="source-flags" className="flex flex-wrap justify-end gap-1"><BuyerSourceFlags source={item} /></span>]] as const : []),
                       ...(reason ? [["办理状态", reason] as const] : []),
-                      ...(known || item.decision ? [["选款结论", <PickingDecisionSummary source={item} known={known} compact />]] as const : []),
+                      ...(known || item.decision ? [["选款结论", <PickingDecisionSummary key="decision" source={item} known={known} compact />]] as const : []),
                     ]}
                     actions={<Button variant="outline" onClick={() => openDetail(item.source_record_uuid)}>查看资料</Button>} />
                 })}
@@ -598,7 +606,7 @@ export default function PickingPage() {
                       <div className="mt-2">
                         <PickingDecisionSummary
                           source={item}
-                          known={knownDecisions.current.get(item.source_key)}
+                          known={data.decisions.get(item.source_key)}
                           compact
                         />
                       </div>
@@ -670,7 +678,7 @@ export default function PickingPage() {
           </nav>
         </section>
 
-        <div className="min-w-0 xl:sticky xl:top-5">
+        <div className={cn("min-w-0 xl:sticky xl:top-5", mode === "cards" && "xl:max-h-[calc(100dvh-2.5rem)] xl:overflow-y-auto")}>
           {selected ? (
             <BuyerSourceDetailPanel
               key={selected}
@@ -678,7 +686,7 @@ export default function PickingPage() {
               version={detailVersion}
               onClose={closeDetail}
               renderOperations={(source) => {
-                const key = `${source.source_record_uuid}:${source.source_revision}:${source.permanent_style_id ?? ""}:${account?.open_id ?? ""}`
+                const key = markKey(source)
                 return (
                   <PickingOperations
                     key={`${key}:${Boolean(previewRole)}`}
@@ -687,13 +695,15 @@ export default function PickingPage() {
                     canMark={operationsView}
                     actorOpenId={account?.open_id}
                     previewMark={previewRole ? previewMarks[key] : undefined}
-                    onPreview={previewRole === "operations" && account ? ({ kind, remark }) => {
-                      setPreviewMarks((marks) => ({
-                        ...marks,
-                        [key]: { kind, remark, actor_open_id: account.open_id, actor_name: account.name, confirmed_at: null },
-                      }))
+                    onPreview={previewRole === "operations" && account ? (mark) => {
+                      setPreviewMarks((marks) => {
+                        const next = { ...marks }
+                        if (mark) next[key] = { ...mark, actor_open_id: account.open_id, actor_name: account.name, confirmed_at: null }
+                        else delete next[key]
+                        return next
+                      })
                     } : undefined}
-                    onSaved={() => setDetailVersion((version) => version + 1)}
+                    onSaved={refreshAll}
                   />
                 )
               }}
@@ -735,7 +745,7 @@ export default function PickingPage() {
       {canRecoverApproval && review && (
         <BuyerPickingReview
           sources={review.sources}
-          pendingWrites={pendingRef.current}
+          pendingWrites={pendingWrites}
           recoveryOnly={review.recoveryOnly}
           approvalRemark={review.remark}
           onPending={updatePending}

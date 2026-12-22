@@ -29,7 +29,7 @@ export function MaterialsVariants({ variants, fromWorkbook = false }: { variants
           fields.push(["材质", row.material])
         }
         if (row.factory_no != null) fields.push(["工厂货号", row.factory_no])
-        if (row.factory != null) fields.push(["工厂", row.factory])
+        if (row.factory != null) fields.push([fromWorkbook ? "原表工厂" : "提交时工厂", row.factory])
         return (
           <li key={row.row_number} className="border-border bg-background space-y-2 rounded-lg border p-3">
             <p className="text-sm font-medium [overflow-wrap:anywhere]">

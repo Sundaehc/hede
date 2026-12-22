@@ -137,6 +137,37 @@ def test_scoped_navigation_can_be_granted_without_shared_purchase_permissions(mo
     assert response.status_code == 403
 
 
+def test_product_group_can_accept_a_pick_with_a_remark(monkeypatch):
+    client = _client(monkeypatch, permissions=[], page_access={"/jinbankuai/picking:approve": "allow"},
+                     open_id="ou_product")
+    monkeypatch.setattr(routes, "_require_write", lambda: None)
+
+    def decide(db, source_record_uuid, **kwargs):
+        return {
+            "source_key": source_record_uuid,
+            "created": True,
+            "decision": {
+                "decision": kwargs["decision"],
+                "source_revision": kwargs["expected_revision"],
+                "permanent_style_id": kwargs["expected_permanent_style_id"],
+                "actor": {"type": kwargs["actor_type"], "open_id": kwargs["actor_open_id"]},
+                "remark": kwargs["remark"],
+            },
+            "node_result": {"status": "done"},
+        }
+
+    monkeypatch.setattr(routes.repo, "decide_picking", decide)
+    response = client.post("/jinbankuai/buyer-sources/example/decide", json={
+        "decision": "accept", "expected_revision": 1,
+        "expected_permanent_style_id": "85e5e8e4-069c-4e06-9c42-05ed649f7ab5",
+        "request_id": "accept-001", "remark": "同意选款，保留原色",
+    })
+    assert response.status_code == 200
+    decision = response.json()["data"]["decision"]
+    assert decision["actor"]["open_id"] == "ou_product"
+    assert decision["remark"] == "同意选款，保留原色"
+
+
 def test_unbound_hede_user_uses_local_account_identity(monkeypatch):
     client = _client(monkeypatch, permissions=["jinbankuai.view"])
     result = client.get("/jinbankuai/session")
@@ -205,3 +236,94 @@ def test_hede_notification_uses_current_binding_and_never_legacy_directory(monke
     scheduler.deliver(db, key, job.id, now, "http://localhost", send)
     assert sent == ["ou_current"]
     assert job.outcome == "skipped"
+
+
+def test_purchase_grants_are_separate_and_upload_is_checked_before_body(monkeypatch):
+    from jinbankuai.config import Settings
+
+    path = "/jinbankuai/purchase-requests"
+    grants = {path: "allow", path + ":create": "allow", path + ":confirm": "deny"}
+    client = _client(monkeypatch, permissions=[], page_access=grants, open_id="ou_creator")
+    monkeypatch.setattr(auth, "get_settings", lambda: Settings(jinbankuai_write_enabled=True))
+    data = client.get("/jinbankuai/session").json()["data"]
+    assert data["purchase_access"]["can_create"]
+    assert data["allowed_actions"] == ["purchase-requests:create"]
+    assert client.get(path + "/template").content.startswith(b"PK")
+    assert client.post(path, headers={"content-length": str(12 * 1024**2)}).status_code == 413
+    assert client.post(path + "/attachments", content=b"invalid").status_code == 403
+    assert client.post(path + "/confirmations", json={}).status_code == 403
+    assert client.post(path + "/submissions", json={}).status_code == 403
+    response = client.post(path, data={"request_id": "85e5e8e4-069c-4e06-9c42-05ed649f7ab5",
+                                      "expected_applicant_open_id": "ou_other"},
+                           files={"files": ("test.xlsx", b"test")})
+    assert response.status_code == 409
+    grants[path + ":create"] = "deny"
+    assert client.post(path, content=b"invalid").status_code == 403
+
+
+def test_progress_is_scoped_like_stocking_detail_and_purchase_is_read_only_without_grant(monkeypatch):
+    path = "/jinbankuai/purchase-requests"
+    client = _client(monkeypatch, permissions=[], page_access={path: "allow"}, open_id="ou_reader")
+    data = client.get("/jinbankuai/session").json()["data"]
+    assert not data["can_create_stocking_request"]
+    assert not data["purchase_access"]["can_create"]
+    for endpoint in ("detail", "progress"):
+        result = client.get(f"/jinbankuai/stocking-requests/{endpoint}", params={
+            "applicant_open_id": "ou_other", "submitted_at": "2026-12-10T00:00:00Z",
+        })
+        assert result.status_code == 403
+    assert client.get(path + "/template").status_code == 403
+    assert client.put("/jinbankuai/buyer-owners/example", json={}).status_code == 403
+    assert client.post("/jinbankuai/buyer-sources/example/operations-mark/cancel", json={}).status_code == 403
+
+
+def test_directory_role_and_hede_denial_are_both_checked(monkeypatch):
+    from jinbankuai.config import Settings
+    from jinbankuai.domain.purchase_access import PurchaseAccess
+
+    path = "/jinbankuai/purchase-requests"
+    client = _client(monkeypatch, permissions=["jinbankuai.manage"], open_id="ou_product",
+                     page_access={path + ":review": "deny"})
+    monkeypatch.setattr(auth, "get_settings", lambda: Settings(jinbankuai_write_enabled=True,
+                                                             jinbankuai_purchase_product_department_id="product"))
+    monkeypatch.setattr(auth, "_directory_access", lambda actor: PurchaseAccess(
+        actor, False, True, True, False, True, True))
+    data = client.get("/jinbankuai/session").json()["data"]
+    assert data["purchase_access"]["can_create"] and "purchase-requests:review" not in data["allowed_actions"]
+    assert client.post(path + "/submissions", json={}).status_code == 403
+    assert client.post(path + "/confirmations", json={}).status_code == 403
+
+
+@pytest.mark.parametrize("role", ["review", "confirm"])
+def test_denied_procurement_role_requires_separate_team_reader_grant(monkeypatch, role):
+    from jinbankuai.config import Settings
+    from jinbankuai.domain.purchase_access import PurchaseAccess
+
+    path = "/jinbankuai/purchase-requests"
+    actor = {"open_id": "ou_member", "main_user": {
+        "permissions": [], "page_access": {path: "allow", f"{path}:{role}": "deny"},
+    }}
+    settings = Settings(jinbankuai_purchase_product_department_id="product",
+                        jinbankuai_purchase_confirmer_open_ids="ou_member" if role == "confirm" else "ou_other")
+    monkeypatch.setattr(auth, "get_settings", lambda: settings)
+    monkeypatch.setattr(auth, "_directory_access", lambda key: PurchaseAccess(
+        key, False, False, role == "review", role == "confirm", True, True))
+    assert not auth._purchase_permissions(actor).team
+    settings.jinbankuai_purchase_reader_open_ids = "ou_reader, ou_member"
+    access = auth._purchase_permissions(actor)
+    assert access.team and not access.review and not access.confirm
+
+
+def test_picking_actor_and_cancel_use_the_same_hede_mark_role(monkeypatch):
+    client = _client(monkeypatch, permissions=["jinbankuai.view"], open_id="ou_picker")
+    seen = {}
+
+    def fetch_source(db, key, **options):
+        seen.update(options)
+        return None
+
+    monkeypatch.setattr(routes.repo, "get_buyer_source", fetch_source)
+    path = "/jinbankuai/buyer-sources/one"
+    assert client.get(path).status_code == 404
+    assert seen == {"include_operations": True, "actor_open_id": "ou_picker"}
+    assert client.post(path + "/operations-mark/cancel", json={}).status_code == 422

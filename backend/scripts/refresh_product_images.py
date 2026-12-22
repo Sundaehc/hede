@@ -99,8 +99,14 @@ def run_daily_refresh(settings, statuses, business_date: date) -> int:
             raise RuntimeError("未配置US3，不能完成每日图片同步")
         for image_brand, root in settings.image_roots.items():
             if not root.is_dir():
-                print(f"[FAILED] configured image directory is unavailable: {image_brand}")
-                raise RuntimeError("图片共享目录不可访问")
+                setting = f"{image_brand.upper()}_IMAGE_ROOT"
+                message = f"商品图片同步失败：{image_brand.upper()} 图片目录不可访问，请检查 {setting} 和共享盘权限"
+                statuses.mark_finished(
+                    TASK_NAME, business_date, status="failed", message=message,
+                    result={"error_type": "ImageDirectoryUnavailable", "image_brand": image_brand},
+                )
+                print(f"[FAILED] {message}")
+                return 1
         repository = ProductRepository(settings.database_url)
         result = refresh_images(settings, repository, repair_broken=True)
         if business_today() != business_date:

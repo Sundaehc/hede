@@ -17,6 +17,7 @@ class ApiResponse(BaseModel, Generic[T]):
     message: str = "ok"
 
 
+ActivityExecution = Literal["manual", "automatic", "history", "unknown"]
 ActivityModule = Literal["materials", "review", "qc", "pricing", "picking", "buyer", "tasks",
                          "archive", "workflow", "settings"]
 
@@ -37,6 +38,9 @@ class ActivityLogItem(BaseModel):
     to_node: str | None
     outcome: str | None
     source: str
+    execution_type: ActivityExecution
+    trigger_name: str | None
+    execution_basis: str | None
 
 
 class ActivityLogPage(BaseModel):
@@ -740,7 +744,17 @@ class BuyerCoverItem(BaseModel):
     current_media_count: int
 
 
+PickingOperationsKind = Literal["demand", "exclusive"]
+
+
+class PickingOperationsSummary(BaseModel):
+    kind: PickingOperationsKind
+    actor_name: str
+    platform: str | None = None
+
+
 class BuyerSourceItem(BaseModel):
+    operations_marks: list[PickingOperationsSummary] | None = None
     source_key: str
     source_record_uuid: str
     source_revision: int
@@ -761,28 +775,42 @@ class BuyerSourceItem(BaseModel):
     )
 
 
-PickingOperationsKind = Literal["demand", "exclusive"]
-
-
-class PickingOperationsMark(BaseModel):
-    kind: PickingOperationsKind
+class PickingOperationsMark(PickingOperationsSummary):
     remark: str | None = None
     actor_open_id: str
-    actor_name: str
     confirmed_at: datetime
 
 
-class PickingOperationsRequest(BaseModel):
-    expected_revision: int = Field(ge=0)
+class PickingOperationsRequest(BaseModel, extra="forbid"):
+    expected_revision: int = Field(ge=0, strict=True)
     expected_confirmed_at: AwareDatetime | None = None
+    expected_cancelled_at: AwareDatetime | None = None
+    expected_actor_open_id: str | None = Field(default=None, min_length=1, max_length=64)
+    platform: str | None = Field(default=None, min_length=1, max_length=32)
     kind: PickingOperationsKind
     remark: str | None = Field(default=None, max_length=2000, pattern=r"^[^\x00]*$")
+
+
+class PickingOperationsCancelRequest(BaseModel, extra="forbid"):
+    expected_revision: int = Field(ge=0, strict=True)
+    expected_confirmed_at: AwareDatetime
+    expected_actor_open_id: str = Field(min_length=1, max_length=64)
+
+
+class PickingOperationsCancelled(BaseModel):
+    cancelled: Literal[True]
+    source_record_uuid: str
+    source_revision: int
+    cancelled_at: AwareDatetime
 
 
 class BuyerSourceDetail(BuyerSourceItem):
     buyer_text: str | None = None
     media: list[BuyerMediaItem] = []
     operations_marks: list[PickingOperationsMark] | None = None
+    own_mark_cancelled_at: AwareDatetime | None = None
+    own_platform: str | None = None
+    platform_options: list[str] | None = None
 
 
 class ArchiveCandidateItem(BuyerSourceItem):

@@ -11,7 +11,7 @@
 - 旧节点名保留映射，迁移和同步脚本都能用。
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
@@ -101,7 +101,7 @@ MAIN_NODES: list[MainNode] = [
     MainNode("09A", "视觉制作", "S5", "auto", lane="parallel", branch_from="09", source="任一视觉完成目录存在本货号目录"),
     MainNode("10", "定价", "S3", "confirm", lane="parallel", branch_from="04", source="真实定价结果"),
     MainNode("11", SHIPMENT_QUALITY, "S4", "confirm", source="核对已出货且质检通过"),
-    MainNode("13", "入库上架", "S4", "auto", source="数据库库存货号匹配且可用数不为0"),
+    MainNode("13", "入库上架", "S4", "auto", source="匹配货号的正可用库存；飞书历史款也可用有效采购入库记录"),
 ]
 
 STEPS: list[Step] = [

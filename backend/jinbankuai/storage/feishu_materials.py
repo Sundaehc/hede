@@ -336,13 +336,21 @@ def generate_pending_drafts(db, *, generator_dir):
     return count, errors
 
 
+def _factory_conflict(assigned, draft):
+    if not assigned:
+        return False
+    rows = draft.get("rows") or []
+    return not rows or any(str(row.get("供应商名") or "").strip() != assigned["name"] for row in rows)
+
+
 def get_draft(db, style_no):
     """Read one exact proposed number, including a pending style's original UUID."""
     if not _valid_number(style_no):
         return None
     archive = aliased(JbkWorkflowNode)
     draft = JbkWorkflowNode.data[_DRAFT]
-    result = db.execute(select(JbkStyle.id, archive.status, draft).join(
+    result = db.execute(select(JbkStyle.id, archive.status, draft,
+                               JbkWorkflowNode.data["factory_supplier"]).join(
         JbkStyle, JbkStyle.id == JbkWorkflowNode.style_id,
     ).outerjoin(archive, and_(archive.style_id == JbkStyle.id, archive.node == "建档")).where(
         JbkWorkflowNode.node == "资料收集", JbkWorkflowNode.status == "passed",
@@ -353,9 +361,12 @@ def get_draft(db, style_no):
     ).limit(2)).all()
     if len(result) != 1:
         return None
-    style_id, status, found = result[0]
+    style_id, status, found, assigned = result[0]
     if _codes_in_use(db, style_id, found["source"]["item_codes"]):
         return None
+    # 原文件保留为历史，不能把换厂前的导入表作为新工厂的建档资料继续下发。
+    if _factory_conflict(assigned, found):
+        return {"factory_conflict": True}
     return {**found, "status": "completed" if status == "passed" else found["status"]}
 
 

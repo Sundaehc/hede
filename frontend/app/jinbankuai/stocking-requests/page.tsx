@@ -4,16 +4,20 @@ import Link from "next/link"
 import { useCallback, useState, type FormEvent, type ReactNode } from "react"
 import { Plus } from "lucide-react"
 import { useAuthSession } from "@/components/jinbankuai/auth-session"
+import { DemandStatusBadge } from "@/components/jinbankuai/demand-status-badge"
 import { OwnerBadge } from "@/components/jinbankuai/owner-badges"
 import { Button, buttonClassName } from "@/components/ui/button"
 import { ConfirmationDialog } from "@/components/jinbankuai/ui/confirmation-dialog"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/jinbankuai/ui/native-select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { getPersonByOpenId, listStockingRequests, type StockingRequestFilters, type StockingSummary } from "@/lib/jinbankuai/api"
+import { listStockingRequests, type StockingRequestFilters, type StockingSummary } from "@/lib/jinbankuai/api"
+import { show } from "@/lib/jinbankuai/fields"
 import { showRecordTime } from "@/lib/jinbankuai/style-detail"
+import { useApplicantAvatars } from "@/lib/jinbankuai/use-applicant-avatars"
 import { useReadResult } from "@/lib/jinbankuai/use-read-result"
 import { NEW_STOCKING_REQUEST, VIEW_STOCKING_REQUEST } from "@/lib/jinbankuai/workspace-pages"
+import { StockingApprovalProgress } from "./stocking-approval-progress"
 import { StockingGoodsImage } from "./stocking-goods-image"
 import { categoryOptions, channelOptions } from "./stocking-request-options"
 
@@ -34,7 +38,6 @@ function RequestCell({ label, children }: { label: string; children: ReactNode }
 export default function StockingRequestsPage() {
   const { state: session } = useAuthSession()
   const signedInUser = session.status === "authenticated" ? session.user : null
-  const sessionAvatarId = signedInUser?.avatar_url ? signedInUser.open_id : null
   const [page, setPage] = useState(1)
   const [filters, setFilters] = useState<StockingRequestFilters>({})
   const [progressRequest, setProgressRequest] = useState<StockingSummary | null>(null)
@@ -42,22 +45,7 @@ export default function StockingRequestsPage() {
     AbortSignal.any([signal, AbortSignal.timeout(15000)])), [page, filters])
   const { result, refresh } = useReadResult(load)
   const data = result.status === "success" ? result.data : null
-  const items = data?.items
-
-  const loadAvatars = useCallback(async (signal: AbortSignal) => {
-    const avatars = new Map<string, string>()
-    const ids = new Set(items?.map((item) => item.applicant_open_id))
-    if (sessionAvatarId) ids.delete(sessionAvatarId)
-    const lookupSignal = AbortSignal.any([signal, AbortSignal.timeout(6000)])
-    await Promise.allSettled(Array.from(ids, async (id) => {
-      if (!id) return
-      const person = await getPersonByOpenId(id, lookupSignal)
-      if (person?.avatar_url) avatars.set(id, person.avatar_url)
-    }))
-    return avatars
-  }, [items, sessionAvatarId])
-  const { result: avatarResult } = useReadResult(loadAvatars)
-  const avatars = avatarResult.status === "success" ? avatarResult.data : null
+  const applicantAvatar = useApplicantAvatars(data?.items, signedInUser)
 
   function applyFilters(next: StockingRequestFilters) {
     setPage(1)
@@ -79,7 +67,7 @@ export default function StockingRequestsPage() {
     <div className="app-content-wide min-w-0">
       <header className="page-header">
         <h1 className="page-title">运营备货申请</h1>
-        {signedInUser?.allowed_actions?.includes("stocking-requests:submit") && <Link href={NEW_STOCKING_REQUEST} className={`${buttonClassName} bg-primary text-primary-foreground min-h-11 self-start hover:opacity-90 md:min-h-9`}>
+        {signedInUser?.can_create_stocking_request === true && <Link href={NEW_STOCKING_REQUEST} className={`${buttonClassName} bg-primary text-primary-foreground min-h-11 self-start hover:opacity-90 md:min-h-9`}>
           <Plus aria-hidden="true" className="size-4" />
           新增申请
         </Link>}
@@ -145,15 +133,12 @@ export default function StockingRequestsPage() {
                 <RequestCell label="期望到货日期">
                   {item.first_arrival_date}{item.first_arrival_date !== item.last_arrival_date && <><br />至 {item.last_arrival_date}</>}
                 </RequestCell>
-                <RequestCell label="状态">—</RequestCell>
+                <RequestCell label="状态"><DemandStatusBadge status={item.status} stockingSummary /></RequestCell>
                 <RequestCell label="申请人">
-                  <OwnerBadge
-                    name={item.applicant_name}
-                    avatarUrl={item.applicant_open_id === sessionAvatarId ? signedInUser?.avatar_url : avatars?.get(item.applicant_open_id)}
-                  />
+                  <OwnerBadge name={item.applicant_name} avatarUrl={applicantAvatar(item)} />
                 </RequestCell>
                 <RequestCell label="申请时间">{showRecordTime(item.submitted_at)}</RequestCell>
-                <RequestCell label="审核人">—</RequestCell>
+                <RequestCell label="审核人">{show(item.reviewer_name)}</RequestCell>
                 <RequestCell label="操作">
                   <div className="flex flex-wrap gap-1.5 lg:justify-center">
                     <Link
@@ -161,7 +146,7 @@ export default function StockingRequestsPage() {
                       prefetch={false}
                       className={`${buttonClassName} border-border bg-card hover:bg-muted min-h-11 whitespace-nowrap border lg:min-h-9 lg:px-2`}
                     >查看</Link>
-                    <Button variant="outline" className="min-h-11 whitespace-nowrap lg:min-h-9 lg:px-2" onClick={() => setProgressRequest(item)}>进度</Button>
+                    <Button variant="outline" className="min-h-11 whitespace-nowrap lg:min-h-9 lg:px-2" aria-haspopup="dialog" onClick={() => setProgressRequest(item)}>进度</Button>
                   </div>
                 </RequestCell>
               </TableRow>
@@ -176,28 +161,27 @@ export default function StockingRequestsPage() {
                       <Button variant="outline" onClick={refresh}>重新加载</Button>
                     </div>
                   )}
-                  {data && <p>{Object.values(filters).some(Boolean) ? "没有符合查询条件的申请" : "暂无申请记录"}</p>}
+                  {data && <p>{page > 1 ? "这一页暂无申请，请返回上一页。" : Object.values(filters).some(Boolean) ? "没有符合查询条件的申请" : "暂无申请记录"}</p>}
                 </TableCell>
               </TableRow>
             )}
           </TableBody>
         </Table>
-        {data && data.total > 0 && (
+        {data && (data.total > 0 || page > 1) && (
           <footer className="border-border flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3">
             <p className="text-muted-foreground text-sm">共 {data.total} 次申请 · 第 {page} 页</p>
             <div className="flex gap-2">
-              <Button variant="outline" disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</Button>
-              <Button variant="outline" disabled={page * PAGE_SIZE >= data.total} onClick={() => setPage(page + 1)}>下一页</Button>
+              <Button variant="outline" className="min-h-11 md:min-h-9" disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</Button>
+              <Button variant="outline" className="min-h-11 md:min-h-9" disabled={page * PAGE_SIZE >= data.total} onClick={() => setPage(page + 1)}>下一页</Button>
             </div>
           </footer>
         )}
       </section>
       {progressRequest && (
-        <ConfirmationDialog open title="备货申请进度" onClose={() => setProgressRequest(null)}>
-          <div className="space-y-3 text-sm">
-            <p className="[overflow-wrap:anywhere]">{progressRequest.applicant_name} · {showRecordTime(progressRequest.submitted_at)} 提交</p>
-            <p className="text-muted-foreground">进度明细待接入</p>
-          </div>
+        <ConfirmationDialog open stickyHeader title="备货申请进度" onClose={() => setProgressRequest(null)}>
+          {progressRequest.status ? <StockingApprovalProgress request={progressRequest} onStatusChange={refresh} /> : (
+            <p className="text-muted-foreground text-sm">审批进度暂不可用</p>
+          )}
         </ConfirmationDialog>
       )}
     </div>

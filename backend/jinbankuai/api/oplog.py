@@ -50,6 +50,9 @@ ROUTES = [
     (re.compile(r"^/api/jinbankuai/styles/([^/]+)/owners$"), "style.owners", "style"),
     # 真实路由是 /decide 和 /confirm（前端 2026-11-11 指出原先写成 /decision 匹配不到，
     # 会掉到兜底的 http.decide，target 也丢了）
+    (re.compile(r"^/api/jinbankuai/buyer-owners/([^/]+)$"), "buyer.assign_owner", "draft"),
+    (re.compile(r"^/api/jinbankuai/materials-collection/([^/]+)/factory$"), "materials.factory", "identity"),
+    (re.compile(r"^/api/jinbankuai/buyer-sources/([^/]+)/operations-mark/cancel$"), "picking.operations_cancel", "source"),
     (re.compile(r"^/api/jinbankuai/buyer-sources/([^/]+)/decide$"), "picking.decide", "source"),
     (re.compile(r"^/api/jinbankuai/buyer-sources/([^/]+)/operations-mark$"), "picking.operations_mark", "source"),
     (re.compile(r"^/api/jinbankuai/buyer-sources/([^/]+)/confirm$"), "picking.confirm", "source"),
@@ -71,6 +74,10 @@ logger = logging.getLogger(__name__)
 
 
 def _match(path: str, method: str = "POST") -> tuple[str | None, str | None, str | None]:
+    purchase_paths = {"": "create", "/attachments": "upload", "/submissions": "submit", "/confirmations": "confirm"}
+    tail = path.removeprefix("/api/jinbankuai/purchase-requests")
+    if tail != path and tail in purchase_paths:
+        return "purchase." + purchase_paths[tail], "demand", None
     if path == "/api/jinbankuai/notification-settings":
         return "notifications.preferences", None, None
     if path == "/api/jinbankuai/styles/batch/node":
@@ -140,7 +147,7 @@ class OperationLogMiddleware(BaseHTTPMiddleware):
 
         # Material checks are read only. Record submission identity and outcome without
         # including the workbook, the collected product fields or the private remark.
-        materials_path = re.fullmatch(r"/api/jinbankuai/materials-collection/[^/]+/(preview|validate|submit|submit-manual)", path)
+        materials_path = re.fullmatch(r"/api/jinbankuai/materials-collection/[^/]+/(preview|validate|submit|submit-manual|factory)", path)
         if method == "POST" and materials_path and materials_path.group(1) in ("preview", "validate"):
             return await call_next(request)
         body = b""

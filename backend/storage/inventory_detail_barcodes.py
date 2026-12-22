@@ -292,6 +292,7 @@ def _load_profiles(connection, rows):
             "商品档案匹配不唯一，请联系商品部维护" if len(candidates) > 1 else "未匹配商品档案，请联系商品部维护",
         )
     ranges = {_text(profile["size_range"]) for profile, _ in resolved.values() if profile and _text(profile["size_range"])}
+    ranges.update(_text(row.get("document_size_range")) for row in rows if row.get("document_size_range"))
     size_map = defaultdict(dict)
     if ranges:
         sizes = connection.execute(select(

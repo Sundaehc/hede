@@ -122,7 +122,8 @@ def context(monkeypatch):
     repository.import_template_documents.return_value = {"created": 1, "replaced": 0, "skipped": 0, "details": 1}
     monkeypatch.setattr(routes, "_product_archive_brand_codes", lambda _connection: ["ni", "yandou"])
     monkeypatch.setattr(routes, "write_operation_log", Mock())
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(inventory_repository=repository)))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(inventory_repository=repository)),
+                              state=SimpleNamespace(current_user={"permissions": ["inventory.manage"]}))
     try:
         yield repository, request
     finally:
@@ -138,29 +139,28 @@ def assert_no_writes(repository):
 
 
 @pytest.mark.parametrize("code", ["UNKNOWN", "ERPONLY", "PRICEONLY", "DELETED", "OTHERBRAND", SKU + "99", SKU + "JUNK"])
-def test_unmatched_product_no_longer_blocks_template_import(context, code):
+def test_unmatched_product_blocks_entire_import(context, code):
     repository, request = context
-    result = routes._import_inventory_template(request, "导入.xlsx", {}, template(codes=(SKU, code)))
-    assert result["created"] == 1
-    details = repository.import_template_documents.call_args.args[0][0]["details"]
-    assert sum(Decimal(detail["quantity"]) for detail in details) == 2
-    if code in {"UNKNOWN", "ERPONLY", "PRICEONLY", "DELETED", "OTHERBRAND"}:
-        unmatched = next(detail for detail in details if detail["product_code"] == code)
-        assert unmatched["product_identity_id"] is None
+    with pytest.raises(HTTPException) as exc:
+        routes._import_inventory_template(request, "导入.xlsx", {}, template(codes=(SKU, code)))
+    assert exc.value.status_code == 400
+    assert exc.value.detail["code"] == "product_validation"
+    assert [row["product_code"] for row in exc.value.detail["errors"]] == [code]
+    assert_no_writes(repository)
 
 
 @pytest.mark.parametrize("kind", ["purchase", "purchase_return", "sale", "sale_return", "stock_loss", "stock_gain", "transfer"])
-def test_all_goods_templates_allow_unmatched_products_on_preview_and_submit(context, kind):
+def test_all_goods_templates_validate_products_on_preview_and_submit(context, kind):
     repository, request = context
     content = template(kind, codes=("UNKNOWN",))
-    # Preview still checks master data and brands, but needs no product queries.
-    with patch.object(repository.engine, "connect", side_effect=AssertionError("preview queried products")):
-        assert routes._preview_inventory_template(request, content)["total"] == 1
+    with pytest.raises(HTTPException) as preview:
+        routes._preview_inventory_template(request, content)
+    with pytest.raises(HTTPException) as submit:
+        routes._import_inventory_template(request, "导入.xlsx", {}, content)
+    for exc in (preview, submit):
+        assert exc.value.status_code == 400
+        assert exc.value.detail["errors"][0]["product_code"] == "UNKNOWN"
     assert_no_writes(repository)
-    assert routes._import_inventory_template(request, "导入.xlsx", {}, content)["created"] == 1
-    detail = repository.import_template_documents.call_args.args[0][0]["details"][0]
-    assert detail["product_code"] == "UNKNOWN"
-    assert detail["product_identity_id"] is None
 
 
 @pytest.mark.parametrize("code", [SKU, SKU + "39", SKU + "35-36", SKU + "45-46", SKU.lower() + "39"])
@@ -176,7 +176,20 @@ def test_archive_sku_and_valid_size_codes_import_with_product_link(context, code
         assert Decimal(detail["size_quantities"]["39"]) == 1
 
 
-def test_unmatched_product_imports_when_fallback_brand_is_submitted(context):
+def test_template_keeps_verified_codes_by_size_without_recording_a_bare_sku(context):
+    repository, request = context
+    content = template(codes=(SKU + "39", SKU + "35-36", SKU + "39", SKU))
+    routes._import_inventory_template(request, "导入.xlsx", {}, content)
+    details = repository.import_template_documents.call_args.args[0][0]["details"]
+    assert len(details) == 1
+    fields = details[0]["extra_fields"]
+    assert fields["size_code_sku"] == SKU
+    assert {k: v for k, v in fields.items() if k.startswith("size_code:")} == {
+        "size_code:39": SKU + "39", "size_code:35-36": SKU + "35-36",
+    }
+
+
+def test_unmatched_product_rejected_when_fallback_brand_is_submitted(context):
     repository, request = context
     repository.get_supplier_by_name.return_value = None
     repository.get_warehouse_by_name.return_value = None
@@ -187,10 +200,10 @@ def test_unmatched_product_imports_when_fallback_brand_is_submitted(context):
     repository.list_warehouses.return_value = [{"name": "普通仓库"}]
     with patch.object(routes, "read_template_documents", return_value=("purchase", "data", [document])):
         assert routes._preview_inventory_template(request, content)["unresolved_brand_keys"]
-        assert routes._import_inventory_template(request, "导入.xlsx", {"brand": "ni"}, content)["created"] == 1
-    detail = repository.import_template_documents.call_args.args[0][0]["details"][0]
-    assert detail["product_code"] == "UNKNOWN"
-    assert detail["product_identity_id"] is None
+        with pytest.raises(HTTPException) as exc:
+            routes._import_inventory_template(request, "导入.xlsx", {"brand": "ni"}, content)
+    assert exc.value.detail["errors"][0]["product_code"] == "UNKNOWN"
+    assert_no_writes(repository)
 
 
 def test_cancelled_goods_document_does_not_block_valid_document(context):
@@ -220,44 +233,35 @@ def test_accounting_template_uses_subjects_without_product_validation(context):
 
 
 @pytest.mark.parametrize("entry", ["existing", "existing-preview", "reimport", "generic"])
-def test_other_inventory_import_entries_allow_unmatched_products(context, entry):
+def test_other_inventory_import_entries_reject_unmatched_products(context, entry):
     repository, request = context
     content = workbook(["商品编码", "数量"], [[SKU + "39", 1], ["UNKNOWN", 1]])
     form = {
         "document_type": "进货单", "supplier": "单位A", "warehouse": "NI仓库",
         "handler": "测试", "summary": "测试", "brand": "ni", "date": "2026-10-29",
     }
-    if entry.startswith("existing"):
-        if entry == "existing-preview":
-            form["preview"] = "true"
-        result = routes._import_purchase_inventory(request, "导入.xlsx", form, content)
-        if entry == "existing-preview":
-            assert result["total"] == 1
-            assert_no_writes(repository)
-            return
-        assert result["created"] == 1
-        details = repository.create_details.call_args.args[0]
-    elif entry == "reimport":
-        result = routes._reimport_inventory_details_from_excel(request, 1, "导入.xlsx", {}, content)
-        assert result["details"] == 2
-        details = repository.merge_imported_details.call_args.args[1]
-    else:
-        content = workbook(
-            ["date", "document_type", "supplier", "warehouse", "summary", "product_code", "quantity"],
-            [["2026-10-29", "进货单", "单位A", "NI仓库", "测试", SKU, 1],
-             ["2026-10-29", "进货单", "单位A", "NI仓库", "测试", "UNKNOWN", 1]],
-        )
-        result = routes._import_inventory(request, "导入.xlsx", content)
-        assert result["created"] == 1
-        assert result["details"] == 2
-        details = repository.create_details.call_args.args[0]
-    assert len(details) == 2
-    assert any(detail["product_code"] == "UNKNOWN" for detail in details)
+    with pytest.raises(HTTPException) as exc:
+        if entry.startswith("existing"):
+            if entry == "existing-preview":
+                form["preview"] = "true"
+            routes._import_purchase_inventory(request, "导入.xlsx", form, content)
+        elif entry == "reimport":
+            routes._reimport_inventory_details_from_excel(request, 1, "导入.xlsx", {}, content)
+        else:
+            content = workbook(
+                ["date", "document_type", "supplier", "warehouse", "summary", "product_code", "quantity"],
+                [["2026-10-29", "进货单", "单位A", "NI仓库", "测试", SKU, 1],
+                 ["2026-10-29", "进货单", "单位A", "NI仓库", "测试", "UNKNOWN", 1]],
+            )
+            routes._import_inventory(request, "导入.xlsx", content)
+    assert exc.value.status_code == 400
+    assert exc.value.detail["errors"][0]["product_code"] == "UNKNOWN"
+    assert_no_writes(repository)
 
 
 def test_purchase_order_keeps_existing_archive_code_validation(context):
     repository, _request = context
-    with pytest.raises(HTTPException, match="不是由商品信息档案中的已有商品构成"):
+    with pytest.raises(HTTPException, match="未匹配到当前品牌的商品信息档案"):
         routes._build_purchase_details_from_rows(
             repository, [{"product_code": "UNKNOWN", "quantity": "1"}],
             brand="ni", fallback_unit_price=Decimal("0"), require_archive_product_code=True,

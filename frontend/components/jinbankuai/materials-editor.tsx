@@ -10,13 +10,18 @@ import { ImagePreviewDialog } from "@/components/jinbankuai/ui/image-preview-dia
 import { Input } from "@/components/ui/input"
 import { MaterialsEntryFields } from "./materials-entry-fields"
 import { MaterialsCorrections } from "./materials-corrections"
+import { MaterialsFactory } from "./materials-factory"
+import type { SupplierOption } from "@/lib/jinbankuai/suppliers"
 import { MaterialsFields, MaterialsVariants, MaterialsWorkbook } from "./materials-workbook"
 import { StyleImageThumbnail } from "./style-image-thumbnail"
 import {
-  ApiError, getMaterialsAttributes, getMaterialsCollection, getMaterialsRequest, previewMaterialsCollection,
+  ApiError, changeMaterialsFactory, getMaterialsFactoryRequest, getMaterialsAttributes, getMaterialsCollection,
+  getMaterialsRequest, previewMaterialsCollection,
   submitManualMaterialsCollection, submitMaterialsCollection, validateMaterialsCollection,
 } from "@/lib/jinbankuai/api"
 import {
+  clearPendingFactory, currentFactoryLabel, matchesFactoryResult, readPendingFactory, savePendingFactory,
+  type FactoryChangeResult, type PendingFactoryChange,
   clearPendingMaterials, editableMaterialsRow, isMaterialsIssue, MATERIALS_MAX_BYTES, MATERIALS_MAX_FIELD, MATERIALS_MAX_REMARK, MATERIALS_STYLE_NO,
   matchesMaterialsResult, materialsWorkbookHref, readPendingMaterials, savePendingMaterials, workbookEdits,
   type MaterialsIssue, type MaterialsPreview, type MaterialsResult, type MaterialsValidation, type PendingMaterials, type VariantEdits,
@@ -78,27 +83,33 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
   const [validation, setValidation] = useState<ValidatedEntry | null>(null)
   const [issues, setIssues] = useState<MaterialsIssue[]>([])
   const [confirm, setConfirm] = useState(false)
-  const [pending, setPending] = useState<PendingMaterials | null>(null)
-  const [storageReady, setStorageReady] = useState(false)
-  const [busy, setBusy] = useState<"preview" | "validate" | "submit" | "check" | null>(null)
-  const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null)
+  const [initial] = useState(() => {
+    try {
+      return { pending: readPendingMaterials(id), factory: readPendingFactory(id) }
+    } catch {
+      return null
+    }
+  })
+  const storageReady = initial !== null
+  const [pending, setPending] = useState<PendingMaterials | null>(initial?.pending ?? null)
+  const [pendingFactory, setPendingFactory] = useState<PendingFactoryChange | null>(initial?.factory ?? null)
+  const [busy, setBusy] = useState<"preview" | "validate" | "submit" | "check" | "factory" | null>(null)
+  const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(
+    storageReady ? null : { error: true, message: "无法读取待核对记录，请联系管理员，暂勿重新提交。" },
+  )
   const [photo, setPhoto] = useState<string | null>(null)
   const sending = useRef(false)
   const feedbackRef = useRef<HTMLParagraphElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
-  const draftAccount = useRef<string | null>(null)
-  const originalCorrectionRows = useRef<VariantEdits[] | null>(null)
+  const [draftAccount, setDraftAccount] = useState<string | null>(null)
+  const [originalCorrectionRows, setOriginalCorrectionRows] = useState<VariantEdits[] | null>(null)
 
-  useEffect(() => {
-    try { setPending(readPendingMaterials(id)); setStorageReady(true) }
-    catch { setFeedback({ error: true, message: "无法读取待核对记录，请联系管理员，暂勿重新提交。" }) }
-  }, [id])
   useEffect(() => { if (feedback && !confirm) feedbackRef.current?.focus({ preventScroll: true }) }, [feedback, confirm])
   const correcting = correctionRevision !== null
   const savedWorkbookRows = correcting && detail?.collection?.source === "workbook" &&
     detail.upload?.download_url && detail.collection.variants.length ? detail.collection.variants : undefined
   const correctionChanged = correcting && (remark !== (detail?.collection?.remark ?? "") ||
-    manualRows !== originalCorrectionRows.current)
+    manualRows !== originalCorrectionRows)
   useLayoutEffect(() => {
     onDirty(!pending && Boolean(file || styleDraft !== null || correctionReason || correctionChanged ||
       (!correcting && (remark || manualRows.length > 1 ||
@@ -108,13 +119,13 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
   const canSubmitMode = correcting
     ? detail?.can_correct === true && detail.revision === correctionRevision
     : detail?.status === "pending" && detail.can_submit && typeof detail.can_edit_style_no === "boolean"
-  const canEdit = Boolean(storageReady && !pending && canSubmitMode && canMaintain)
+  const canEdit = Boolean(storageReady && !pending && !pendingFactory && canSubmitMode && canMaintain)
   const workbook = canEdit && preview && preview.file === file && preview.accountId === userId &&
     preview.data.revision === detail?.revision ? preview : null
   const factoryIssue = issues.find((issue) => issue.field === "factory_no")
   const factoryNo = mode === "workbook" && workbook ? workbookFactoryNo?.trim() : undefined
   const rows = mode === "manual" ? manualRows : workbookRows
-  const draftVisible = !draftAccount.current || draftAccount.current === userId
+  const draftVisible = !draftAccount || draftAccount === userId
   const allowEditing = canEdit && draftVisible && !busy
   const hasEntry = mode === "manual" || Boolean(workbook)
   const styleNo = styleDraft ?? detail?.style_no ?? ""
@@ -156,14 +167,14 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
   }
 
   function resetDraft() {
-    draftAccount.current = null
+    setDraftAccount(null)
     resetWorkbook()
     setManualRows([{ row_number: 1 }])
     setRemark("")
     setStyleDraft(null)
     setCorrectionRevision(null)
     setCorrectionReason("")
-    originalCorrectionRows.current = null
+    setOriginalCorrectionRows(null)
     setValidation(null)
     setIssues([])
     setConfirm(false)
@@ -172,7 +183,7 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
   function beginCorrection() {
     if (!detail?.can_correct || !user) return
     resetDraft()
-    draftAccount.current = user.open_id
+    setDraftAccount(user.open_id)
     setMode("manual")
     setCorrectionRevision(detail.revision)
     const variants = detail.collection?.variants
@@ -180,7 +191,7 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
     const initialRows = variants?.length ? variants.map((row, index) =>
       editableMaterialsRow({ ...row, row_number: keepOriginalLines ? row.row_number : index + 1 }),
     ) : [{ row_number: 1 }]
-    originalCorrectionRows.current = initialRows
+    setOriginalCorrectionRows(initialRows)
     setManualRows(initialRows)
     setRemark(detail.collection?.remark ?? "")
     setFeedback(null)
@@ -188,7 +199,7 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
 
   function changeMode(next: EntryMode) {
     if (!allowEditing || !userId || next === mode) return
-    draftAccount.current = userId
+    setDraftAccount(userId)
     setMode(next)
     setValidation(null)
     setIssues(next === "workbook" && workbook ? workbook.data.issues.filter((issue) => issue.field === "factory_no"
@@ -199,7 +210,7 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
 
   function changeRows(next: VariantEdits[]) {
     if (!allowEditing || !userId) return
-    draftAccount.current = userId
+    setDraftAccount(userId)
     if (mode === "manual") setManualRows(next)
     else setWorkbookRows(next)
     setIssues((previous) => previous.filter((issue) => {
@@ -214,7 +225,7 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
 
   function changeWorkbookFactoryNo(next: string) {
     if (!allowEditing || !userId || !workbook) return
-    draftAccount.current = userId
+    setDraftAccount(userId)
     setWorkbookFactoryNo(next)
     setIssues((previous) => previous.filter((issue) => issue.field !== "factory_no"))
     setValidation(null)
@@ -235,11 +246,14 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
       const actor = await session.recheck()
       if (actor?.open_id !== user.open_id) throw new Error("账号已切换或失效，请重新登录后预览。")
       const data = await previewMaterialsCollection(id, file, detail.revision, AbortSignal.timeout(25000))
-      draftAccount.current = actor.open_id
+      setDraftAccount(actor.open_id)
       setPreview({ file, accountId: actor.open_id, data })
       if (!formalNumber && detail.can_edit_style_no && data.style_code) setStyleDraft(data.style_code)
-      setWorkbookRows(data.variants.map(editableMaterialsRow))
-      setWorkbookFactoryNo(data.issues.some((issue) => issue.field === "factory_no") ? data.factory_no ?? "" : null)
+      // Re-preview after an independent factory change retains edits bound to these exact bytes and account.
+      if (preview?.file !== file || preview.accountId !== actor.open_id || preview.data.sha256 !== data.sha256) {
+        setWorkbookRows(data.variants.map(editableMaterialsRow))
+        setWorkbookFactoryNo(data.issues.some((issue) => issue.field === "factory_no") ? data.factory_no ?? "" : null)
+      }
       setIssues(data.issues)
       if (!data.dictionary_available) setFeedback({ error: false, message: "已读取工作簿。中台材质字典暂不可用，恢复后才能提交。" })
     } catch (error) {
@@ -281,7 +295,7 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
         setFeedback({ error: true, message: data.issues.length ? "资料校验未通过，请修正标出的字段后再检查。" : "资料暂未通过校验，请核对后重试。" })
         return
       }
-      draftAccount.current = actor.open_id
+      setDraftAccount(actor.open_id)
       setValidation({ accountId: actor.open_id, revision: detail.revision, source: mode, workbook, rows, factoryNo,
         remark: trimmedRemark, styleNo: data.style_no, correctionReason: reason, result: data })
       setConfirm(true)
@@ -384,11 +398,82 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
     finally { finish() }
   }
 
+  async function completeFactory(entry: PendingFactoryChange, response: FactoryChangeResult) {
+    if (!matchesFactoryResult(response, entry)) throw new Error("回读结果与原工厂变更请求不一致。")
+    const latest = await getMaterialsCollection(id, AbortSignal.timeout(15000))
+    if (latest.revision < response.revision || (latest.revision === response.revision &&
+      (latest.status !== entry.status || latest.factory_supplier?.id !== entry.supplierId || latest.factory !== response.supplier.name))) {
+      throw new Error("暂无法核实本次工厂变更，请继续核对。")
+    }
+    clearPendingFactory(entry)
+    setPendingFactory(null)
+    setValidation(null)
+    setIssues([])
+    refresh()
+    onRecorded()
+    const message = latest.revision > response.revision ? "工厂变更已记录，后续又有更新，请核对当前资料。" : `工厂已更换为${currentFactoryLabel(latest)}。`
+    setFeedback({ error: false, message: message + (preview ? "请重新预览工作簿，原编辑已保留。" : "") })
+  }
+
+  async function saveFactory(supplier: SupplierOption, reason: string) {
+    if (!userId || !detail?.can_edit_factory || !storageReady || pending || pendingFactory || correcting || !start("factory")) return
+    let entry: PendingFactoryChange | undefined
+    let received = false
+    try {
+      if ((await session.recheck())?.open_id !== userId) throw new Error("账号已切换或失效，请重新核对工厂。")
+      const next = { id, accountId: userId, requestId: newPickingRequestId(), revision: detail.revision,
+        status: detail.status, supplierId: supplier.id }
+      savePendingFactory(next)
+      entry = next
+      setPendingFactory(next)
+      const response = await changeMaterialsFactory(id, {
+        request_id: next.requestId, expected_actor_open_id: userId, expected_revision: detail.revision,
+        expected_factory: detail.factory, expected_supplier_id: detail.factory_supplier?.id ?? null,
+        supplier_id: supplier.id, supplier_name: supplier.name, factory_code: supplier.factory_code, reason,
+      }, AbortSignal.timeout(30000))
+      received = true
+      await completeFactory(next, response)
+    } catch (error) {
+      const rejected = !received && error instanceof ApiError && [400, 401, 403, 404, 405, 409, 413, 422].includes(error.status)
+      if (entry && !rejected) {
+        setFeedback({ error: true, message: "工厂变更结果待核对。已保留原请求，暂勿重复提交。" })
+      } else {
+        if (entry) {
+          try { clearPendingFactory(entry); setPendingFactory(null) }
+          catch { setFeedback({ error: true, message: "无法更新待核对记录，请联系管理员。" }); return }
+        }
+        if (error instanceof ApiError && error.status === 409) { refresh(); onRecorded() }
+        setFeedback({ error: true, message: errorText(error) })
+      }
+    } finally { finish() }
+  }
+
+  async function checkFactory() {
+    if (!pendingFactory || userId !== pendingFactory.accountId || !start("factory")) return
+    try {
+      if ((await session.recheck())?.open_id !== pendingFactory.accountId) throw new Error("请使用原提交账号登录后核对。")
+      const response = await getMaterialsFactoryRequest(pendingFactory.requestId, AbortSignal.timeout(15000))
+      if (response?.request_id !== pendingFactory.requestId || response.retry_allowed !== false) throw new Error("回读结果与原请求不匹配。")
+      if (response.state === "recorded" && response.result) await completeFactory(pendingFactory, response.result)
+      else setFeedback({ error: true, message: "暂未查到本次工厂变更，请稍后继续核对同一请求。" })
+    } catch (error) { setFeedback({ error: true, message: errorText(error) }) }
+    finally { finish() }
+  }
+
   const title = detail?.style_no ?? "未绑定货号"
   const download = user && materialsWorkbookHref(id, detail?.upload?.download_url)
   return (
     <div className="min-w-0 space-y-4 p-4 sm:p-5" aria-busy={busy !== null}>
       {feedback && <p ref={feedbackRef} tabIndex={-1} role={feedback.error ? "alert" : "status"} className={`text-sm [overflow-wrap:anywhere] ${feedback.error ? "text-danger" : "text-success"}`}>{feedback.message}</p>}
+      {pendingFactory && (
+        <div className="border-border bg-muted space-y-2 rounded-lg border p-3 text-sm">
+          <p className="font-semibold">工厂变更结果待核对</p>
+          {userId === pendingFactory.accountId ? <>
+            <p className="text-muted-foreground [overflow-wrap:anywhere]">原请求 {pendingFactory.requestId}</p>
+            <Button variant="outline" disabled={!!busy} onClick={() => void checkFactory()}>{busy === "factory" ? "正在核对…" : "回读工厂变更结果"}</Button>
+          </> : <p>请使用原提交账号登录后核对。</p>}
+        </div>
+      )}
       {pending && (
         <div className="border-border bg-muted space-y-2 rounded-lg border p-3 text-sm">
           <p className="font-semibold">资料收集结果待核对</p>
@@ -409,7 +494,12 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
               <p className={`text-sm ${detail.status === "completed" ? "text-success" : "text-muted-foreground"}`}>{detail.status === "completed" ? "已完成资料收集" : "待收集"}</p>
             </div>
           </div>
-          <MaterialsFields fields={[["品牌", detail.brand_name], ["买手", detail.buyer_label], ["工厂", detail.factory], ["工厂货号", detail.factory_no], ["商品当前环节", detail.current_node]]} />
+          <MaterialsFields fields={[["品牌", detail.brand_name], ["买手", detail.buyer_label], ["当前工厂", currentFactoryLabel(detail)], ["工厂货号", detail.factory_no], ["商品当前环节", detail.current_node]]} />
+          {canMaintain && userId && detail.can_edit_factory && storageReady && !pending && !pendingFactory && !correcting && draftVisible && (
+            <MaterialsFactory key={`${userId}:${detail.revision}`} detail={detail} disabled={!!busy} hasWorkbook={!!preview}
+              onSave={(supplier, reason) => void saveFactory(supplier, reason)} />
+          )}
+          {detail.status === "pending" && user && detail.factory_supplier && <MaterialsCorrections id={id} />}
           {detail.status === "completed" && !correcting ? (
             <section className="border-border space-y-4 border-t pt-4" aria-label="已收集资料">
               <p className="text-muted-foreground text-sm">完成时间：{showRecordTime(detail.completed_at)}</p>
@@ -420,13 +510,13 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
               {!!detail.collection?.remark && <p className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">备注：{detail.collection.remark}</p>}
               <div className="flex flex-wrap gap-2">
                 {download && <a className={outlineLink} href={download}>下载原始工作簿</a>}
-                {canMaintain && detail.can_correct && storageReady && !pending && <Button variant="outline" disabled={!!busy} onClick={beginCorrection}>更正已提交资料</Button>}
+                {canMaintain && detail.can_correct && storageReady && !pending && !pendingFactory && <Button variant="outline" disabled={!!busy} onClick={beginCorrection}>更正已提交资料</Button>}
               </div>
               {user && typeof detail.can_correct === "boolean" && <MaterialsCorrections id={id} />}
             </section>
           ) : user && !canMaintain ? (
             <p className="text-muted-foreground text-sm">当前账号仅可查看资料。</p>
-          ) : !pending && (
+          ) : !pending && !pendingFactory && (
             <section className="border-border space-y-4 border-t pt-4" aria-labelledby="materials-entry-heading">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 id="materials-entry-heading" className="font-semibold">{correcting ? "更正本款资料" : "填写本款资料"}</h3>
@@ -447,7 +537,7 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
                       <Input id="materials-style-no" value={styleNo} className="min-h-11" autoComplete="off" maxLength={32}
                         autoCapitalize="characters" readOnly={!detail.can_edit_style_no} disabled={!allowEditing} required
                         aria-describedby="materials-style-no-help" onChange={(event) => {
-                          draftAccount.current = user.open_id
+                          setDraftAccount(user.open_id)
                           setStyleDraft(event.target.value)
                           setValidation(null)
                           setFeedback(null)
@@ -473,7 +563,7 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
                               setFile(null)
                               setFeedback({ error: true, message: "请选择有效的 .xlsx 文件，大小不超过 5 MiB。" })
                             } else {
-                              draftAccount.current = user.open_id
+                              setDraftAccount(user.open_id)
                               setFile(next)
                             }
                           }} />
@@ -544,7 +634,7 @@ export function MaterialsEditor({ id, onBusy, onDirty, onRecorded }: {
                         <div className="space-y-1">
                           <label htmlFor="materials-remark" className="block text-sm font-medium">备注（选填）</label>
                           <textarea id="materials-remark" value={remark} maxLength={MATERIALS_MAX_REMARK} rows={3} disabled={!allowEditing}
-                            onChange={(event) => { draftAccount.current = user.open_id; setRemark(event.target.value); setValidation(null); setFeedback(null) }}
+                            onChange={(event) => { setDraftAccount(user.open_id); setRemark(event.target.value); setValidation(null); setFeedback(null) }}
                             className="border-input bg-background focus-visible:ring-ring w-full min-w-0 resize-y rounded-md border px-3 py-2 text-base focus-visible:ring-2 focus-visible:outline-none md:text-sm" />
                         </div>
                         {correcting && <div className="space-y-1">

@@ -7,17 +7,20 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, UUID4, field_serializer, field_validator
-from sqlalchemy import func, literal, select, text, true
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from jinbankuai.api.oplog import audit_context
 from jinbankuai.api.routes.auth import can_view_stocking_history, require_business_session
 from jinbankuai.api.schemas import ApiResponse, PageData
-from jinbankuai.config import get_settings
+from jinbankuai.api.purchase_responses import SizeRow, StockingProgress
+from jinbankuai.domain.purchase_access import purchase_access
 from jinbankuai.storage.db import get_db
 from jinbankuai.storage.models import JbkStockingRequest
+from jinbankuai.storage.purchase_details import read_line_details
 from jinbankuai.storage.stocking_metrics import read_goods_metrics
+from jinbankuai.storage import purchase_demands as demands
 
 router = APIRouter(prefix="/stocking-requests")
 NOT_FOUND = "未找到该备货申请"
@@ -77,6 +80,9 @@ class StockingSubmission(BaseModel):
 
 
 class StockingSummary(StockingSubmission):
+    request_id: UUID4
+    status: str
+    reviewer_name: str | None
     goods_no: str
     line_count: int
     total_quantity: int
@@ -85,7 +91,7 @@ class StockingSummary(StockingSubmission):
 
 
 class StockingListQuery(BaseModel):
-    page: int = Field(1, ge=1)
+    page: int = Field(1, ge=1, le=2_147_483_647)
     page_size: int = Field(20, ge=1, le=100)
     goods_no: Annotated[str, StringConstraints(strip_whitespace=True, max_length=64)] = ""
     channel: Annotated[str, StringConstraints(strip_whitespace=True)] = ""
@@ -98,6 +104,20 @@ class StockingPage(PageData[StockingSummary]):
 
 
 class StockingDetailLine(BaseModel):
+    style_no: str | None
+    size_breakdown: list[SizeRow] | None
+    status: str
+    forwarded_at: AwareDatetime | None
+    forwarded_by: str | None
+    forward_note: str | None
+    confirmation_action: str | None
+    confirmation_note: str | None
+    reviewer_name: str | None
+    reviewed_at: AwareDatetime | None
+    review_note: str | None
+    demand_no: str | None
+    approved_quantity: int | None
+    approved_arrival_date: date | None
     line_no: int
     goods_no: str
     quantity: int
@@ -119,6 +139,9 @@ class StockingDetailLine(BaseModel):
 
 
 class StockingDetail(StockingSubmission):
+    request_id: UUID4
+    status: str
+    reviewer_name: str | None
     description: str
     lines: list[StockingDetailLine]
 
@@ -137,80 +160,54 @@ def _receipt(lines: list[JbkStockingRequest]) -> StockingReceipt:
 
 
 @router.get("", response_model=ApiResponse[StockingPage], summary="筛选并按提交批次列出运营备货申请")
-def list_stocking_requests(query: Annotated[StockingListQuery, Query()], request: Request,
-                           db: Session = Depends(get_db)):
+def list_stocking_requests(query: Annotated[StockingListQuery, Query()], request: Request, db: Session = Depends(get_db)):
     actor = require_business_session(request)
-    table = JbkStockingRequest.__table__
-    conditions = [table.c.line_no == literal(1, literal_execute=True)]
-    if not can_view_stocking_history(actor):
-        conditions.append(table.c.applicant_open_id == actor["open_id"])
-    if query.goods_no:
-        line = table.alias("matching_line")
-        conditions.append(select(1).where(
-            line.c.applicant_open_id == table.c.applicant_open_id,
-            line.c.submitted_at == table.c.submitted_at,
-            line.c.goods_no.icontains(query.goods_no, autoescape=True),
-        ).exists())
-    if query.channel:
-        conditions.append(table.c.channel == query.channel)
-    if query.category:
-        conditions.append(table.c.category == query.category)
-    if query.applicant_name:
-        conditions.append(table.c.applicant_name.contains(query.applicant_name, autoescape=True))
-
-    heads = (select(table.c.applicant_open_id, table.c.applicant_name, table.c.submitted_at, table.c.channel,
-                    table.c.category, table.c.goods_no)
-             .where(*conditions)
-             .order_by(table.c.submitted_at.desc(), table.c.applicant_open_id.desc())
-             .offset((query.page - 1) * query.page_size).limit(query.page_size).subquery())
-    summary = (select(func.count().label("line_count"), func.sum(table.c.quantity).label("total_quantity"),
-                      func.min(table.c.expected_arrival_date).label("first_arrival_date"),
-                      func.max(table.c.expected_arrival_date).label("last_arrival_date"))
-               .where(table.c.applicant_open_id == heads.c.applicant_open_id,
-                      table.c.submitted_at == heads.c.submitted_at).lateral())
-    rows = db.execute(select(heads, summary).join(summary, true())
-                      .order_by(heads.c.submitted_at.desc(), heads.c.applicant_open_id.desc())).mappings()
-    items = [StockingSummary.model_validate(row) for row in rows]
-    total = db.scalar(select(func.count()).select_from(table).where(*conditions))
+    own_id = None if can_view_stocking_history(actor) else actor["open_id"]
+    total, items = demands.stocking_page(db, query, applicant_open_id=own_id)
     applied_filters = {key: value for key, value in query.model_dump(exclude={"page", "page_size"}).items() if value}
     return ApiResponse(data=StockingPage(items=items, total=total, page=query.page, page_size=query.page_size,
                                          applied_filters=applied_filters))
 
 
 @router.get("/detail", response_model=ApiResponse[StockingDetail], summary="按申请人和完整提交时间读取所有备货明细")
-def get_stocking_detail(request: Request, submitted_at: AwareDatetime,
-                        applicant_open_id: Annotated[str, Query(min_length=1, max_length=64)],
+def get_stocking_detail(request: Request, submitted_at: AwareDatetime, applicant_open_id: Annotated[str, Query(min_length=1, max_length=64)],
                         db: Session = Depends(get_db)):
     actor = require_business_session(request)
     if applicant_open_id != actor["open_id"] and not can_view_stocking_history(actor, allow_purchase_review=True):
         raise HTTPException(403, "当前账号无权查看该备货申请")
-    lines = list(db.scalars(
-        select(JbkStockingRequest)
-        .where(JbkStockingRequest.applicant_open_id == applicant_open_id, JbkStockingRequest.submitted_at == submitted_at)
-        .order_by(JbkStockingRequest.line_no)
-    ))
-    if not lines:
-        raise HTTPException(404, NOT_FOUND)
-    first = lines[0]
-    metrics = read_goods_metrics(db, (row.goods_no for row in lines))
+    rows = demands.by_applicant(db, applicant_open_id, submitted_at)
+    metrics = read_goods_metrics(db, (row["goods_no"] for row in rows))
     return ApiResponse(data=StockingDetail(
-        **StockingSubmission.model_validate(first).model_dump(),
-        description=first.description,
-        lines=[StockingDetailLine(
-            line_no=row.line_no, goods_no=row.goods_no, quantity=row.quantity,
-            expected_arrival_date=row.expected_arrival_date, **metrics[row.goods_no],
-        ) for row in lines],
+        **demands.fields(rows[0], (*demands.IDENTITY, "channel", "category", "description")),
+        status=demands.batch_status(rows), reviewer_name=demands.batch_reviewer(rows),
+        lines=[StockingDetailLine(**demands.detail_line(row), **metrics[row["goods_no"]], **extra)
+               for row, extra in zip(rows, read_line_details(db, rows), strict=True)],
     ))
+
+
+@router.get("/progress", response_model=ApiResponse[StockingProgress], summary="按运营申请追溯初审与采购确认的飞书身份和时间")
+def progress(request: Request, submitted_at: AwareDatetime, applicant_open_id: Annotated[str, Query(min_length=1, max_length=64)],
+             db: Session = Depends(get_db)):
+    actor = require_business_session(request)
+    if applicant_open_id != actor["open_id"] and not can_view_stocking_history(actor, allow_purchase_review=True):
+        raise HTTPException(403, "当前账号无权查看该备货申请")
+    rows = demands.by_applicant(db, applicant_open_id, submitted_at)
+    return ApiResponse(data=dict(**demands.fields(rows[0], ("request_id", "applicant_open_id", "submitted_at")),
+                                 status=demands.batch_status(rows), reviewer_name=demands.batch_reviewer(rows),
+                                 events=demands.timeline(rows)))
 
 
 @router.post("", response_model=ApiResponse[StockingReceipt], summary="提交运营备货申请")
 def submit_stocking_request(body: StockingRequest, request: Request, db: Session = Depends(get_db)):
     user = require_business_session(request)
-    if not get_settings().jinbankuai_write_enabled:
-        raise HTTPException(403, "写入功能未启用")
+    if not purchase_access(user).can_stock:
+        raise HTTPException(403, "仅获授权的运营人员可新增备货申请，且须启用业务写入")
     if user["open_id"] != body.expected_applicant_open_id:
         raise HTTPException(409, "登录账号已变化，请回到原账号核对申请")
 
+    demands.lock_ids(db, body.request_id)
+    if db.scalar(select(demands.ACTION.c.request_id).where(demands.ACTION.c.request_id == body.request_id)):
+        raise HTTPException(409, "该编号已用于采购操作，请核对原申请")
     open_id = user["open_id"]
     table = JbkStockingRequest.__table__
     # 同账号的提交串行取时。数据库时钟同一微秒或短暂回拨时仍生成不同的申请键。

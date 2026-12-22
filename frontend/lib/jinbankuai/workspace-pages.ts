@@ -23,6 +23,8 @@ export const NOTIFICATION_SETTINGS = "/jinbankuai/notification-settings"
 export const STOCKING_REQUESTS = "/jinbankuai/stocking-requests"
 export const NEW_STOCKING_REQUEST = `${STOCKING_REQUESTS}/new`
 export const VIEW_STOCKING_REQUEST = `${STOCKING_REQUESTS}/view`
+export const PURCHASE_REQUESTS = "/jinbankuai/purchase-requests"
+export const VIEW_PURCHASE_REQUEST = `${PURCHASE_REQUESTS}/view`
 
 export type NavigationItem = { href: string; label: string; icon: LucideIcon; group?: "settings" }
 
@@ -36,7 +38,7 @@ export const NAV_ITEMS: NavigationItem[] = [
   { href: "/jinbankuai/pricing", label: "定价", icon: Tag },
   { href: "/jinbankuai/qc-registration", label: "登记QC", icon: ShieldCheck },
   { href: STOCKING_REQUESTS, label: "运营备货申请", icon: PackagePlus },
-  { href: "/jinbankuai/purchase-requests", label: "采购需求", icon: ShoppingBasket },
+  { href: PURCHASE_REQUESTS, label: "采购需求", icon: ShoppingBasket },
   { href: "/jinbankuai/overdue", label: "超期清单", icon: ClockAlert },
   { href: "/jinbankuai/stats", label: "进板块统计", icon: ChartColumnIncreasing },
   { href: "/jinbankuai/flow-settings", label: "流程设置", icon: Workflow, group: "settings" },

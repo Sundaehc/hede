@@ -31,6 +31,7 @@ import { useAuthSession } from "@/components/jinbankuai/auth-session"
 import type { CurrentUser } from "@/lib/jinbankuai/types"
 import { ApiError, uploadBuyerSubmissionImage, createBuyerSubmissionDraft, submitBuyerSubmission, getBuyerSubmissionResult, getServerBuyerSubmissionDraft, getBuyerSource } from "@/lib/jinbankuai/api"
 import { ActivityLogButton } from "@/components/jinbankuai/activity-log"
+import { SubmittedBuyerStyles } from "./buyer-submission-owners"
 import {
   BUYER_DRAFT_IMAGE_LIMIT,
   assignBuyerDraftEnvironment,
@@ -757,9 +758,12 @@ export function BuyerSubmissionWorkspace({ scope, environment }: { scope: string
         <p className="text-muted-foreground text-sm leading-relaxed">
           {account && !canManageDrafts
             ? "当前账号仅可查看提报，无法新增、修改、删除或提交草稿。"
-            : "添加鞋款照片，按需选择工厂和填写备注。提交后进入待选款。"}
+            : "添加鞋款照片，按需选择工厂和填写备注。提交后进入待选款，默认由上传人负责，可在「已提报」中查看负责人。"}
         </p>
-        <ActivityLogButton module="buyer" title="买手提报操作记录" />
+        <div className="flex flex-wrap items-center gap-2">
+          {accountId && <SubmittedBuyerStyles key={accountId} accountId={accountId} scope={scope} disabled={busy} />}
+          <ActivityLogButton module="buyer" title="买手提报操作记录" />
+        </div>
       </div>
 
       <div className="grid min-w-0 items-start gap-5 xl:grid-cols-[16rem_minmax(0,1fr)]">
@@ -1012,11 +1016,11 @@ export function BuyerSubmissionWorkspace({ scope, environment }: { scope: string
             >
               <div
                 className="border-border space-y-2 border-b pb-4"
-                aria-label="买手账号"
+                aria-label="上传账号"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
-                    <span className="font-medium">买手</span>
+                    <span className="font-medium">上传人</span>
                     {draft.buyer ? (
                       <OwnerBadge
                         name={draft.buyer.name}
@@ -1044,7 +1048,7 @@ export function BuyerSubmissionWorkspace({ scope, environment }: { scope: string
                 </div>
                 {accountStatus === "anonymous" && (
                   <p className="text-muted-foreground text-sm">
-                    请在页面顶部登录，买手自动沿用工作台当前的飞书账号。
+                    登录后默认由上传人负责。
                   </p>
                 )}
                 {session.status === "error" && (

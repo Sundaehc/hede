@@ -10,6 +10,13 @@ def relative_image_path(image_path: str | Path, root: Path) -> Path | None:
     except ValueError:
         # Historical imports may use another UNC alias for the same share.
         root_name = root.name.casefold()
+        # NI was renamed on the share. Keep historical archive paths and US3 keys usable.
+        if root_name == "ni45度图":
+            old_root = root.with_name("NI图片")
+            if source_path.is_relative_to(old_root):
+                candidate = source_path.relative_to(old_root)
+                if candidate.parts and ".." not in candidate.parts:
+                    return candidate
         source_parts = source_path.parts
         for index in range(len(source_parts) - 1, -1, -1):
             if source_parts[index].casefold() != root_name:

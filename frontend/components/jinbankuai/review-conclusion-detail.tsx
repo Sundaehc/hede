@@ -87,24 +87,24 @@ export function ReviewDetailDialog({ id, onClose, onRecorded }: { id: string; on
   const detail = result.status === "success" ? result.data : null
   const inFlight = useRef(false)
   const [busy, setBusy] = useState(false)
-  const [pending, setPending] = useState<PendingReview | null>(null)
-  const [storageReady, setStorageReady] = useState(false)
+  const [initial] = useState(() => {
+    try {
+      return { pending: readPendingReview(id) }
+    } catch {
+      return null
+    }
+  })
+  const storageReady = initial !== null
+  const [pending, setPending] = useState<PendingReview | null>(initial?.pending ?? null)
   const [evidence, setEvidence] = useState("")
   const [correctionRevision, setCorrectionRevision] = useState<number | null>(null)
   const [correctionReason, setCorrectionReason] = useState("")
   const [decision, setDecision] = useState<ReviewDecision | "">("")
   const [confirm, setConfirm] = useState(false)
-  const [feedback, setFeedback] = useState<{ error: boolean; text: string } | null>(null)
+  const [feedback, setFeedback] = useState<{ error: boolean; text: string } | null>(
+    storageReady ? null : { error: true, text: "无法读取待核对记录。请联系管理员核对上次提交。" },
+  )
   const feedbackRef = useRef<HTMLParagraphElement>(null)
-
-  useEffect(() => {
-    try {
-      setPending(readPendingReview(id))
-      setStorageReady(true)
-    } catch {
-      setFeedback({ error: true, text: "无法读取待核对记录。请联系管理员核对上次提交。" })
-    }
-  }, [id])
 
   useEffect(() => {
     if (feedback) feedbackRef.current?.focus()
@@ -342,7 +342,8 @@ function ReviewMaterials({ detail, canReadWorkbook }: { detail: ReviewConclusion
   const manuallyEntered = materials.completion_method === "manual_entry"
   const sharedFields = Object.entries(productFields).flatMap(([field, label]): [string, string | number][] => {
     const value = materials.imported_fields?.[field]
-    return typeof value === "string" || typeof value === "number" ? [[label, value]] : []
+    const original = field === "factory" ? "资料提交时工厂" : label
+    return typeof value === "string" || typeof value === "number" ? [[original, value]] : []
   })
   return (
     <>
@@ -361,7 +362,7 @@ function ReviewMaterials({ detail, canReadWorkbook }: { detail: ReviewConclusion
         <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {Object.entries(productFields).map(([field, label]) => (
             <div key={field} className="min-w-0">
-              <dt className="text-muted-foreground text-xs">{label}</dt>
+              <dt className="text-muted-foreground text-xs">{field === "factory" ? "当前工厂" : label}</dt>
               <dd className="mt-1 text-sm [overflow-wrap:anywhere]">{detail.product_data[field as keyof typeof productFields] ?? "—"}</dd>
             </div>
           ))}
@@ -399,7 +400,7 @@ function ReviewMaterials({ detail, canReadWorkbook }: { detail: ReviewConclusion
               {actor?.name ? <OwnerBadge name={actor.name} avatarUrl={styleImageUrl(actor.avatar_url) ?? undefined} /> : <p className="text-muted-foreground">{link?.submission_conflict ? "提报账号待核对" : "暂无提报账号记录"}</p>}
               {link?.submission && !link.submission_conflict && <p className="text-muted-foreground">{showRecordTime(link.submission.submitted_at)}</p>}
               {!source.active && <p className="text-muted-foreground">该提报来源已失效</p>}
-              {source.supplier && <p className="text-muted-foreground">工厂 {source.supplier.name}{source.supplier.factory_code ? ` · ${source.supplier.factory_code}` : ""}</p>}
+              {source.supplier && <p className="text-muted-foreground">提报时工厂 {source.supplier.name}{source.supplier.factory_code ? ` · ${source.supplier.factory_code}` : ""}</p>}
               {source.buyer_text && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{source.buyer_text}</p>}
               {source.remark && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">备注：{source.remark}</p>}
               {images.length > 0 && (
@@ -433,7 +434,7 @@ function ReviewMaterials({ detail, canReadWorkbook }: { detail: ReviewConclusion
             <ol className="divide-border mt-2 divide-y">
               {[...detail.history].reverse().map((event) => (
                 <li key={event.request_id} className="space-y-1 py-2">
-                  <p className="font-medium">{event.node}{event.payload.decision ? ` · ${decisionLabel[event.payload.decision]}` : ""}</p>
+                  <p className="font-medium">{event.node}{event.event_type === "materials_factory_changed" ? " · 更换工厂" : ""}{event.payload.decision ? ` · ${decisionLabel[event.payload.decision]}` : ""}</p>
                   <p className="text-muted-foreground [overflow-wrap:anywhere]">{event.actor?.name ?? "—"} · {showRecordTime(event.occurred_at)}</p>
                   {event.payload.evidence && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{event.payload.evidence}</p>}
                   {event.correction_reason && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">更正原因 {event.correction_reason}</p>}

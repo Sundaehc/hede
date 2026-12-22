@@ -162,7 +162,6 @@ def release_claim(
             "released_from": None,
         }
 
-    now = datetime.now(timezone.utc)
     for r in links:
         # confirmed_at 是 NOT NULL，语义上是「这条来源被确认过的时间」，
         # 撤回只解除款号归属，不动它
@@ -382,16 +381,19 @@ def save_archive(
     subject = pending_style or db.scalar(select(JbkStyle).where(JbkStyle.style_no == style_no)
                                          .with_for_update().execution_options(populate_existing=True))
     if subject is not None and subject.workflow_version == meeting_workflow.VERSION:
+        if factory and factory != subject.factory:
+            materials = meeting_workflow.node(db, subject.id, "资料收集")
+            if materials and (materials.data or {}).get("factory_supplier"):
+                return {"reason": "materials_factory_conflict"}
         if meeting_workflow.archive_waits_for_approval(db, subject):
             return {"reason": "materials_approval_required"}
         if meeting_workflow.forward_blockers(db, subject):
             return {"reason": "review_rejected"}
-    renamed = {}
     if pending_style is not None and pending_style.style_no != style_no:
         old_no = pending_style.style_no
         pending_style.style_no = style_no
         db.flush()
-        renamed = rename_style_no(db, old_no=old_no, new_no=style_no)
+        rename_style_no(db, old_no=old_no, new_no=style_no)
 
     style = db.execute(
         select(JbkStyle).where(JbkStyle.style_no == style_no).with_for_update()

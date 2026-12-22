@@ -80,7 +80,8 @@ def _payloads(db, rows, *, include_manual_materials=False):
     images = repo.style_image_choices(db, [s.style_no for s in styles if s.id not in conflicts])
     ids = [s.id for s in styles]
     latest = (select(func.max(JbkWorkflowEvent.id))
-              .where(JbkWorkflowEvent.style_id.in_(ids), JbkWorkflowEvent.node == "资料收集")
+              .where(JbkWorkflowEvent.style_id.in_(ids), JbkWorkflowEvent.node == "资料收集",
+                     JbkWorkflowEvent.event_type != "materials_factory_changed")
               .group_by(JbkWorkflowEvent.style_id))
     events = {e.style_id: e for e in db.scalars(select(JbkWorkflowEvent)
               .where(JbkWorkflowEvent.id.in_(latest)))} if ids else {}

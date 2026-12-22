@@ -1,46 +1,38 @@
 "use client"
 
-import { useEffect, useId, useRef, useState, type FormEvent } from "react"
+import Link from "next/link"
+import { memo, useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react"
 import { createPortal } from "react-dom"
 import { CalendarDays, ChevronLeft, ChevronRight, ClipboardList, Plus } from "lucide-react"
 import { useAuthSession } from "@/components/jinbankuai/auth-session"
-import { Button } from "@/components/ui/button"
+import { Button, buttonClassName } from "@/components/ui/button"
 import { ConfirmationDialog } from "@/components/jinbankuai/ui/confirmation-dialog"
 import { Input } from "@/components/ui/input"
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ApiError, readStockingRequest, submitStockingRequest, type StockingReceipt, type StockingRequestBody } from "@/lib/jinbankuai/api"
 import { newPickingRequestId } from "@/lib/jinbankuai/picking-pending"
-import { IDENTITY_UUID } from "@/lib/jinbankuai/style-identity"
+import { isStockingTime } from "@/lib/jinbankuai/stocking-time"
+import { showRecordTime } from "@/lib/jinbankuai/style-detail"
+import { STOCKING_REQUESTS, VIEW_STOCKING_REQUEST } from "@/lib/jinbankuai/workspace-pages"
 import { StockingApplicationInfo } from "../stocking-application-info"
 import { StockingGoodsImage } from "../stocking-goods-image"
 import { categoryOptions, channelOptions } from "../stocking-request-options"
+import {
+  MAX_LINES, MAX_QUANTITY, clearPending, emptyFields, isValidGoodsNo, readArrivalDate,
+  readDraft, readPending, saveDraft, type StockingLine,
+} from "./stocking-session"
 
 const controlClass = "min-h-11 md:min-h-9"
 const detailCellClass = "min-w-0 max-lg:p-0 lg:px-1.5"
 const detailLabelClass = "text-muted-foreground mb-1 block text-xs lg:sr-only"
 const weekDays = ["一", "二", "三", "四", "五", "六", "日"]
-const MAX_LINES = 200
-const MAX_QUANTITY = 2_147_483_647
-
-type StockingLine = {
-  id: number
-  goodsNo: string
-  quantity: string
-  expectedArrival: string
-}
+const draftErrors = {
+  restore: "无法恢复本页草稿，重新填写后将替换旧草稿。",
+  save: "草稿未保存，请保留当前页面并检查浏览器会话存储。",
+} as const
+const backLinkClass = `${buttonClassName} ${controlClass} border-border bg-card hover:bg-muted border`
 
 type EditableLineField = Exclude<keyof StockingLine, "id">
-
-function isValidGoodsNo(value: string) {
-  return /^[A-Z0-9]{3,64}$/.test(value.trim().toUpperCase())
-}
-
-function readArrivalDate(value: string) {
-  const text = value.trim().replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3")
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(text) || text.startsWith("0000")) return ""
-  const date = new Date(`${text}T00:00:00Z`)
-  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === text ? text : ""
-}
 
 function localDateString(date: Date) {
   const year = date.getFullYear()
@@ -81,7 +73,7 @@ function ArrivalDateField({
   const invalid = touched && Boolean(value.trim()) && !date
   const selectedDate = dateFromString(date)
   const today = localDateString(new Date())
-  const calendarDays = Array.from({ length: 42 }, (_, index) => {
+  const calendarDays = !isOpen ? [] : Array.from({ length: 42 }, (_, index) => {
     const firstWeekday = (viewMonth.getDay() + 6) % 7
     return new Date(viewMonth.getFullYear(), viewMonth.getMonth(), index - firstWeekday + 1)
   })
@@ -108,7 +100,7 @@ function ArrivalDateField({
     const anchorMonth = selectedDate ?? new Date()
     setViewMonth(monthStart(anchorMonth))
     updatePosition()
-    if (focusDate) setPendingFocusDate(localDateString(anchorMonth))
+    setPendingFocusDate(focusDate ? localDateString(anchorMonth) : null)
     setIsOpen(true)
   }
 
@@ -120,10 +112,8 @@ function ArrivalDateField({
 
   useEffect(() => {
     if (!isOpen) return
-    updatePosition()
     if (pendingFocusDate) {
       document.querySelector<HTMLButtonElement>(`[data-calendar-date="${pendingFocusDate}"]`)?.focus()
-      setPendingFocusDate(null)
     }
     const field = fieldRef.current
     const popup = document.getElementById(dialogId)
@@ -135,7 +125,8 @@ function ArrivalDateField({
         ? below
         : Math.max(12, fieldRect.top - popupRect.height - 6)
       const left = Math.min(Math.max(12, fieldRect.left), window.innerWidth - popupRect.width - 12)
-      setPosition({ top, left })
+      popup.style.top = top + "px"
+      popup.style.left = left + "px"
     }
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return
@@ -294,7 +285,7 @@ function ArrivalDateField({
   )
 }
 
-function StockingDetailRow({
+const StockingDetailRow = memo(function StockingDetailRow({
   number,
   line,
   onChange,
@@ -302,8 +293,8 @@ function StockingDetailRow({
 }: {
   number: number
   line: StockingLine
-  onChange: <K extends EditableLineField>(field: K, value: StockingLine[K]) => void
-  onRemove: () => void
+  onChange: (id: number, field: EditableLineField, value: string) => void
+  onRemove: (id: number) => void
 }) {
   const goodsNo = line.goodsNo
   const [goodsNoChecked, setGoodsNoChecked] = useState(false)
@@ -312,32 +303,31 @@ function StockingDetailRow({
   const invalid = goodsNoChecked && Boolean(goodsNo.trim()) && !validGoodsNo
 
   useEffect(() => {
-    setGoodsNoChecked(false)
     if (!validGoodsNo) return
     const timer = window.setTimeout(() => setGoodsNoChecked(true), 420)
     return () => window.clearTimeout(timer)
   }, [goodsNo, validGoodsNo])
 
   function checkGoodsNo() {
-    const normalized = goodsNo.trim().toUpperCase()
-    if (normalized !== goodsNo) onChange("goodsNo", normalized)
+    const normalized = validGoodsNo ? goodsNo.trim().toUpperCase() : goodsNo.trim()
+    if (normalized !== goodsNo) onChange(line.id, "goodsNo", normalized)
     setGoodsNoChecked(true)
   }
 
   return (
-    <TableRow role="row" className="hover:bg-transparent max-lg:grid max-lg:gap-3 max-lg:p-4 sm:max-lg:grid-cols-2">
+    <TableRow role="row" className="hover:bg-transparent max-lg:grid max-lg:gap-3 max-lg:p-4 max-sm:grid-cols-[3.5rem_minmax(0,1fr)] max-sm:items-end sm:max-lg:grid-cols-2 max-sm:[&>td:nth-child(n+4)]:col-span-full">
       <TableCell role="cell" className="tabular text-muted-foreground text-xs max-lg:col-span-full max-lg:p-0 max-lg:font-medium lg:[&:not(:last-child)]:border-r">
         <span className="lg:hidden">明细 </span>{number}
       </TableCell>
       <TableCell role="cell" className={`${detailCellClass} lg:[&:not(:last-child)]:border-r`}>
-        <span className={detailLabelClass}>图片</span>
+        <span className="sr-only">图片</span>
         {validGoodsNo && goodsNoChecked ? (
           <StockingGoodsImage
             key={goodsNo.trim().toUpperCase()}
             goodsNo={goodsNo.trim().toUpperCase()}
             loading="eager"
           />
-        ) : <span className="text-muted-foreground">—</span>}
+        ) : <span className="text-muted-foreground max-sm:bg-muted/40 max-sm:grid max-sm:size-14 max-sm:place-items-center max-sm:rounded-lg">—</span>}
       </TableCell>
       <TableCell role="cell" className={`${detailCellClass} lg:[&:not(:last-child)]:border-r`}>
         <label className="block min-w-0">
@@ -355,7 +345,8 @@ function StockingDetailRow({
             maxLength={64}
             className={`${controlClass} font-mono lg:px-2`}
             onChange={(event) => {
-              onChange("goodsNo", event.target.value)
+              setGoodsNoChecked(false)
+              onChange(line.id, "goodsNo", event.target.value)
             }}
             onBlur={checkGoodsNo}
             onKeyDown={(event) => {
@@ -381,7 +372,7 @@ function StockingDetailRow({
             aria-label={`明细 ${number} 申请数量`}
             value={line.quantity}
             className={`${controlClass} tabular text-right [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none lg:px-2`}
-            onChange={(event) => onChange("quantity", event.target.value)}
+            onChange={(event) => onChange(line.id, "quantity", event.target.value)}
           />
         </label>
       </TableCell>
@@ -390,71 +381,129 @@ function StockingDetailRow({
         <ArrivalDateField
           number={number}
           value={line.expectedArrival}
-          onChange={(value) => onChange("expectedArrival", value)}
+          onChange={(value) => onChange(line.id, "expectedArrival", value)}
         />
       </TableCell>
       <TableCell role="cell" className="text-center max-lg:col-span-full max-lg:p-0 max-lg:text-right lg:px-1">
-        <Button variant="ghost" className={`${controlClass} text-danger-text`} aria-label={`删除明细 ${number}`} onClick={onRemove}>
+        <Button variant="ghost" className={`${controlClass} text-danger-text`} aria-label={`删除明细 ${number}`} onClick={() => onRemove(line.id)}>
           删除
         </Button>
       </TableCell>
     </TableRow>
   )
-}
+})
 
 export default function NewStockingRequestPage() {
   const { state: session } = useAuthSession()
-  const accountId = session.status === "authenticated" ? session.user.open_id : null
+  const account = session.status === "authenticated" ? session.user.open_id : null
+  // 临时网络异常会隐藏工作区，保留原账号的表单直到身份重新核实。
+  const [initialAccount] = useState(account)
+  const accountId = account ?? initialAccount
   const environment = process.env.BUYER_DRAFT_SCOPE
-  const pendingKey = accountId && environment ? `jinbankuai:stocking-pending:v1:${environment}:${accountId}` : null
-  const [lines, setLines] = useState<StockingLine[]>([])
+  if (session.status === "loading" && !accountId) {
+    return <p role="status" className="surface-panel p-4 text-sm">正在核对申请人…</p>
+  }
+  if (!accountId || !environment) {
+    return <p role="alert" className="surface-panel p-4 text-sm">无法确认当前账号或环境，请重新加载。</p>
+  }
+  if (session.status === "authenticated" && session.user.can_create_stocking_request !== true) {
+    return <section className="surface-panel space-y-4 p-5 text-sm">
+      <h1 className="page-title">运营备货申请</h1>
+      <p role="status">当前账号未开放新增备货申请，请由运营人员提交。</p>
+      <Link href={STOCKING_REQUESTS} className={backLinkClass}>查看备货申请</Link>
+    </section>
+  }
+  const scope = `${environment}:${accountId}`
+  return <StockingForm key={scope} scope={scope} accountId={accountId} active={account !== null} />
+}
+
+function StockingForm({ scope, accountId, active }: { scope: string; accountId: string; active: boolean }) {
+  const pendingKey = `jinbankuai:stocking-pending:v1:${scope}`
+  const draftKey = `jinbankuai:stocking-draft:v1:${scope}`
+  const [initial] = useState(() => {
+    let saved: StockingRequestBody | null
+    try {
+      saved = readPending(pendingKey, accountId)
+    } catch {
+      return { blocked: true, message: "无法读取本次会话的待核对记录，请保留当前页面并联系管理员。" }
+    }
+    if (saved) {
+      return {
+        saved, message: "有一笔申请待核对，请先查询提交结果。",
+        fields: { channel: saved.channel, category: saved.category, description: saved.description },
+        lines: saved.lines.map((line, i) => ({
+          id: i + 1, goodsNo: line.goods_no, quantity: String(line.quantity), expectedArrival: line.expected_arrival_date,
+        })),
+      }
+    }
+    try {
+      const draft = readDraft(draftKey)
+      if (!draft) return {}
+      const { lines, ...fields } = draft
+      return { fields, lines: lines.map((line, i) => ({ ...line, id: i + 1 })), restored: true }
+    } catch {
+      return { restoreError: true }
+    }
+  })
+  const [fields, setFields] = useState(initial.fields ?? emptyFields)
+  const [lines, setLines] = useState<StockingLine[]>(initial.lines ?? [])
   const [confirmation, setConfirmation] = useState<Omit<StockingRequestBody, "request_id"> | null>(null)
-  const [pending, setPending] = useState<StockingRequestBody | null>(null)
-  const [checkedKey, setCheckedKey] = useState<string | null>(null)
+  const [pending, setPending] = useState<StockingRequestBody | null>(initial.saved ?? null)
+  const [receipt, setReceipt] = useState<StockingReceipt | null>(null)
+  const [restored, setRestored] = useState(Boolean(initial.restored))
+  const [draftError, setDraftError] = useState<keyof typeof draftErrors | null>(initial.restoreError ? "restore" : null)
+  const [confirmClear, setConfirmClear] = useState(false)
+  const [formVersion, setFormVersion] = useState(0)
   const [busy, setBusy] = useState(false)
   const [canRetry, setCanRetry] = useState(false)
-  const [message, setMessage] = useState("")
-  const formRef = useRef<HTMLFormElement>(null)
+  const [message, setMessage] = useState(initial.message ?? "")
   const sending = useRef(false)
-  const nextLine = useRef(1)
-  const canSubmit = session.status === "authenticated" && session.user.allowed_actions?.includes("stocking-requests:submit")
-  const locked = busy || pending !== null || !canSubmit
-  const ready = !!canSubmit && pendingKey !== null && checkedKey === pendingKey
+  const nextLine = useRef((initial.lines?.length ?? 0) + 1)
+  const receiptHeading = useRef<HTMLHeadingElement>(null)
+  const ready = active && !initial.blocked
+  const locked = !ready || busy || pending !== null
+  const hasDraft = Boolean(fields.channel || fields.category || fields.description || lines.length)
 
   useEffect(() => {
-    setConfirmation(null)
-    if (!pendingKey) return
-    setCheckedKey(null)
-    setPending(null)
-    setCanRetry(false)
+    if (!ready || pending || receipt || (!hasDraft && draftError === "restore")) return
+    // Persist the current edit even when the form unmounts immediately after a change.
     try {
-      const raw = sessionStorage.getItem(pendingKey)
-      if (raw !== null) {
-        const saved = JSON.parse(raw) as StockingRequestBody
-        if (!saved || typeof saved.request_id !== "string" || !IDENTITY_UUID.test(saved.request_id) ||
-            saved.expected_applicant_open_id !== accountId || !Array.isArray(saved.lines) || !saved.lines.length) {
-          throw new Error("Invalid pending stocking request")
-        }
-        setPending(saved)
-        const form = formRef.current
-        if (form) {
-          const channel = form.elements.namedItem("channel") as HTMLSelectElement
-          const category = form.elements.namedItem("category") as HTMLSelectElement
-          const description = form.elements.namedItem("description") as HTMLTextAreaElement
-          channel.value = saved.channel
-          category.value = saved.category
-          description.value = saved.description
-        }
-        setLines(saved.lines.map((line) => ({
-          id: nextLine.current++, goodsNo: line.goods_no, quantity: String(line.quantity), expectedArrival: line.expected_arrival_date,
-        })))
-        setMessage("有一笔申请待核对，请先查询提交结果。")
-      }
-      setCheckedKey(pendingKey)
+      saveDraft(draftKey, fields, lines)
     } catch {
-      setMessage("无法读取本次会话的待核对记录，请保留当前页面并联系管理员。")
+      queueMicrotask(() => setDraftError("save"))
+      return
     }
-  }, [accountId, pendingKey])
+    if (draftError || (!hasDraft && restored)) {
+      queueMicrotask(() => {
+        setDraftError(null)
+        if (!hasDraft) setRestored(false)
+      })
+    }
+  }, [ready, pending, receipt, draftKey, fields, lines, hasDraft, draftError, restored])
+
+  useEffect(() => {
+    if (receipt) receiptHeading.current?.focus()
+  }, [receipt])
+
+  function resetForm() {
+    setFields(emptyFields)
+    setLines([])
+    setMessage("")
+    setRestored(false)
+    setDraftError(null)
+    setFormVersion((current) => current + 1)
+  }
+
+  function clearDraft() {
+    if (locked || sending.current) return
+    setConfirmClear(false)
+    try {
+      sessionStorage.removeItem(draftKey)
+      resetForm()
+    } catch {
+      setMessage("无法清空草稿，请检查浏览器会话存储。")
+    }
+  }
 
   function addLine(copyFirst = false) {
     const id = nextLine.current++
@@ -470,26 +519,30 @@ export default function NewStockingRequestPage() {
     })
   }
 
-  function updateLine<K extends EditableLineField>(id: number, field: K, value: StockingLine[K]) {
-    if (sending.current || pending) return
+  const updateLine = useCallback((id: number, field: EditableLineField, value: string) => {
+    if (locked || sending.current) return
     setLines((current) => current.map((line) => line.id === id ? { ...line, [field]: value } : line))
-  }
+  }, [locked])
+
+  const removeLine = useCallback((id: number) => {
+    if (locked || sending.current) return
+    setLines((current) => current.filter((line) => line.id !== id))
+  }, [locked])
 
   function confirmReceipt(result: StockingReceipt, body: StockingRequestBody, key: string) {
     if (result?.request_id !== body.request_id || result.line_count !== body.lines.length ||
-        typeof result.submitted_at !== "string" || !result.submitted_at.endsWith("Z") ||
-        !Number.isFinite(Date.parse(result.submitted_at))) {
+        !isStockingTime(result.submitted_at)) {
       throw new Error("未能核实申请回执")
     }
-    sessionStorage.removeItem(key)
+    clearPending(key, body, draftKey)
     setPending(null)
     setCanRetry(false)
-    formRef.current?.reset()
-    setLines([])
-    setMessage("")
+    resetForm()
+    setReceipt(result)
   }
 
   async function send(body: StockingRequestBody, key: string, retry = false) {
+    if (!ready || body.expected_applicant_open_id !== accountId) return
     if (sending.current) return
     sending.current = true
     setBusy(true)
@@ -508,7 +561,12 @@ export default function NewStockingRequestPage() {
       confirmReceipt(await submitStockingRequest(body, AbortSignal.timeout(20000)), body, key)
     } catch (error) {
       if (!retry && error instanceof ApiError && [401, 403, 404, 405, 422].includes(error.status)) {
-        sessionStorage.removeItem(key)
+        try {
+          clearPending(key, body)
+        } catch {
+          setMessage("无法清除待核对记录，请检查浏览器会话存储后再核对。")
+          return
+        }
         setPending(null)
         setMessage([404, 405].includes(error.status) ? "当前后端尚未加载备货申请提交接口。" : error.message)
       } else {
@@ -521,7 +579,7 @@ export default function NewStockingRequestPage() {
   }
 
   async function checkReceipt() {
-    if (!pending || !pendingKey || !ready || sending.current) return
+    if (!pending || !ready || sending.current) return
     sending.current = true
     setBusy(true)
     setMessage("")
@@ -543,11 +601,10 @@ export default function NewStockingRequestPage() {
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!ready || !accountId || locked || confirmation || sending.current) return
-    const form = new FormData(event.currentTarget)
-    const channel = String(form.get("channel") ?? "")
-    const category = String(form.get("category") ?? "")
-    const description = String(form.get("description") ?? "").trim()
+    if (locked || confirmation || confirmClear || sending.current) return
+    const { channel, category } = fields
+    const description = fields.description.trim()
+
     if (!channelOptions.includes(channel) || !categoryOptions.includes(category) || !description) {
       setMessage("请填写申请渠道、申请类别和申请说明。")
       return
@@ -561,7 +618,8 @@ export default function NewStockingRequestPage() {
       const goodsNo = line.goodsNo.trim().toUpperCase()
       const date = readArrivalDate(line.expectedArrival)
       const quantity = Number(line.quantity)
-      if (!isValidGoodsNo(goodsNo) || !Number.isInteger(quantity) || quantity <= 0 || quantity > MAX_QUANTITY || !date) {
+      if (!isValidGoodsNo(line.goodsNo) || !/^\d+$/.test(line.quantity) ||
+          !Number.isInteger(quantity) || quantity <= 0 || quantity > MAX_QUANTITY || !date) {
         setMessage(`请核对第 ${index + 1} 行的货号、申请数量和期望到货日期。`)
         return
       }
@@ -572,7 +630,7 @@ export default function NewStockingRequestPage() {
   }
 
   async function confirmSubmission() {
-    if (!confirmation || !pendingKey || !ready || locked || sending.current ||
+    if (!confirmation || locked || sending.current ||
         confirmation.expected_applicant_open_id !== accountId) return
     try {
       await send({ ...confirmation, request_id: newPickingRequestId() }, pendingKey)
@@ -581,19 +639,44 @@ export default function NewStockingRequestPage() {
     }
   }
 
-  if (session.status === "authenticated" && !canSubmit) {
-    return <p className="surface-panel p-5 text-sm">当前账号仅可查看备货申请，无法提交新申请。</p>
+  if (receipt) {
+    return (
+      <div className="app-content-wide min-w-0">
+        <header className="page-header"><h1 className="page-title">运营申请</h1></header>
+        <section className="surface-panel space-y-3 p-4 md:p-5" aria-labelledby="receipt-heading">
+          <h2 id="receipt-heading" ref={receiptHeading} tabIndex={-1} className="text-success-text text-base font-semibold">
+            备货申请已提交
+          </h2>
+          <p className="text-sm">
+            <time className="tabular" dateTime={receipt.submitted_at}>{showRecordTime(receipt.submitted_at)}</time>
+            <span className="mx-2" aria-hidden="true">·</span>共 {receipt.line_count} 条明细
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Link
+              href={{ pathname: VIEW_STOCKING_REQUEST, query: { applicant_open_id: accountId, submitted_at: receipt.submitted_at } }}
+              prefetch={false}
+              className={`${buttonClassName} ${controlClass} bg-primary text-primary-foreground hover:opacity-90`}
+            >查看申请</Link>
+            <Link href={STOCKING_REQUESTS} className={backLinkClass}>返回申请清单</Link>
+            <Button className={controlClass} variant="ghost" onClick={() => setReceipt(null)}>继续新增</Button>
+          </div>
+        </section>
+      </div>
+    )
   }
 
   return (
     <div className="app-content-wide min-w-0">
       <header className="page-header">
         <h1 className="page-title">运营申请</h1>
+        <Link href={STOCKING_REQUESTS} className={backLinkClass}>返回申请清单</Link>
       </header>
 
-      <form ref={formRef} className="min-w-0 space-y-5" onSubmit={onSubmit}>
+      <form className="min-w-0 space-y-5" onSubmit={onSubmit}>
+        {draftError && <p role="alert" className="text-danger-text text-sm">{draftErrors[draftError]}</p>}
+        {restored && !pending && !draftError && <p role="status" className="text-muted-foreground text-sm">已恢复当前标签页的未提交草稿。</p>}
         <fieldset disabled={locked} className="min-w-0 space-y-5">
-          <StockingApplicationInfo />
+          <StockingApplicationInfo key={formVersion} value={fields} onChange={setFields} />
 
           <section className="surface-panel min-w-0 overflow-hidden" aria-labelledby="stocking-details-heading">
             <div className="border-border flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 md:px-5">
@@ -638,8 +721,8 @@ export default function NewStockingRequestPage() {
                     key={line.id}
                     number={index + 1}
                     line={line}
-                    onChange={(field, value) => updateLine(line.id, field, value)}
-                    onRemove={() => setLines((current) => current.filter((item) => item.id !== line.id))}
+                    onChange={updateLine}
+                    onRemove={removeLine}
                   />
                 ))}
               </TableBody>
@@ -671,23 +754,38 @@ export default function NewStockingRequestPage() {
 
         {message && <p role="status" className="text-danger-text text-sm">{message}</p>}
         <footer className="flex flex-wrap items-center justify-between gap-3">
-          <p aria-live="polite" className="text-muted-foreground text-sm">共 {pending?.lines.length ?? lines.length} 条明细</p>
+          <p aria-live="polite" className="text-muted-foreground text-sm">
+            共 {pending?.lines.length ?? lines.length} 条明细
+            {hasDraft && !pending && ready && !draftError && " · 草稿已保存到当前标签页"}
+          </p>
           {pending ? (
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" className={controlClass} disabled={busy || !ready} onClick={() => void checkReceipt()}>
                 {busy ? "正在处理…" : "查询提交结果"}
               </Button>
-              {canRetry && pendingKey && (
+              {canRetry && (
                 <Button className={controlClass} disabled={busy || !ready} onClick={() => void send(pending, pendingKey, true)}>
                   重试原申请
                 </Button>
               )}
             </div>
           ) : (
-            <Button type="submit" className={controlClass} disabled={busy || !ready}>提交申请</Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" className={controlClass} disabled={locked || !hasDraft} onClick={() => setConfirmClear(true)}>清空草稿</Button>
+              <Button type="submit" className={controlClass} disabled={locked}>提交申请</Button>
+            </div>
           )}
         </footer>
       </form>
+      {confirmClear && (
+        <ConfirmationDialog open title="清空草稿" onClose={() => setConfirmClear(false)}>
+          <p className="text-sm">将清空本页的申请信息和全部 {lines.length} 条明细，清空后无法恢复。</p>
+          <div className="mt-4 flex flex-wrap justify-end gap-2">
+            <Button autoFocus variant="outline" className={controlClass} onClick={() => setConfirmClear(false)}>取消</Button>
+            <Button className={controlClass} disabled={locked} onClick={clearDraft}>确认清空</Button>
+          </div>
+        </ConfirmationDialog>
+      )}
       {confirmation && (
         <ConfirmationDialog open title="确认提交备货申请" busy={busy} onClose={() => setConfirmation(null)}>
           <p className="text-sm">

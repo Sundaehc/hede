@@ -46,7 +46,7 @@ def test_refresh_all_includes_hejin_and_lee_cooper_archives(tmp_path, monkeypatc
 def image_stage(tmp_path, monkeypatch):
     settings = SimpleNamespace(database_url="sqlite://", ucloud_us3_configured=True, image_roots={"cbanner": tmp_path})
     statuses = Mock()
-    statuses.is_success.side_effect = lambda name, business_date: name == images.PRODUCT_TASK_NAME
+    statuses.is_success.return_value = False
     products = Mock()
     factory = Mock(return_value=products)
     refresh = Mock(return_value={"accepted": True, "status": "completed", "results": {}})
@@ -61,14 +61,18 @@ def image_stage(tmp_path, monkeypatch):
     return SimpleNamespace(settings=settings, statuses=statuses, products=products, factory=factory, refresh=refresh, upload=upload)
 
 
-def test_daily_images_wait_for_archive_before_running_or_marking_success(image_stage):
+def test_daily_images_retry_after_directory_is_restored(image_stage, tmp_path):
     stage = image_stage
-    stage.statuses.is_success.side_effect = lambda name, business_date: name == images.TASK_NAME
+    share = tmp_path / "NI45度图"
+    stage.settings.image_roots["ni"] = share
     assert images.run_daily_refresh(stage.settings, stage.statuses, BUSINESS_DATE) == 1
     stage.factory.assert_not_called()
     stage.refresh.assert_not_called()
     stage.upload.assert_not_called()
-    assert stage.statuses.mark_finished.call_args.kwargs["status"] == "skipped"
+    share.mkdir()
+    assert images.run_daily_refresh(stage.settings, stage.statuses, BUSINESS_DATE) == 0
+    assert [call.kwargs["status"] for call in stage.statuses.mark_finished.call_args_list] == ["failed", "success"]
+    stage.upload.assert_called_once()
 
 
 def test_daily_images_skip_completed_day(image_stage):
@@ -89,7 +93,8 @@ def test_daily_images_refresh_then_upload_before_marking_success(image_stage):
     sequence.attach_mock(stage.statuses.mark_finished, "finish")
     assert images.run_daily_refresh(stage.settings, stage.statuses, BUSINESS_DATE) == 0
     assert [call[0] for call in sequence.mock_calls] == ["refresh", "upload", "finish"]
-    stage.refresh.assert_called_once_with(settings=stage.settings, repository=stage.products, brand=None, overwrite=False)
+    stage.refresh.assert_called_once_with(settings=stage.settings, repository=stage.products, brand=None,
+                                          overwrite=False, repair_broken=True)
     stage.upload.assert_called_once_with(settings=stage.settings, repository=stage.products, brands=None, force=False, dry_run=False)
     assert stage.statuses.mark_finished.call_args.kwargs["status"] == "success"
     assert stage.statuses.mark_finished.call_args.kwargs["result"]["us3_sync"]["missing"] == 2
@@ -141,13 +146,23 @@ def test_daily_images_require_configured_storage(image_stage):
     assert stage.statuses.mark_finished.call_args.kwargs["status"] == "failed"
 
 
-def test_daily_images_reject_unavailable_shared_directory(image_stage, tmp_path):
+@pytest.mark.parametrize("brand", ["cbanner", "ni"])
+def test_daily_images_reject_unavailable_shared_directory(image_stage, tmp_path, capsys, brand):
+    from collections import deque
+    from scripts.run_scheduled_task import _error_summary
+
     stage = image_stage
-    stage.settings.image_roots = {"cbanner": tmp_path / "unavailable"}
+    stage.settings.image_roots[brand] = tmp_path / "unavailable"
     assert images.run_daily_refresh(stage.settings, stage.statuses, BUSINESS_DATE) == 1
     stage.refresh.assert_not_called()
     stage.upload.assert_not_called()
-    assert stage.statuses.mark_finished.call_args.kwargs["status"] == "failed"
+    recorded = stage.statuses.mark_finished.call_args.kwargs
+    assert recorded["status"] == "failed"
+    assert recorded["result"]["image_brand"] == brand
+    summary = _error_summary(deque(capsys.readouterr().out.splitlines(keepends=True)))
+    assert summary == f"[FAILED] {recorded['message']}"
+    assert f"{brand.upper()}_IMAGE_ROOT" in summary
+    assert str(tmp_path) not in summary
 
 
 def test_daily_images_crossing_midnight_are_not_marked_successful(image_stage, monkeypatch):

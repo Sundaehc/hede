@@ -1,5 +1,6 @@
 import { IDENTITY_UUID } from "./style-identity"
 import type { PageData, StyleImage } from "./types"
+import type { SupplierOption } from "./suppliers"
 
 export type MaterialsStatus = "pending" | "completed"
 export type MaterialsFilter = MaterialsStatus | "all"
@@ -157,6 +158,8 @@ export interface MaterialsItem {
   revision: number
   can_submit: boolean
   can_correct?: boolean | null
+  can_edit_factory?: boolean
+  factory_supplier?: SupplierOption | null
   can_edit_style_no?: boolean | null
   unavailable_reason: string | null
   entered_at: string
@@ -167,6 +170,50 @@ export interface MaterialsItem {
 
 export type MaterialsPage = PageData<MaterialsItem>
 
+export function currentFactoryLabel(detail: Pick<MaterialsItem, "factory" | "factory_supplier">) {
+  const code = detail.factory_supplier?.factory_code
+  return detail.factory ? `${detail.factory}${code ? ` · ${code}` : ""}` : "未设置"
+}
+
+export interface FactoryChangeInput {
+  request_id: string
+  expected_actor_open_id: string
+  expected_revision: number
+  expected_factory: string | null
+  expected_supplier_id: string | null
+  supplier_id: string
+  supplier_name: string
+  factory_code: string | null
+  reason: string
+}
+
+export interface FactoryChangeResult {
+  request_id: string
+  permanent_style_id: string
+  event_type: "materials_factory_changed"
+  node: "资料收集"
+  revision: number
+  status: "active" | "passed"
+  previous_factory: string | null
+  supplier: SupplierOption
+  occurred_at: string
+  replayed: boolean
+}
+
+export type FactoryChangeRequest = { request_id: string; retry_allowed: false } & (
+  | { state: "recorded"; result: FactoryChangeResult }
+  | { state: "unknown"; result: null }
+)
+
+export interface PendingFactoryChange {
+  accountId: string
+  id: string
+  requestId: string
+  revision: number
+  status: MaterialsStatus
+  supplierId: string
+}
+
 export interface MaterialsVersion {
   style_no: string | null
   collection: MaterialsCollection | null
@@ -175,6 +222,7 @@ export interface MaterialsVersion {
 }
 
 export interface MaterialsCorrection {
+  event_type?: "materials_corrected" | "materials_factory_changed"
   request_id: string
   occurred_at: string
   actor: { id: string; name?: string | null }
@@ -276,7 +324,7 @@ export function readPendingMaterials(id: string): PendingMaterials | null {
 }
 
 export function savePendingMaterials(entry: PendingMaterials) {
-  if (readPendingMaterials(entry.id)) throw new Error("这款已有待核对请求，请刷新页面后核对。")
+  if (readPendingMaterials(entry.id) || readPendingFactory(entry.id)) throw new Error("这款已有待核对请求，请刷新页面后核对。")
   sessionStorage.setItem(pendingKey(entry.id), JSON.stringify(entry))
 }
 
@@ -290,6 +338,36 @@ export function matchesMaterialsResult(result: MaterialsResult | null, entry: Pe
     (!entry.styleNo || result.style_no === entry.styleNo) &&
     (entry.correcting === undefined || result.event_type === (entry.correcting ? "materials_corrected" : "materials_imported")) &&
     result.revision === entry.revision + 1
+}
+
+export function readPendingFactory(id: string): PendingFactoryChange | null {
+  const raw = sessionStorage.getItem(`${pendingKey(id)}:factory`)
+  if (raw === null) return null
+  const value = JSON.parse(raw) as Partial<PendingFactoryChange> | null
+  if (!value || value.id !== id || !IDENTITY_UUID.test(id) || !isMaterialsRevision(value.revision) ||
+      typeof value.requestId !== "string" || !IDENTITY_UUID.test(value.requestId) ||
+      typeof value.accountId !== "string" || !value.accountId ||
+      typeof value.supplierId !== "string" || !/^[1-9][0-9]{0,18}$/.test(value.supplierId) ||
+      (value.status !== "pending" && value.status !== "completed")) {
+    throw new Error("工厂变更记录无法读取，请联系管理员，暂勿重复提交。")
+  }
+  return value as PendingFactoryChange
+}
+
+export function savePendingFactory(entry: PendingFactoryChange) {
+  if (readPendingMaterials(entry.id) || readPendingFactory(entry.id)) throw new Error("这款已有待核对请求，请先核对。")
+  sessionStorage.setItem(`${pendingKey(entry.id)}:factory`, JSON.stringify(entry))
+}
+
+export function clearPendingFactory(entry: PendingFactoryChange) {
+  if (readPendingFactory(entry.id)?.requestId === entry.requestId) sessionStorage.removeItem(`${pendingKey(entry.id)}:factory`)
+}
+
+export function matchesFactoryResult(result: FactoryChangeResult | null, entry: PendingFactoryChange) {
+  return result?.request_id === entry.requestId && result.permanent_style_id === entry.id &&
+    result.event_type === "materials_factory_changed" && result.node === "资料收集" &&
+    result.status === (entry.status === "pending" ? "active" : "passed") &&
+    result.revision === entry.revision + 1 && result.supplier?.id === entry.supplierId
 }
 
 export function materialsWorkbookHref(id: string, url?: string | null) {
