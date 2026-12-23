@@ -59,8 +59,8 @@ def test_excel_import_retains_hejin_style_fields_and_separate_heel_heights(monke
         "heel_height": "高跟", "rear_heel_height": "5cm",
     }
     workbook = Workbook()
-    workbook.active.append(["货号", "条码构成逻辑", *[import_export._export_label(field, brand) for field in values]])
-    workbook.active.append(["HJ-001", "货号+颜色代码+尺码", *values.values()])
+    workbook.active.append(["货号", "条码构成逻辑", "颜色", "颜色代码", *[import_export._export_label(field, brand) for field in values]])
+    workbook.active.append(["HJ-001", "货号+颜色代码+尺码", "黑色", "01", *values.values()])
     buffer = io.BytesIO()
     workbook.save(buffer)
     workbook.close()

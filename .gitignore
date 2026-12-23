@@ -48,6 +48,8 @@ backend/tests/*
 !backend/tests/test_inventory_export_jobs.py
 !backend/tests/test_new_product_stocking.py
 !backend/tests/test_inventory_import_product_validation.py
+!backend/tests/test_product_import_suppliers.py
+!backend/tests/test_product_goods_inventory_groups.py
 !backend/tests/test_warehouse_inventory_barcodes.py
 !backend/tests/test_shared_product_archive_daily.py
 !backend/tests/test_feishu_offboarding.py

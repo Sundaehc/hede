@@ -7,6 +7,7 @@ import urllib.parse
 import unicodedata
 from collections import defaultdict
 from collections.abc import Iterator
+from contextlib import closing
 from datetime import date as date_type
 from datetime import datetime, time, timedelta
 from typing import Annotated, Literal
@@ -34,7 +35,8 @@ from api.product_cost_access import request_can_view_product_cost
 from api.routes.images import get_image_matcher, image_url_for
 from domain.excluded_skus import is_excluded_sku, not_excluded_sku_condition
 from domain.fields import PRODUCT_FIELDS, PRODUCT_MARKET_PRICE_FIELD
-from domain.inventory_schema import SUPPLIER_BRAND_TABLE
+from domain.gj_brand import EBLAN_BRAND, EBLAN_WOMENS_SUPPLIER_BRAND
+from domain.inventory_schema import SUPPLIER_BRAND_TABLE, SUPPLIER_TABLE
 from domain.ni_gendered_costs import GENDER_COSTS_FIELD, NI_COST_FIELDS, ni_cost_values, price_for_sizes, store_ni_cost_values
 from domain.product_archive_features import has_product_market_price, has_womens_product_style_fields
 from domain.product_auxiliary_attribute_schema import (
@@ -495,7 +497,11 @@ def _build_product_import_template() -> io.BytesIO:
     instructions.append(["条码构成逻辑", "下拉选择", "千百度男鞋、千百度女鞋、伊伴固定为货号+颜色代码+尺码；笑脸、NI及KT开头货号固定为货号+尺码；其他品牌按填写值", "货号+颜色代码+尺码"])
     instructions.append(["颜色", "必填", "新增或更新商品时均须填写颜色", "黑色"])
     instructions.append(["颜色代码", "NS 选填", "其他品牌须填写颜色代码。NS 更新已有商品时，留空会保留原有颜色代码。", "01"])
-    instructions.append(["供应商名", "按需填写", "更新已有商品时，导入供应商必须与档案中的现有供应商一致", "温州示例鞋业"])
+    instructions.append([
+        "供应商名", "按需填写",
+        "请填写当前品牌在供应商管理中的完整名称。更新已有商品时，填写有效名称会覆盖原供应商，留空保留原值。",
+        "示例鞋业（Lee Cooper）",
+    ])
     instructions.append(["尺码段", "按需填写", "填写的尺码段名称必须已存在于尺码组管理中", "女鞋34-40"])
     instructions.append([
         "辅助属性", "按需填写",
@@ -1578,6 +1584,7 @@ def _finish_product_import(
     imported_skus: list[str],
     created_items: list[dict[str, object]],
     updated_items: list[dict[str, object]],
+    supplier_corrections: int,
     purchase_order_sync: dict[str, object],
 ) -> None:
     try:
@@ -1589,6 +1596,7 @@ def _finish_product_import(
             entity_label=filename or "商品档案导入",
             summary=(
                 f"导入商品档案：新增 {created} 条，更新 {updated} 条"
+                + (f"，其中供应商变更 {supplier_corrections} 条" if supplier_corrections else "")
                 + (
                     f"；同步更新 {purchase_order_sync['details']} 条历史采购单明细"
                     f"（{purchase_order_sync['documents']} 张采购单）"
@@ -1607,6 +1615,7 @@ def _finish_product_import(
                 "created_item_count": len(created_items),
                 "updated_items": updated_items[:500],
                 "updated_item_count": len(updated_items),
+                "supplier_corrections": supplier_corrections,
                 "purchase_order_sync": purchase_order_sync,
             },
         )
@@ -1650,23 +1659,32 @@ def _product_import_date_error(field: str, value: object) -> str | None:
     return None
 
 
+def _import_supplier_names_query(brand: str):
+    # The Eblan archive shares both supplier groups, just like the product editor.
+    brands = (brand, EBLAN_WOMENS_SUPPLIER_BRAND) if brand == EBLAN_BRAND else (brand,)
+    return select(SUPPLIER_TABLE.c.name).where(SUPPLIER_TABLE.c.brand.in_(brands))
+
+
 def _validate_product_import_rows(
     repository, iterator, headers: list[str], aliases: dict[str, str], *, brand: str, sheet_name: str,
-) -> None:
-    """Validate uploaded cells before defaults, existing records or any writes."""
+) -> set[str]:
+    """Validate cells before any writes and return the supplier names used in the file."""
     required_fields = [("color", "颜色")]
     if brand != "ns":
         required_fields.append(("color_code", "颜色代码"))
     auxiliary_fields = PRODUCT_AUXILIARY_ATTRIBUTE_FIELDS
     scope = product_auxiliary_attribute_scope(brand)
     scope_label = AUXILIARY_ATTRIBUTE_SCOPE_LABELS[scope]
-    fields_to_validate = {"sku", "original_sku", "color", "color_code", *auxiliary_fields.values()}
+    fields_to_validate = {"sku", "original_sku", "color", "color_code", "supplier_name", *auxiliary_fields.values()}
     relevant_headers = {header: aliases[header] for header in headers if aliases.get(header) in fields_to_validate}
     date_columns = [
         (index, aliases[header]) for index, header in enumerate(headers)
         if aliases.get(header) in PRODUCT_IMPORT_DATE_FIELDS
     ]
     allowed_values = None
+    supplier_names = None
+    used_suppliers: set[str] = set()
+    has_supplier_errors = False
     has_auxiliary_errors = False
     has_date_errors = False
     errors = []
@@ -1684,6 +1702,16 @@ def _validate_product_import_rows(
             if normalize_admin_field(field, fields.get(field)) is None
         ]
         reasons = [f"{'、'.join(missing)}不能为空"] if missing else []
+        supplier = str(normalize_admin_field("supplier_name", fields.get("supplier_name")) or "")
+        if supplier:
+            if supplier_names is None:
+                with repository.engine.connect() as connection:
+                    supplier_names = set(connection.scalars(_import_supplier_names_query(brand)))
+            if supplier not in supplier_names:
+                has_supplier_errors = True
+                reasons.append(f"当前品牌的供应商管理中不存在“{supplier}”，请填写供应商全名")
+            else:
+                used_suppliers.add(supplier)
         for index, field in date_columns:
             if index < len(row) and (reason := _product_import_date_error(field, row[index])):
                 has_date_errors = True
@@ -1707,12 +1735,14 @@ def _validate_product_import_rows(
                 "summary": sheet_name, "reason": "；".join(reasons),
             })
     if not errors:
-        return
+        return used_suppliers
     if has_date_errors:
         message = (
             f"发现 {len(errors)} 行商品资料有误，本次未导入任何数据。"
             f"首单时间和上市时间可留空，填写时请使用有效日期，例如 {PRODUCT_IMPORT_DATE_EXAMPLES}。"
         )
+    elif has_supplier_errors:
+        message = f"发现 {len(errors)} 行商品资料有误，本次未导入任何数据。请按清单修正，供应商名须与当前品牌的供应商管理完全一致。"
     elif has_auxiliary_errors:
         message = f"发现 {len(errors)} 行商品资料有误，请按清单修正 Excel 或维护缺少的辅助属性后重新导入；本次未导入任何数据。"
     else:
@@ -1758,7 +1788,9 @@ async def import_products(
         reverse_aliases[en_field] = en_field
 
     try:
-        _validate_product_import_rows(repository, iterator, headers, reverse_aliases, brand=brand, sheet_name=ws.title)
+        used_suppliers = _validate_product_import_rows(
+            repository, iterator, headers, reverse_aliases, brand=brand, sheet_name=ws.title,
+        )
     except Exception:
         wb.close()
         raise
@@ -1781,6 +1813,8 @@ async def import_products(
             "original_sku": str(item.get("original_sku") or "").strip(),
             "product_name": str(item.get("product_name") or "").strip(),
         }
+        if before and item.get("supplier_name") and item["supplier_name"] != before.get("supplier_name"):
+            result["supplier_name"] = {"before": before.get("supplier_name"), "after": item["supplier_name"]}
         if size_prices:
             old_prices = ni_cost_values(before) if before else {}
             for field, price in ni_cost_values(item).items():
@@ -1788,7 +1822,12 @@ async def import_products(
         return result
 
     include_cost = request_can_view_product_cost(request)
-    with repository.engine.begin() as connection:
+    with closing(wb), repository.engine.begin() as connection:
+        if used_suppliers:
+            # Only lock referenced suppliers so a concurrent rename cannot invalidate the import.
+            referenced = _import_supplier_names_query(brand).where(SUPPLIER_TABLE.c.name.in_(used_suppliers))
+            if set(connection.scalars(referenced.with_for_update(read=True))) != used_suppliers:
+                raise HTTPException(status_code=409, detail="供应商已变更，请核对后重新导入")
         for row_number, row in enumerate(iterator, start=2):
             try:
                 row_dict = {}
@@ -1874,6 +1913,7 @@ async def import_products(
                     sku_val,
                     connection=connection,
                     include_deleted=True,
+                    for_update=True,
                 ) if sku_val else None
                 if existing is None and original_sku_val and not has_explicit_sku:
                     existing = repository.find_by_original_sku(
@@ -1881,6 +1921,7 @@ async def import_products(
                         original_sku_val,
                         connection=connection,
                         include_deleted=True,
+                        for_update=True,
                     )
                 if sku_val:
                     imported_skus.append(sku_val)
@@ -1889,21 +1930,8 @@ async def import_products(
                     "supplier_name",
                     payload.get("supplier_name"),
                 )
-                if existing is not None and incoming_supplier:
-                    existing_supplier = normalize_admin_field(
-                        "supplier_name",
-                        existing.get("supplier_name"),
-                    )
-                    if existing_supplier and existing_supplier != incoming_supplier:
-                        display_sku = sku_val or original_sku_val or "未填写货号"
-                        raise HTTPException(
-                            status_code=400,
-                            detail=(
-                                f"第 {row_number} 行导入失败：货号 {display_sku} 的供应商不一致，"
-                                f"现有供应商为“{existing_supplier}”，导入供应商为“{incoming_supplier}”，"
-                                "请修正后再导入"
-                            ),
-                        )
+                if incoming_supplier and incoming_supplier not in used_suppliers:
+                    raise HTTPException(status_code=400, detail=f"货号 {sku_val} 的供应商“{incoming_supplier}”未通过校验")
 
                 import_fields = {}
                 for key, value in payload.items():
@@ -1927,17 +1955,11 @@ async def import_products(
                         import_fields["image_path"] = found_path
 
                 if existing is not None:
-                    if brand == "ni" and (size_prices or "cost" in import_fields):
-                        existing = repository.get_product(
-                            brand, int(existing["id"]), connection=connection, for_update=True, include_deleted=True,
-                        )
-                        if existing is None:
-                            raise HTTPException(status_code=409, detail="商品已变更，请重新导入")
-                        if (
-                            "cost" in import_fields and import_fields["cost"] != existing.get("cost")
-                            and GENDER_COSTS_FIELD in (existing.get("extra_fields") or {})
-                        ):
-                            raise HTTPException(status_code=400, detail="该 NI 商品已分价，请分别填写女码和男码出货价")
+                    if (
+                        brand == "ni" and "cost" in import_fields and import_fields["cost"] != existing.get("cost")
+                        and GENDER_COSTS_FIELD in (existing.get("extra_fields") or {})
+                    ):
+                        raise HTTPException(status_code=400, detail="该 NI 商品已分价，请分别填写女码和男码出货价")
                     merged = {key: value for key, value in existing.items() if value is not None}
                     merged.update(import_fields)
                     existing_extra = filter_extra_fields(existing.get("extra_fields")) or {}
@@ -2024,11 +2046,6 @@ async def import_products(
         "document_ids": sorted(purchase_order_sync_document_ids),
     }
 
-    try:
-        wb.close()
-    except Exception:
-        logger.exception("Failed to close product import workbook")
-
     # Invalidate derived lists before the client receives success and reloads.
     try:
         clear_fine_table_cache()
@@ -2036,6 +2053,7 @@ async def import_products(
     except Exception:
         logger.exception("Failed to clear product caches after import")
 
+    supplier_corrections = sum("supplier_name" in item for item in updated_items)
     background_tasks.add_task(
         _finish_product_import,
         request,
@@ -2046,15 +2064,18 @@ async def import_products(
         imported_skus=imported_skus,
         created_items=created_items,
         updated_items=updated_items,
+        supplier_corrections=supplier_corrections,
         purchase_order_sync=purchase_order_sync,
     )
     return {
         "created": created,
         "updated": updated,
         "skus": imported_skus,
+        "supplier_corrections": supplier_corrections,
         "purchase_order_sync": purchase_order_sync,
         "message": (
             f"导入完成：新增 {created} 条，更新 {updated} 条"
+            + (f"，其中供应商变更 {supplier_corrections} 条" if supplier_corrections else "")
             + (
                 f"，同步 {purchase_order_sync_details} 条历史采购单明细"
                 if purchase_order_sync_details

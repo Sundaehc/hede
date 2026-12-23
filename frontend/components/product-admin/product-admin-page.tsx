@@ -495,6 +495,7 @@ export function ProductAdminPage() {
 
             <ProductToolbar
                 brand={brand}
+                brands={productArchiveBrands}
                 year={year}
                 supplierSearch={{
                   query: supplierNameInput, values: supplierNameValues, applied: supplierName,

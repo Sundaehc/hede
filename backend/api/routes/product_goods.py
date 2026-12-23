@@ -351,6 +351,42 @@ def _product_goods_conditions(
     return conditions
 
 
+def _inventory_code_owners(connection, product_table) -> dict[str, str]:
+    """Map all stock source codes to one archive row per original goods code."""
+    cache_key = ("inventory-code-owners-v1", connection.engine, product_table.name)
+    cached = get_product_goods_cache(cache_key) if connection.dialect.name == "postgresql" else None
+    if cached is not None:
+        return cached["owners"]
+    originals = {
+        str(row["sku"]).strip(): str(row["original_sku"] or "").strip()
+        for row in connection.execute(
+            select(product_table.c.sku, product_table.c.original_sku)
+            .where(product_table.c.deleted_at.is_(None))
+        ).mappings()
+        if str(row["sku"] or "").strip()
+    }
+    groups: dict[str, list[str]] = defaultdict(list)
+    for sku, original in originals.items():
+        # Some old archive rows contain a shoe size range in the original code
+        # field. Only actual codes or plausible missing archive codes can group.
+        if original not in originals and (
+            len(original) < 5
+            or not any(character.isdigit() for character in original)
+            or re.fullmatch(r"\d{2,3}\s*[-~～—至]\s*\d{2,3}", original)
+        ):
+            original = sku
+        groups[original or sku].append(sku)
+    owners: dict[str, str] = {}
+    for original, members in groups.items():
+        owner = original if original in members else min(members)
+        owners.update({member: owner for member in members})
+        if original not in originals:
+            owners[original] = owner
+    if connection.dialect.name == "postgresql":
+        set_product_goods_cache(cache_key, {"owners": owners})
+    return owners
+
+
 def _shortage_risk_product_codes(
     connection,
     product_table,
@@ -363,7 +399,9 @@ def _shortage_risk_product_codes(
         return set(cached_codes)
     product_codes = {
         str(product_code).strip()
-        for product_code in connection.execute(select(product_table.c.sku)).scalars()
+        for product_code in connection.execute(
+            select(product_table.c.sku).where(product_table.c.deleted_at.is_(None))
+        ).scalars()
         if str(product_code or "").strip()
     }
     if not product_codes:
@@ -372,10 +410,11 @@ def _shortage_risk_product_codes(
     # Historical views are rendered from the immutable product-goods snapshot.
     # Do the risk filtering from that same payload so a row marked as broken-size
     # in the table is not excluded by the current inventory source.
+    matched_codes: set[str] = set()
+    snapshot_codes: set[str] = set()
     if snapshot_date is not None:
         snapshot_table = product_goods_detail_snapshots_table_for_year(snapshot_date.year)
         if inspect(connection).has_table(snapshot_table.name):
-            matched_codes: set[str] = set()
             rows = connection.execute(
                 select(snapshot_table.c.goods_code, snapshot_table.c.data)
                 .where(snapshot_table.c.brand == brand)
@@ -384,6 +423,7 @@ def _shortage_risk_product_codes(
             ).mappings()
             for row in rows:
                 product_code = str(row["goods_code"] or "").strip()
+                snapshot_codes.add(product_code)
                 data = row["data"] if isinstance(row["data"], dict) else {}
                 metrics = data.get("metrics") if isinstance(data.get("metrics"), dict) else {}
                 inventory_by_size = data.get("inventory_by_size") if isinstance(data.get("inventory_by_size"), dict) else {}
@@ -400,86 +440,22 @@ def _shortage_risk_product_codes(
                     or zero_inventory
                 ):
                     matched_codes.add(product_code)
-            set_product_goods_risk_codes_cache(brand, matched_codes, snapshot_date)
-            return matched_codes
 
-    code_lengths = sorted({len(product_code) for product_code in product_codes}, reverse=True)
-    attributes: dict[str, dict[str, Any]] = {}
-    if inspect(connection).has_table(JST_FULL_STOCK_TABLE.name):
-        source_rows = connection.execute(
-            select(
-                JST_FULL_STOCK_TABLE.c.product_code,
-                JST_FULL_STOCK_TABLE.c.size,
-                JST_FULL_STOCK_TABLE.c.available_qty,
-                JST_FULL_STOCK_TABLE.c.stock_sale_days,
-                JST_FULL_STOCK_TABLE.c.actual_stock_qty,
-                JST_FULL_STOCK_TABLE.c.purchase_warehouse_stock_qty,
-                JST_FULL_STOCK_TABLE.c.purchase_in_transit_qty,
-                JST_FULL_STOCK_TABLE.c.transfer_in_transit_qty,
-                JST_FULL_STOCK_TABLE.c.return_in_transit_qty,
-            )
-        ).mappings()
-        for row in source_rows:
-            source_code = str(row["product_code"] or "").strip()
-            matched_code = next(
-                (source_code[:length] for length in code_lengths if source_code[:length] in product_codes),
-                None,
-            )
-            if matched_code is None:
-                continue
-            attribute = attributes.setdefault(
-                matched_code,
-                {"has_shortage": False, "stock_sale_days": [], "inventory_by_size": {}},
-            )
-            if int(row["available_qty"] or 0) < 0:
-                attribute["has_shortage"] = True
-            if row["stock_sale_days"] is not None:
-                attribute["stock_sale_days"].append(float(row["stock_sale_days"]))
-            size = _full_stock_size(row["size"])
-            if size is not None:
-                inventory_quantity = (
-                    int(row["actual_stock_qty"] or 0)
-                    + int(row["purchase_warehouse_stock_qty"] or 0)
-                    + int(row["purchase_in_transit_qty"] or 0)
-                    + int(row["transfer_in_transit_qty"] or 0)
-                    + int(row["return_in_transit_qty"] or 0)
-                )
-                inventory_by_size = attribute["inventory_by_size"]
-                inventory_by_size[size] = inventory_by_size.get(size, 0) + inventory_quantity
-
-    # Some goods have no row in jst_full_stock, while jst_size_stock still
-    # contains zero-valued size rows. Those rows are exactly what the goods list
-    # uses as its fallback and must participate in the same risk filter.
-    fallback_codes = [code for code in product_codes if code not in attributes]
-    if fallback_codes and inspect(connection).has_table(JST_SIZE_STOCK_TABLE.name):
-        size_rows = connection.execute(
-            select(
-                JST_SIZE_STOCK_TABLE.c.product_code,
-                JST_SIZE_STOCK_TABLE.c.size,
-                JST_SIZE_STOCK_TABLE.c.stock_qty,
-            )
-            .where(JST_SIZE_STOCK_TABLE.c.product_code.in_(fallback_codes))
-        ).mappings()
-        for row in size_rows:
-            product_code = str(row["product_code"] or "").strip()
-            size = STOCK_CODE_TO_SIZE.get(str(row["size"] or "").strip()) or _size_from_color_spec(row["size"])
-            if not product_code or not size:
-                continue
-            attribute = attributes.setdefault(
-                product_code,
-                {"has_shortage": False, "stock_sale_days": [], "inventory_by_size": {}},
-            )
-            inventory_by_size = attribute["inventory_by_size"]
-            inventory_by_size[size] = inventory_by_size.get(size, 0) + int(row["stock_qty"] or 0)
-
-    matched_codes: set[str] = set()
+    owners = _inventory_code_owners(connection, product_table)
+    attributes = _grouped_inventory_payload(
+        connection, sorted(product_codes - snapshot_codes), owners, snapshot_date=snapshot_date
+    )
     for product_code, attribute in attributes.items():
         stock_sale_days = attribute["stock_sale_days"]
-        broken_size, biased_size = _size_inventory_risk_flags(attribute["inventory_by_size"])
-        zero_inventory = bool(attribute["inventory_by_size"]) and sum(attribute["inventory_by_size"].values()) <= 0
+        inventory_by_size = {
+            size: attribute["stock_by_size"].get(size, 0) + attribute["in_transit_by_size"].get(size, 0)
+            for size in attribute["stock_by_size"].keys() | attribute["in_transit_by_size"].keys()
+        }
+        broken_size, biased_size = _size_inventory_risk_flags(inventory_by_size)
+        zero_inventory = bool(inventory_by_size) and sum(inventory_by_size.values()) <= 0
         if (
-            attribute["has_shortage"]
-            or (stock_sale_days and min(stock_sale_days) <= SHORTAGE_RISK_SALE_DAYS)
+            attribute["shortage_total"] > 0
+            or (stock_sale_days is not None and stock_sale_days <= SHORTAGE_RISK_SALE_DAYS)
             or broken_size
             or biased_size
             or zero_inventory
@@ -596,6 +572,7 @@ def _style_summary_item(style_code: str, items: list[dict[str, Any]]) -> dict[st
         "is_style_summary": True,
         "style_code": style_code,
         "goods_code": style_code,
+        "inventory_owner_goods_code": None,
         "color": None,
         "year": _first_distinct_value(items, "year"),
         "season": _first_distinct_value(items, "season"),
@@ -659,7 +636,8 @@ def _size_stock_payload(
         raw_size = str(row["size"] or "").strip()
         size = STOCK_CODE_TO_SIZE.get(raw_size) or _size_from_color_spec(raw_size) or raw_size
         if code and size:
-            result.setdefault(code, {})[size] = int(row["quantity"] or 0)
+            quantities = result.setdefault(code, {})
+            quantities[size] = quantities.get(size, 0) + int(row["quantity"] or 0)
     return result
 
 
@@ -775,78 +753,147 @@ def _detail_snapshot_payload(
 def _current_full_stock_payload(
     connection,
     product_codes: list[str],
+    *,
+    all_codes: set[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Aggregate the full JST inventory file for the products displayed on one page.
-
-    The source product code contains a base goods code plus a color/size suffix, so
-    resolving the longest matching base code prevents one goods code from being
-    attributed to a shorter prefix.
-    """
+    """Aggregate each actual goods code before combining original-code groups."""
     if not product_codes or not inspect(connection).has_table(JST_FULL_STOCK_TABLE.name):
         return {}
-    normalized_codes = sorted({code.strip() for code in product_codes if code.strip()}, key=len, reverse=True)
+    normalized_codes = sorted({code.strip() for code in product_codes if code.strip()})
     if not normalized_codes:
         return {}
-    code_conditions = [JST_FULL_STOCK_TABLE.c.product_code.startswith(code) for code in normalized_codes]
-    rows = connection.execute(
-        select(
-            JST_FULL_STOCK_TABLE.c.product_code,
-            JST_FULL_STOCK_TABLE.c.size,
-            JST_FULL_STOCK_TABLE.c.actual_stock_qty,
-            JST_FULL_STOCK_TABLE.c.purchase_warehouse_stock_qty,
-            JST_FULL_STOCK_TABLE.c.purchase_in_transit_qty,
-            JST_FULL_STOCK_TABLE.c.transfer_in_transit_qty,
-            JST_FULL_STOCK_TABLE.c.return_in_transit_qty,
-            JST_FULL_STOCK_TABLE.c.available_qty,
-            JST_FULL_STOCK_TABLE.c.stock_sale_days,
-        ).where(or_(*code_conditions))
-    ).mappings()
+    known_codes = all_codes if all_codes is not None else set(normalized_codes)
+    code_lengths = sorted({len(code) for code in known_codes}, reverse=True)
+    statement = select(
+        JST_FULL_STOCK_TABLE.c.product_code,
+        JST_FULL_STOCK_TABLE.c.size,
+        JST_FULL_STOCK_TABLE.c.actual_stock_qty,
+        JST_FULL_STOCK_TABLE.c.purchase_warehouse_stock_qty,
+        JST_FULL_STOCK_TABLE.c.purchase_in_transit_qty,
+        JST_FULL_STOCK_TABLE.c.transfer_in_transit_qty,
+        JST_FULL_STOCK_TABLE.c.return_in_transit_qty,
+        JST_FULL_STOCK_TABLE.c.available_qty,
+        JST_FULL_STOCK_TABLE.c.stock_sale_days,
+    )
+    # Keep the query bounded for paginated goods and scan once for brand totals.
+    requested_batches = [normalized_codes] if len(normalized_codes) > 2000 else [
+        normalized_codes[start:start + 200] for start in range(0, len(normalized_codes), 200)
+    ]
     result: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        source_code = str(row["product_code"] or "").strip()
-        matched_code = next((code for code in normalized_codes if source_code.startswith(code)), None)
-        if not matched_code:
-            continue
-        payload = result.setdefault(
-            matched_code,
-            {
-                "stock_by_size": {},
-                "in_transit_by_size": {},
-                "available_by_size": {},
-                "stock_total": 0,
-                "in_transit_total": 0,
-                "stock_sale_days": [],
-            },
-        )
-        stock_quantity = int(row["actual_stock_qty"] or 0) + int(row["purchase_warehouse_stock_qty"] or 0)
-        in_transit_quantity = (
-            int(row["purchase_in_transit_qty"] or 0)
-            + int(row["transfer_in_transit_qty"] or 0)
-            + int(row["return_in_transit_qty"] or 0)
-        )
-        payload["stock_total"] += stock_quantity
-        payload["in_transit_total"] += in_transit_quantity
-        if row["stock_sale_days"] is not None:
-            payload["stock_sale_days"].append(float(row["stock_sale_days"]))
-        size = _full_stock_size(row["size"])
-        if size is not None:
-            stock_by_size = payload["stock_by_size"]
-            in_transit_by_size = payload["in_transit_by_size"]
-            available_by_size = payload["available_by_size"]
-            stock_by_size[size] = stock_by_size.get(size, 0) + stock_quantity
-            in_transit_by_size[size] = in_transit_by_size.get(size, 0) + in_transit_quantity
-            available_by_size[size] = available_by_size.get(size, 0) + int(row["available_qty"] or 0)
+    for batch in requested_batches:
+        batch_codes = set(batch)
+        query = statement
+        if len(batch) <= 200:
+            query = query.where(or_(*(
+                JST_FULL_STOCK_TABLE.c.product_code.startswith(code, autoescape=True) for code in batch
+            )))
+        for row in connection.execute(query).mappings():
+            source_code = str(row["product_code"] or "").strip()
+            matched_code = next(
+                (source_code[:length] for length in code_lengths if source_code[:length] in known_codes),
+                None,
+            )
+            if matched_code not in batch_codes:
+                continue
+            payload = result.setdefault(
+                matched_code,
+                {
+                    "stock_by_size": {},
+                    "in_transit_by_size": {},
+                    "available_by_size": {},
+                    "stock_total": 0,
+                    "in_transit_total": 0,
+                    "stock_sale_days": [],
+                },
+            )
+            stock_quantity = int(row["actual_stock_qty"] or 0) + int(row["purchase_warehouse_stock_qty"] or 0)
+            in_transit_quantity = (
+                int(row["purchase_in_transit_qty"] or 0)
+                + int(row["transfer_in_transit_qty"] or 0)
+                + int(row["return_in_transit_qty"] or 0)
+            )
+            payload["stock_total"] += stock_quantity
+            payload["in_transit_total"] += in_transit_quantity
+            if row["stock_sale_days"] is not None:
+                payload["stock_sale_days"].append(float(row["stock_sale_days"]))
+            size = _full_stock_size(row["size"])
+            if size is not None:
+                stock_by_size = payload["stock_by_size"]
+                in_transit_by_size = payload["in_transit_by_size"]
+                available_by_size = payload["available_by_size"]
+                stock_by_size[size] = stock_by_size.get(size, 0) + stock_quantity
+                in_transit_by_size[size] = in_transit_by_size.get(size, 0) + in_transit_quantity
+                available_by_size[size] = available_by_size.get(size, 0) + int(row["available_qty"] or 0)
     for payload in result.values():
-        available_by_size = payload.pop("available_by_size")
-        payload["shortage_by_size"] = {
-            size: -quantity
-            for size, quantity in available_by_size.items()
-            if quantity < 0
-        }
-        payload["shortage_total"] = sum(payload["shortage_by_size"].values())
         stock_sale_days = payload.pop("stock_sale_days")
         payload["stock_sale_days"] = min(stock_sale_days) if stock_sale_days else None
     return result
+
+
+def _grouped_inventory_payload(
+    connection,
+    product_codes: list[str],
+    owners: dict[str, str],
+    *,
+    snapshot_date: date | None = None,
+) -> dict[str, dict[str, Any]]:
+    requested_owners = {code for code in product_codes if owners.get(code, code) == code}
+    source_codes = sorted(code for code, owner in owners.items() if owner in requested_owners)
+    if not source_codes:
+        return {}
+    full_stocks = (
+        _current_full_stock_payload(connection, source_codes, all_codes=set(owners))
+        if snapshot_date is None else {}
+    )
+    fallback_codes = [code for code in source_codes if code not in full_stocks]
+    size_table = JST_SIZE_STOCK_TABLE if snapshot_date is None else JST_SIZE_STOCK_SNAPSHOT_TABLE
+    summary_table = JST_STOCK_SUMMARY_TABLE if snapshot_date is None else JST_STOCK_SUMMARY_SNAPSHOT_TABLE
+    inspector = inspect(connection)
+    size_stocks = (
+        _size_stock_payload(connection, fallback_codes, snapshot_date=snapshot_date)
+        if fallback_codes and inspector.has_table(size_table.name) else {}
+    )
+    summaries = {}
+    if fallback_codes and inspector.has_table(summary_table.name):
+        conditions = [summary_table.c.product_code.in_(fallback_codes)]
+        if snapshot_date is not None:
+            conditions.append(summary_table.c.snapshot_date == snapshot_date)
+        summaries = dict(connection.execute(
+            select(summary_table.c.product_code, summary_table.c.purchase_in_transit_qty).where(*conditions)
+        ).all())
+
+    grouped: dict[str, dict[str, Any]] = {}
+    for code in source_codes:
+        source = full_stocks.get(code)
+        if source is None:
+            if code not in size_stocks and code not in summaries:
+                continue
+            sizes = size_stocks.get(code, {})
+            source = {
+                "stock_by_size": sizes,
+                "stock_total": sum(sizes.values()),
+                "in_transit_total": int(summaries.get(code) or 0),
+            }
+        group = grouped.setdefault(owners[code], {
+            "stock_by_size": {}, "in_transit_by_size": {}, "available_by_size": {},
+            "stock_total": 0, "in_transit_total": 0, "stock_sale_days": None,
+        })
+        for field in ("stock_total", "in_transit_total"):
+            group[field] += source[field]
+        for field in ("stock_by_size", "in_transit_by_size", "available_by_size"):
+            for size, quantity in source.get(field, {}).items():
+                group[field][size] = group[field].get(size, 0) + quantity
+        days = source.get("stock_sale_days")
+        if days is not None:
+            previous = group["stock_sale_days"]
+            group["stock_sale_days"] = days if previous is None else min(previous, days)
+    for group in grouped.values():
+        group["shortage_by_size"] = {
+            size: -quantity for size, quantity in group.pop("available_by_size").items()
+            if quantity < 0
+        }
+        group["shortage_total"] = sum(group["shortage_by_size"].values())
+    return grouped
 
 
 def get_current_inventory_summary(
@@ -869,7 +916,7 @@ def get_current_inventory_summary(
             select(func.max(JST_FULL_STOCK_TABLE.c.sync_date))
         ).scalar()
         cache_key = (
-            "current-inventory-summary-v1",
+            "current-inventory-summary-v2",
             brand,
             normalized_year_label,
             stock_date.isoformat() if isinstance(stock_date, date) else None,
@@ -890,7 +937,9 @@ def get_current_inventory_summary(
                 if str(value or "").strip()
             }
         )
-        stock_by_product = _current_full_stock_payload(connection, product_codes)
+        owners = _inventory_code_owners(connection, product_table)
+        # Attribute the group to the owner's year so year totals remain additive.
+        stock_by_product = _grouped_inventory_payload(connection, product_codes, owners)
 
     stock_total = sum(int(item.get("stock_total") or 0) for item in stock_by_product.values())
     in_transit_total = sum(
@@ -3124,7 +3173,7 @@ def list_product_goods(
     normalized_snapshot_date = snapshot_date.isoformat() if snapshot_date else ""
     parsed_filters = _parse_product_goods_filters(filters)
     normalized_filters = tuple(sorted((item.field, item.operator, item.value or "", tuple(sorted(item.values or []))) for item in parsed_filters))
-    cache_key = (brand, view, "sales-identity-v7", normalized_query, normalized_platform, normalized_year, normalized_filters, normalized_snapshot_date, page, page_size)
+    cache_key = (brand, view, "sales-identity-v7-stock-original-v1", normalized_query, normalized_platform, normalized_year, normalized_filters, normalized_snapshot_date, page, page_size)
     total_cache_key = (*cache_key[:-2], 0, 0)
     cached_total = None if cache_bust else get_product_goods_cache(total_cache_key)
     if not cache_bust:
@@ -3236,23 +3285,22 @@ def list_product_goods(
             page_styles_by_position = {row.pop("_page_style_position"): row.pop("_page_style_code") for row in rows}
             style_codes = [page_styles_by_position[position].strip() for position in sorted(page_styles_by_position)]
         product_codes = sorted({str(row.get("sku") or "").strip() for row in rows if str(row.get("sku") or "").strip()})
-        if snapshot_date is None:
-            full_stocks = _current_full_stock_payload(connection, product_codes)
-            fallback_product_codes = [code for code in product_codes if code not in full_stocks]
-            size_stocks = _size_stock_payload(connection, fallback_product_codes)
-            summary_table = JST_STOCK_SUMMARY_TABLE
-            summary_filter = summary_table.c.product_code.in_(product_codes)
-        else:
-            full_stocks = {}
-            size_stocks = _size_stock_payload(connection, product_codes, snapshot_date=snapshot_date)
-            summary_table = JST_STOCK_SUMMARY_SNAPSHOT_TABLE
-            summary_filter = (summary_table.c.product_code.in_(product_codes)) & (summary_table.c.snapshot_date == snapshot_date)
-        summaries = {
-            str(row["product_code"]): dict(row)
-            for row in connection.execute(
-                select(summary_table).where(summary_filter)
-            ).mappings()
-        } if product_codes else {}
+        inventory_owners = _inventory_code_owners(connection, product_table) if product_codes else {}
+        inventory_representatives = {
+            code: code for code in product_codes if inventory_owners.get(code, code) == code
+        }
+        if view == "style_summary":
+            # A style filter can select only an alias. Count its original-code
+            # group once in that style even if the primary goods row is filtered.
+            for code in product_codes:
+                inventory_representatives.setdefault(inventory_owners.get(code, code), code)
+        grouped_stocks = _grouped_inventory_payload(
+            connection, list(inventory_representatives), inventory_owners, snapshot_date=snapshot_date,
+        )
+        inventory_stocks = {
+            inventory_representatives[owner]: stock
+            for owner, stock in grouped_stocks.items()
+        }
         product_sales_codes = {
             str(row.get("sku") or "").strip(): str(row.get("original_sku") or "").strip()
             for row in rows
@@ -3350,8 +3398,15 @@ def list_product_goods(
         detail_snapshot = detail_snapshots.get(sku, {})
         snapshot_metrics = detail_snapshot.get("metrics") if isinstance(detail_snapshot.get("metrics"), dict) else {}
         is_calculated_snapshot = detail_snapshot.get("snapshot_format") == CALCULATED_SNAPSHOT_FORMAT
-        full_stock = full_stocks.get(sku)
-        stock_by_size = dict(detail_snapshot.get("stock_by_size") or (full_stock["stock_by_size"] if full_stock else size_stocks.get(sku, {})))
+        full_stock = inventory_stocks.get(sku)
+        inventory_owner = detail_snapshot.get("inventory_owner_goods_code") if detail_snapshot else inventory_owners.get(sku)
+        if inventory_owner == sku:
+            inventory_owner = None
+        if detail_snapshot and inventory_owner:
+            # A calculated snapshot records the alias attribution explicitly.
+            # Do not fill that historical alias's intentionally empty stock.
+            full_stock = None
+        stock_by_size = dict(detail_snapshot.get("stock_by_size") or (full_stock["stock_by_size"] if full_stock else {}))
         in_transit_by_size = dict(detail_snapshot.get("in_transit_by_size") or (full_stock["in_transit_by_size"] if full_stock else {}))
         shortage_by_size = dict(detail_snapshot.get("shortage_by_size") or (full_stock["shortage_by_size"] if full_stock else {}))
         shortage_total = int(
@@ -3363,8 +3418,7 @@ def list_product_goods(
             or 0
         )
         stock_total = int(_snapshot_value(snapshot_metrics, "stock_total", full_stock["stock_total"] if full_stock else sum(stock_by_size.values())) or 0)
-        summary = summaries.get(sku, {})
-        in_transit_total = int(_snapshot_value(snapshot_metrics, "in_transit_total", full_stock["in_transit_total"] if full_stock else int(summary.get("purchase_in_transit_qty") or 0)) or 0)
+        in_transit_total = int(_snapshot_value(snapshot_metrics, "in_transit_total", full_stock["in_transit_total"] if full_stock else 0) or 0)
         inventory_by_size = dict(detail_snapshot.get("inventory_by_size") or {
             size: int(stock_by_size.get(size, 0)) + int(in_transit_by_size.get(size, 0))
             for size in sorted(
@@ -3497,6 +3551,7 @@ def list_product_goods(
             "product_role": detail_snapshot.get("product_role") or row.get("product_role"), "product_type": _product_type_value(detail_snapshot.get("product_type") or row.get("product_type"), row.get("sku")),
             "douyin_hot": detail_snapshot.get("douyin_hot") or row.get("douyin_hot"), "clearance": detail_snapshot.get("clearance") or row.get("clearance"), "remark": detail_snapshot.get("remark") or row.get("remark"),
             "stock_by_size": stock_by_size, "stock_total": stock_total,
+            "inventory_owner_goods_code": inventory_owner,
             "in_transit_total": in_transit_total,
             "inventory_total": inventory_total,
             "recent_14_day_sales": recent_14_day_sales_value if view == "shortage_risk" else None,
@@ -3572,6 +3627,7 @@ def _calculated_snapshot_data(item: dict[str, Any]) -> dict[str, object]:
             "remark": item.get("remark"),
             "metrics": metrics,
             "stock_by_size": item.get("stock_by_size") or {},
+            "inventory_owner_goods_code": item.get("inventory_owner_goods_code"),
             "in_transit_by_size": item.get("in_transit_by_size") or {},
             "inventory_by_size": item.get("inventory_by_size") or {},
             "shortage_by_size": item.get("shortage_by_size") or {},

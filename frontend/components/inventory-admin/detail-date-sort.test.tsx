@@ -5,12 +5,14 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { PurchaseInboundDetailPage } from "@/components/inventory-admin/purchase-inbound-detail-page"
 
 const mocks = vi.hoisted(() => ({ inbound: vi.fn(), orders: vi.fn(), sales: vi.fn() }))
+const download = vi.hoisted(() => vi.fn())
 vi.mock("@/components/operation-log-dialog", () => ({ OperationLogDialog: () => null }))
 vi.mock("@/lib/api", async () => ({
   ...(await vi.importActual<typeof import("@/lib/api")>("@/lib/api")),
   listPurchaseInboundDetails: mocks.inbound,
   listPurchaseOrderDetails: mocks.orders,
   listSalesDetails: mocks.sales,
+  downloadExcelExport: download,
   getPurchaseOrderDetailOptions: async () => ({ brands: [], suppliers: [], warehouses: [] }),
   getSalesDetailOptions: async () => ({ brands: [], customers: [], warehouses: [] }),
   listSuppliers: async () => ({ items: [] }),
@@ -21,14 +23,11 @@ vi.mock("@/lib/api", async () => ({
 
 const amounts = { purchase_quantity: "1", purchase_amount: "10", sales_quantity: "1", sales_amount: "10", retail_amount: "" }
 const response = { items: [], total: 101, totals: { ...amounts, all: amounts, current_page: amounts } }
-let downloads: string[]
-
 beforeEach(() => {
   vi.resetAllMocks()
   window.sessionStorage.clear()
   for (const mock of Object.values(mocks)) mock.mockResolvedValue(response)
-  downloads = []
-  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { downloads.push(this.href) })
+  download.mockResolvedValue({ filename: "明细.xlsx", size: 10 })
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
@@ -66,7 +65,8 @@ test.each(["orders", "inbound", "sales"] as const)("%s sorts all results, resets
   await ready()
   expect(params()).toMatchObject({ product_name: "休闲", sort_direction: "desc", page: 2 })
   await user.click(screen.getByRole("button", { name: "导出Excel" }))
-  const url = new URL(downloads[0])
+  expect(download).toHaveBeenCalledOnce()
+  const url = new URL(download.mock.calls[0][0], window.location.origin)
   expect(url.searchParams.get("sort_direction")).toBe("desc")
   expect(url.searchParams.get("product_name")).toBe("休闲")
   expect(url.searchParams.has("page")).toBe(false)
@@ -123,14 +123,15 @@ test.each(["inbound", "sales"] as const)("%s switches between goods and actual b
   expect(screen.getByText("001SHOE010225")).toBeInTheDocument()
   expect(screen.getByText("0225")).toBeInTheDocument()
   expect(screen.getByText("请联系商品部维护尺码组及尺码条码")).toBeInTheDocument()
-  expect(screen.getByRole("row", { name: /全部合计/ }).querySelector("td")).toHaveAttribute("colspan", "12")
+  expect(screen.getByRole("row", { name: /全部合计/ }).querySelector("td")).toHaveAttribute("colspan", mode === "sales" ? "13" : "12")
   await user.click(screen.getByRole("button", { name: "日期升序，点击切换为降序" }))
   await ready()
   await user.click(screen.getByLabelText("Go to next page"))
   await ready()
   expect(params()).toMatchObject({ display_mode: "barcode", page: 2, product_name: "休闲", sort_direction: "desc" })
   await user.click(screen.getByRole("button", { name: "导出Excel" }))
-  const url = new URL(downloads[0])
+  expect(download).toHaveBeenCalledOnce()
+  const url = new URL(download.mock.calls[0][0], window.location.origin)
   expect(url.searchParams.get("display_mode")).toBe("barcode")
   expect(url.searchParams.get("sort_direction")).toBe("desc")
   expect(url.searchParams.get("product_name")).toBe("休闲")

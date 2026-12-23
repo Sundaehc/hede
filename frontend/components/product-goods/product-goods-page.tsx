@@ -1047,7 +1047,7 @@ async function exportCsv(
   signal: AbortSignal,
 ) {
   const headers = [
-    ...(isStyleSummary ? ["款号"] : ["货号", "款号"]),
+    ...(isStyleSummary ? ["款号"] : ["货号", "款号", "库存归属货号"]),
     ...columns.map(exportColumnLabel),
   ]
   const chunks = ["\uFEFF", headers.map(csvCell).join(",")]
@@ -1057,7 +1057,7 @@ async function exportCsv(
     await new Promise<void>((resolve) => window.setTimeout(resolve, 0))
     signal.throwIfAborted()
     const lines = items.slice(start, start + batchSize).map((item) => [
-      ...(isStyleSummary ? [item.style_code] : [item.goods_code, item.style_code]),
+      ...(isStyleSummary ? [item.style_code] : [item.goods_code, item.style_code, item.inventory_owner_goods_code || item.goods_code]),
       ...columns.map((column) => exportColumnValue(item, column)),
     ].map(csvCell).join(","))
     chunks.push("\r\n", lines.join("\r\n"))
@@ -1107,6 +1107,11 @@ const ProductGoodsGridRow = memo(function ProductGoodsGridRow({
       </td>
       <td className="sticky left-20 z-20 w-40 max-w-[10rem] min-w-[10rem] border-b border-border bg-card px-3 py-2 font-medium group-hover:bg-muted">
         {value(isStyleSummary ? item.style_code : item.goods_code)}
+        {!isStyleSummary && item.inventory_owner_goods_code && (
+          <div className="mt-1 break-all text-xs font-normal text-muted-foreground">
+            库存计入 {item.inventory_owner_goods_code}
+          </div>
+        )}
       </td>
       {!isStyleSummary && (
         <td className="sticky left-60 z-20 w-40 max-w-[10rem] min-w-[10rem] border-b border-border bg-card px-3 py-2 group-hover:bg-muted">

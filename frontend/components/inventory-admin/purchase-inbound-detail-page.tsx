@@ -625,7 +625,12 @@ export function PurchaseInboundDetailPage({ mode = "inbound", canExport = true }
                   </TableRow>
                 ) : (
                   items.map((item) => (
-                    <TableRow key={item.row_key ?? `${item.document_id}-${item.detail_id}`} data-state={selectedRows.has(selectionKey(item, byBarcode)) ? "selected" : undefined} className="odd:bg-muted/25">
+                    <TableRow
+                      key={item.row_key ?? `${item.document_id}-${item.detail_id}`}
+                      data-state={selectedRows.has(selectionKey(item, byBarcode)) ? "selected" : undefined}
+                      aria-selected={selectedRows.has(selectionKey(item, byBarcode))}
+                      className={isPurchaseOrder ? "striped-table-row hover:bg-(--striped-row-bg)" : "odd:bg-muted/25"}
+                    >
                       <TableCell className="text-center">
                         <input type="checkbox" aria-label={`选择明细 ${item.document_number || item.document_id} ${item.product_code || item.detail_id}${byBarcode ? ` ${item.size_name || "未分配尺码"}` : ""}`}
                           checked={selectedRows.has(selectionKey(item, byBarcode))} onChange={event => toggleSelection([selectionKey(item, byBarcode)], event.target.checked)}

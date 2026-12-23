@@ -1125,6 +1125,7 @@ class ProductRepository:
         *,
         connection=None,
         include_deleted: bool = False,
+        for_update: bool = False,
     ) -> dict[str, object] | None:
         table = self._table_for_brand(brand)
         statement = (
@@ -1132,6 +1133,8 @@ class ProductRepository:
             .where(table.c.sku == str(sku))
             .where(not_excluded_sku_condition(table.c.sku, table.c.original_sku))
         )
+        if for_update:
+            statement = statement.limit(1).with_for_update()
         if not include_deleted:
             statement = statement.where(table.c.deleted_at.is_(None))
         if connection is not None:
@@ -1148,6 +1151,7 @@ class ProductRepository:
         *,
         connection=None,
         include_deleted: bool = False,
+        for_update: bool = False,
     ) -> dict[str, object] | None:
         table = self._table_for_brand(brand)
         statement = (
@@ -1156,6 +1160,8 @@ class ProductRepository:
             .where(not_excluded_sku_condition(table.c.sku, table.c.original_sku))
             .order_by(table.c.deleted_at.is_not(None), desc(table.c.id))
         )
+        if for_update:
+            statement = statement.limit(1).with_for_update()
         if not include_deleted:
             statement = statement.where(table.c.deleted_at.is_(None))
         if connection is not None:

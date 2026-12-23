@@ -15,12 +15,13 @@ import { ProductImportErrors } from "@/components/inventory-admin/product-import
 import type { ProductImportValidation } from "@/lib/product-import-validation"
 import { ProductMultiOptionSelect } from "@/components/product-admin/product-multi-option-select"
 import { productAttributeFilter, productAttributeSummary } from "@/lib/product-attribute-filters"
-import { type ProductArchiveBrandKey } from "@/lib/brands"
+import type { ProductArchiveBrand, ProductArchiveBrandKey } from "@/lib/brands"
 import { ApiError, assertProductExportAllowed, downloadProductExport, downloadProductImportTemplate, getProductImageRefreshStatus, importProducts, refreshProductImages, type ProductDeleteTarget, type ProductExportMode, type ProductExportProgress, type ProductExportSelection } from "@/lib/api"
 import type { ProductImageRefreshStatus } from "@/lib/types"
 
 type ProductToolbarProps = {
   brand: ProductArchiveBrandKey
+  brands?: readonly ProductArchiveBrand[]
   year: string
   supplierSearch?: {
     query: string
@@ -97,6 +98,7 @@ function currentShanghaiDateValue() {
 
 export function ProductToolbar({
   brand,
+  brands,
   year,
   supplierSearch,
   attributes,
@@ -577,7 +579,14 @@ export function ProductToolbar({
             <DialogDescription>请按下方错误清单修正后，再重新导入。</DialogDescription>
           </DialogHeader>
           <div className="min-h-0 overflow-y-auto">
-            {importValidation && <ProductImportErrors validation={importValidation} message={importValidation.message} context="archive" />}
+            {importValidation && (
+              <ProductImportErrors
+                validation={importValidation}
+                message={importValidation.message}
+                brands={brands?.map(({ key, label }) => ({ value: key, label }))}
+                context="archive"
+              />
+            )}
           </div>
           <DialogFooter><Button type="button" onClick={() => setImportValidation(null)}>关闭</Button></DialogFooter>
         </DialogContent>

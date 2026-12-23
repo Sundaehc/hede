@@ -7,6 +7,7 @@ import { PurchaseInboundDetailPage } from "@/components/inventory-admin/purchase
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(), options: vi.fn(), inbound: vi.fn(), inventoryOptions: vi.fn(), candidates: vi.fn(),
+  download: vi.fn(),
   permissions: new Set<string>(),
 }))
 
@@ -21,6 +22,7 @@ vi.mock("@/lib/api", async () => ({
   listWarehouses: mocks.inventoryOptions,
   listInventoryBrands: mocks.inventoryOptions,
   listInventoryDetailCandidates: mocks.candidates,
+  downloadExcelExport: mocks.download,
 }))
 
 const totals = { purchase_quantity: "5", purchase_amount: "51.25", retail_amount: "" }
@@ -33,8 +35,6 @@ function response(code = "SKU-A") {
       unit_name: "女鞋厂", unit_code: "FACT-1", warehouse_name: "仙岩仓" }],
   }
 }
-let downloads: string[] = []
-
 beforeEach(() => {
   vi.resetAllMocks()
   window.sessionStorage.clear()
@@ -46,8 +46,7 @@ beforeEach(() => {
   mocks.inventoryOptions.mockResolvedValue({ items: [] })
   mocks.options.mockResolvedValue({ brands: [{ value: "cbanner_womens", label: "千百度女鞋" }, { value: "custom", label: "自定义品牌" }],
     suppliers: [{ name: "女鞋厂", factory_code: "FACT-1" }], warehouses: [{ name: "仙岩仓", brand: "千百度女鞋" }, { name: "总仓", brand: "custom" }] })
-  downloads = []
-  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { downloads.push(this.href) })
+  mocks.download.mockResolvedValue({ filename: "采购明细.xlsx", size: 10 })
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
@@ -93,7 +92,8 @@ test("submits multiple brands and warehouses, then reuses the submitted scope fo
   await waitFor(() => expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ ...scope, page: 2 }), expect.any(AbortSignal)))
   await user.type(screen.getByRole("textbox", { name: "商品名称" }), "草稿")
   await user.click(screen.getByRole("button", { name: "导出Excel" }))
-  const url = new URL(downloads[0])
+  expect(mocks.download).toHaveBeenCalledOnce()
+  const url = new URL(mocks.download.mock.calls[0][0], window.location.origin)
   expect(url.pathname).toBe("/api/purchase-order-details/export")
   expect(url.searchParams.getAll("brands")).toEqual(scope.brands)
   expect(url.searchParams.getAll("warehouse")).toEqual(scope.warehouse)
@@ -111,7 +111,7 @@ test("purchase filters are isolated from inbound filters and restored after retu
   const inbound = render(<PurchaseInboundDetailPage />)
   await waitFor(() => expect(screen.getByRole("button", { name: "查询" })).toBeEnabled())
   expect(screen.getByRole("textbox", { name: "商品名称" })).toHaveValue("")
-  expect(mocks.inbound).toHaveBeenLastCalledWith({ page: 1, pageSize: 50, sort_direction: "asc" })
+  expect(mocks.inbound).toHaveBeenLastCalledWith({ page: 1, pageSize: 50, sort_direction: "asc" }, expect.any(AbortSignal))
   inbound.unmount()
   render(<PurchaseOrderDetailPage />)
   expect(screen.getByRole("textbox", { name: "商品名称" })).toHaveValue("采购筛选")

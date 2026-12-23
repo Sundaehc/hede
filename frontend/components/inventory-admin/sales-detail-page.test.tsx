@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { SalesDetailPage } from "@/components/inventory-admin/sales-detail-page"
 import { PurchaseInboundDetailPage } from "@/components/inventory-admin/purchase-inbound-detail-page"
 
-const mocks = vi.hoisted(() => ({ list: vi.fn(), options: vi.fn(), log: vi.fn(), canExport: true }))
+const mocks = vi.hoisted(() => ({ list: vi.fn(), options: vi.fn(), log: vi.fn(), download: vi.fn(), canExport: true }))
 vi.mock("@/components/auth/auth-provider", () => ({
   useAuth: () => ({ hasPermission: (permission: string) => permission !== "inventory.export" || mocks.canExport }),
 }))
@@ -16,6 +16,7 @@ vi.mock("@/lib/api", async () => ({
   ...(await vi.importActual<typeof import("@/lib/api")>("@/lib/api")),
   listSalesDetails: mocks.list,
   getSalesDetailOptions: mocks.options,
+  downloadExcelExport: mocks.download,
   listInventoryDetailCandidates: async () => ({ items: [] }),
   listPurchaseInboundDetails: async () => ({ items: [], total: 0, totals: { all: {} } }),
   listSuppliers: async () => ({ items: [] }),
@@ -23,7 +24,6 @@ vi.mock("@/lib/api", async () => ({
   listInventoryBrands: async () => ({ items: [] }),
 }))
 
-let downloads: string[] = []
 beforeEach(() => {
   vi.resetAllMocks()
   window.localStorage.clear()
@@ -44,8 +44,7 @@ beforeEach(() => {
     }],
     totals: { ...totals, all: totals, current_page: { sales_quantity: "-2", sales_amount: "-30", retail_amount: "" } },
   })
-  downloads = []
-  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { downloads.push(this.href) })
+  mocks.download.mockResolvedValue({ filename: "商品销售明细.xlsx", size: 10 })
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
@@ -93,7 +92,8 @@ test("applies customer, type, brand and warehouse filters on search and preserve
   await waitFor(() => expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ ...filters, page: 2 }), expect.any(AbortSignal)))
   await user.selectOptions(screen.getByRole("combobox", { name: "单据类型" }), "批发销售单")
   await user.click(screen.getByRole("button", { name: "导出Excel" }))
-  const url = new URL(downloads[0])
+  expect(mocks.download).toHaveBeenCalledOnce()
+  const url = new URL(mocks.download.mock.calls[0][0], window.location.origin)
   expect(url.pathname).toBe("/api/inventory-reports/sales-details/export")
   expect(url.searchParams.get("document_type")).toBe("批发销售退货单")
   expect(url.searchParams.get("supplier")).toBe("杭州客户")

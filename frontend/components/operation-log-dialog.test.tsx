@@ -101,7 +101,7 @@ test.each([false, true])("shows auto-price detail snapshots and labels older dat
   expect(Boolean(screen.queryByText(/参考现存记录/))).toBe(legacy)
 })
 
-test("shows changed NI size prices in the import details", async () => {
+test("shows supplier corrections and changed NI size prices in the import details", async () => {
   mockListOperationLogs.mockResolvedValue({
     items: [{
       ...logItem,
@@ -111,6 +111,7 @@ test("shows changed NI size prices in the import details", async () => {
       after_data: {
         updated_items: [{
           sku: "NI-001",
+          supplier_name: { before: "示例工厂", after: "示例工厂（NI）" },
           female_cost: { before: "178", after: "180" },
           male_cost: { before: "190", after: "190" },
         }],
@@ -123,6 +124,7 @@ test("shows changed NI size prices in the import details", async () => {
 
   render(<OperationLogDialog module="product" open title="商品操作日志" onOpenChange={vi.fn()} />)
   const details = (await screen.findByText("查看导入明细（1）")).closest("details")!
+  expect(within(details).getByText("供应商名").parentElement).toHaveTextContent("示例工厂 → 示例工厂（NI）")
   expect(within(details).getByText("女码出货价").parentElement).toHaveTextContent("178 → 180")
   expect(within(details).queryByText("男码出货价")).not.toBeInTheDocument()
 })

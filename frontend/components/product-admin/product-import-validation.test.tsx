@@ -85,12 +85,30 @@ test("shows invalid archive dates with Excel row, SKU, original values and accep
   expect(callbacks.onImportComplete).not.toHaveBeenCalled()
 })
 
+test("shows the managed brand name and invalid supplier alongside the source SKU", async () => {
+  const brand = "supplier_brand_5e9a195c253d"
+  const reason = "当前品牌的供应商管理中不存在“梵几”，请填写供应商全名"
+  const detail: ProductImportValidation = {
+    code: "product_validation", message: "供应商名须与当前品牌的供应商管理完全一致。", total: 1,
+    errors: [{ row_number: 2, product_code: "LCQBCA7271005D01", brand, summary: "商品资料", reason }],
+  }
+  importMock.mockRejectedValueOnce(new ApiError(400, detail))
+  const callbacks = props()
+  const { container } = render(<ProductToolbar {...callbacks} brand={brand} brands={[{ key: brand, label: "Lee Cooper" }]} />)
+  upload(container)
+  const row = within(await screen.findByRole("row", { name: /LCQBCA7271005D01/ }))
+  expect(row.getByText("2")).toBeInTheDocument()
+  expect(row.getByText("Lee Cooper")).toBeInTheDocument()
+  expect(row.getByText(reason)).toBeInTheDocument()
+  expect(callbacks.onImportComplete).not.toHaveBeenCalled()
+})
+
 test("keeps ordinary import errors readable and does not claim success", async () => {
-  importMock.mockRejectedValueOnce(new ApiError(400,"第 2 行导入失败：供应商不一致"))
+  importMock.mockRejectedValueOnce(new ApiError(400,"第 2 行导入失败：货号 TEST-01 未填写条码构成逻辑"))
   const callbacks = props()
   const {container} = render(<ProductToolbar {...callbacks} />)
   upload(container)
-  await waitFor(() => expect(callbacks.onMessage).toHaveBeenCalledWith("导入失败","第 2 行导入失败：供应商不一致"))
+  await waitFor(() => expect(callbacks.onMessage).toHaveBeenCalledWith("导入失败","第 2 行导入失败：货号 TEST-01 未填写条码构成逻辑"))
   expect(callbacks.onImportComplete).not.toHaveBeenCalled()
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
 })

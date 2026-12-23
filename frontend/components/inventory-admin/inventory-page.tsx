@@ -2491,7 +2491,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
             )}
             <form
               aria-label={isPurchaseOrderTab ? "采购单筛选" : "经营历程筛选"}
-              className="surface-panel relative z-30"
+              className={cn("surface-panel relative z-30", isPurchaseOrderTab && "@container/purchase-filters")}
               onKeyDown={(event) => {
                 if (
                   event.key !== "Enter"
@@ -2507,28 +2507,44 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
                 search()
               }}
             >
-              <div className="flex flex-col gap-4 rounded-t-2xl border-b border-border/70 bg-muted/20 px-4 py-4 sm:px-5 lg:flex-row lg:items-end lg:justify-between">
-                <DateRangeControl start={searchDateStart} end={searchDateEnd} onStartChange={setSearchDateStart} onEndChange={setSearchDateEnd} />
+              <div className={cn(
+                "flex rounded-t-2xl border-b border-border/70 bg-muted/20 px-4 sm:px-5",
+                isPurchaseOrderTab
+                  ? "flex-wrap items-end justify-between gap-2 py-2"
+                  : "flex-col gap-4 py-4 lg:flex-row lg:items-end lg:justify-between",
+              )}>
+                <DateRangeControl
+                  start={searchDateStart}
+                  end={searchDateEnd}
+                  onStartChange={setSearchDateStart}
+                  onEndChange={setSearchDateEnd}
+                  size={isPurchaseOrderTab ? "sm" : "default"}
+                />
                 <div className="flex flex-wrap items-center gap-2 lg:shrink-0">
                   {hasFilters ? (
                     <span className="mr-1 rounded-full border border-border bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground" role="status">
                       已应用 {activeFilterCount} 项筛选
                     </span>
                   ) : null}
-                  <Button type="submit" disabled={isLoading} className="h-9 cursor-pointer gap-1.5 px-4">
+                  <Button type="submit" disabled={isLoading} className={cn("cursor-pointer gap-1.5 px-4", isPurchaseOrderTab ? "h-8" : "h-9")}>
                     <Search className="size-4" aria-hidden="true" />
                     搜索
                   </Button>
-                  <Button type="button" variant="outline" onClick={clearSearch} disabled={!hasFilters && !hasDraftFilters} className="h-9 cursor-pointer gap-1.5 px-3">
+                  <Button type="button" variant="outline" onClick={clearSearch} disabled={!hasFilters && !hasDraftFilters} className={cn("cursor-pointer gap-1.5 px-3", isPurchaseOrderTab ? "h-8" : "h-9")}>
                     <RotateCcw className="size-4" aria-hidden="true" />
                     清空
                   </Button>
-                  <Button type="button" variant="outline" size="icon" aria-label="刷新列表" title="刷新列表" onClick={() => setReloadToken((current) => current + 1)} disabled={isLoading} className="size-9 cursor-pointer">
+                  <Button type="button" variant="outline" size="icon" aria-label="刷新列表" title="刷新列表" onClick={() => setReloadToken((current) => current + 1)} disabled={isLoading} className={cn("cursor-pointer", isPurchaseOrderTab ? "size-8" : "size-9")}>
                     <RefreshCw className={isLoading ? "size-4 animate-spin" : "size-4"} aria-hidden="true" />
                   </Button>
                 </div>
               </div>
-              <div className="grid gap-x-4 gap-y-3 p-4 sm:grid-cols-2 sm:px-5 lg:grid-cols-3 xl:grid-cols-5">
+              <div className={cn(
+                "grid px-4 sm:px-5",
+                isPurchaseOrderTab
+                  ? "gap-x-3 gap-y-2 py-2 @min-[22rem]/purchase-filters:grid-cols-2 @min-[40rem]/purchase-filters:grid-cols-3 @min-[58rem]/purchase-filters:grid-cols-4 @min-[68rem]/purchase-filters:grid-cols-5 @min-[80rem]/purchase-filters:grid-cols-6"
+                  : "gap-x-4 gap-y-3 py-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5",
+              )}>
                 <div className="min-w-0 space-y-1.5">
                   <Label htmlFor="inventory-brand-filter" className="text-xs text-muted-foreground">品牌</Label>
                   <SearchableMultiFilterInput
@@ -2693,8 +2709,8 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
                     <span className="ml-1.5">批量删除 ({selectedIds.size})</span>
                   </Button>
                 )}
-                <span>每页</span>
-                <Select value={String(pageSize)} onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1) }} className="w-20">
+                <span className="shrink-0">每页</span>
+                <Select value={String(pageSize)} onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1) }} className="w-24 shrink-0 tabular-nums">
                   {PAGE_SIZES.map((s) => (<option key={s} value={String(s)}>{s} 条</option>))}
                 </Select>
               </div>
@@ -2711,7 +2727,13 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
             )}
 
             {/* Table */}
-            <div data-scroll-restoration-key="inventory-table" className="table-panel relative overflow-x-auto">
+            <div
+              data-scroll-restoration-key="inventory-table"
+              className={cn(
+                "table-panel relative overflow-x-auto",
+                isPurchasePage && "max-h-[max(26rem,calc(100dvh-22rem))] overflow-auto [overflow-anchor:none] [scrollbar-gutter:stable]",
+              )}
+            >
               {isLoading && items.length > 0 && (
                 <div className="pointer-events-none absolute right-3 top-3 z-30 inline-flex items-center gap-1.5 rounded-full border border-border bg-card/95 px-2.5 py-1 text-xs text-muted-foreground shadow-sm">
                   <RefreshCw className="size-3 animate-spin" aria-hidden="true" />
@@ -2745,7 +2767,7 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
                   )}
                   <col className="w-28" />
                 </colgroup>
-                <thead>
+                <thead className={cn(isPurchasePage && "sticky top-0 z-20 bg-muted")}>
                   <tr className="table-head-row">
                     <th className="px-4 py-3"></th>
                     {isPurchaseDetailSearch ? (

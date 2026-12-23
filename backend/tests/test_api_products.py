@@ -14,6 +14,7 @@ from openpyxl import Workbook, load_workbook
 from api.routes import import_export
 from api.routes.import_export import _build_product_import_template
 from api.routes.products import list_products
+from domain.inventory_schema import SUPPLIER_TABLE
 from transform.rows import build_admin_record
 
 
@@ -39,6 +40,9 @@ def test_product_import_template_workbook_contains_headers_and_guidance():
     assert workbook["填写说明"]["C3"].value.startswith("黄色表头")
     instructions = {row[0]: row[2] for row in workbook["填写说明"].values}
     assert "2026年12月21日" in instructions["首单时间 / 上市时间"]
+    assert "完整名称" in instructions["供应商名"]
+    assert "覆盖原供应商" in instructions["供应商名"]
+    assert "留空保留原值" in instructions["供应商名"]
     assert len(worksheet.data_validations.dataValidation) == 1
 
 
@@ -879,7 +883,7 @@ def test_import_products_keeps_distinct_skus_with_shared_original_sku(
     ]
 
 
-def test_import_products_rejects_supplier_mismatch_for_existing_product(
+def test_import_products_replaces_existing_supplier_with_another_valid_supplier(
     test_app_client: TestClient,
     repository,
 ):
@@ -888,7 +892,7 @@ def test_import_products_rejects_supplier_mismatch_for_existing_product(
         build_admin_record(
             "cbanner_mens",
             {
-                "sku": "SUPPLIER-MISMATCH-001",
+                "sku": "SUPPLIER-CHANGE-001",
                 "supplier_name": "原供应商",
                 "barcode_build_rule": "货号+尺码",
             },
@@ -897,8 +901,13 @@ def test_import_products_rejects_supplier_mismatch_for_existing_product(
 
     workbook = Workbook()
     worksheet = workbook.active
-    worksheet.append(["货号", "供应商名", "条码构成逻辑"])
-    worksheet.append(["SUPPLIER-MISMATCH-001", "导入供应商", "货号+尺码"])
+    with repository.engine.begin() as connection:
+        connection.execute(SUPPLIER_TABLE.insert(), [
+            {"brand": "cbanner_mens", "name": "原供应商"},
+            {"brand": "cbanner_mens", "name": "导入供应商"},
+        ])
+    worksheet.append(["货号", "供应商名", "条码构成逻辑", "颜色", "颜色代码"])
+    worksheet.append(["SUPPLIER-CHANGE-001", "导入供应商", "货号+尺码", "黑色", "01"])
     buffer = io.BytesIO()
     workbook.save(buffer)
     buffer.seek(0)
@@ -908,21 +917,21 @@ def test_import_products_rejects_supplier_mismatch_for_existing_product(
         params={"brand": "cbanner_mens"},
         files={
             "file": (
-                "supplier-mismatch.xlsx",
+                "supplier-change.xlsx",
                 buffer.getvalue(),
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             ),
         },
     )
 
-    assert response.status_code == 400
-    assert "供应商不一致" in response.json()["detail"]
-    assert "原供应商" in response.json()["detail"]
-    assert "导入供应商" in response.json()["detail"]
+    assert response.status_code == 200, response.text
+    assert response.json()["updated"] == 1
+    assert response.json()["created"] == 0
+    assert response.json()["supplier_corrections"] == 1
 
-    unchanged = repository.get_product("cbanner_mens", existing["id"])
-    assert unchanged is not None
-    assert unchanged["supplier_name"] == "原供应商"
+    updated = repository.get_product("cbanner_mens", existing["id"])
+    assert updated is not None
+    assert updated["supplier_name"] == "导入供应商"
 
 
 def test_import_products_rolls_back_all_rows_when_a_row_is_invalid(

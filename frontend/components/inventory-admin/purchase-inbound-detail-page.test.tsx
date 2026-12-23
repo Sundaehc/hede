@@ -4,9 +4,10 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest"
 
 import { PurchaseInboundDetailPage } from "@/components/inventory-admin/purchase-inbound-detail-page"
 
-const { listMock, brandsMock } = vi.hoisted(() => ({
+const { listMock, brandsMock, downloadMock } = vi.hoisted(() => ({
   listMock: vi.fn(),
   brandsMock: vi.fn(),
+  downloadMock: vi.fn(),
 }))
 
 vi.mock("@/components/operation-log-dialog", () => ({
@@ -16,12 +17,11 @@ vi.mock("@/lib/api", async () => ({
   ...(await vi.importActual<typeof import("@/lib/api")>("@/lib/api")),
   listPurchaseInboundDetails: listMock,
   listInventoryBrands: brandsMock,
+  downloadExcelExport: downloadMock,
   listSuppliers: async () => ({ items: [] }),
   listWarehouses: async () => ({ items: [] }),
   listInventoryDetailCandidates: async () => ({ items: [] }),
 }))
-
-let downloads: string[] = []
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -44,12 +44,7 @@ beforeEach(() => {
     total: 101,
     totals: { ...totals, current_page: totals, all: totals },
   })
-  downloads = []
-  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
-    this: HTMLAnchorElement
-  ) {
-    downloads.push(this.href)
-  })
+  downloadMock.mockResolvedValue({ filename: "商品进货明细.xlsx", size: 10 })
 })
 
 afterEach(() => {
@@ -113,10 +108,10 @@ test("exports applied brand filters rather than an unsubmitted brand draft", asy
   await user.click(screen.getByRole("combobox", { name: "品牌" }))
   await user.click(await screen.findByRole("button", { name: "自定义品牌" }))
   await user.click(screen.getByRole("button", { name: "导出Excel" }))
-  expect(new URL(downloads[0]).searchParams.getAll("brands")).toEqual([
-    "yandou",
-  ])
-  expect(new URL(downloads[0]).searchParams.has("page")).toBe(false)
+  expect(downloadMock).toHaveBeenCalledOnce()
+  const url = new URL(downloadMock.mock.calls[0][0], window.location.origin)
+  expect(url.searchParams.getAll("brands")).toEqual(["yandou"])
+  expect(url.searchParams.has("page")).toBe(false)
   await user.click(screen.getByRole("button", { name: "清空" }))
   await waitFor(() =>
     expect(listMock).toHaveBeenLastCalledWith({ page: 1, pageSize: 50, sort_direction: "asc" }, expect.any(AbortSignal))

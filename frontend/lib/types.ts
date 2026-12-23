@@ -391,6 +391,7 @@ export type ProductGoodsItem = {
   clearance: string | boolean | null
   remark: string | null
   stock_by_size: Record<string, number>
+  inventory_owner_goods_code?: string | null
   stock_total: number
   in_transit_total: number
   inventory_total: number
