@@ -255,6 +255,73 @@ test("品牌试评保留原等级，切换等级查看全部并隐藏合计起�
   )
 })
 
+test("按货号展示本次试算的补货依据，保留复核说明且不另发请求", async () => {
+  permission.manage = false
+  const data = response()
+  data.brand_grades = ["B"]
+  const item = data.items[0]
+  Object.assign(item, {
+    brand: "cbanner_mens",
+    original_grade: "A",
+    grade: "B",
+    suggested_quantity: 48,
+    replenishment_reason: "到货后最大缺口 41 双，待采购审核",
+    calculation_basis: {
+      测算范围: "目标 21 天，仅计入期内确认到货 5 双",
+      起订与箱规:
+        "缺口 41 双达到起订量 40 双，按每箱 12 双向上取整，建议补 48 双",
+    },
+    rule_notes: ["常规周销 28，月销 96"],
+    pending_reasons: ["核实季末日期"],
+  })
+  data.items.push({
+    ...item,
+    id: 2,
+    sku: "B",
+    blocked_reason: "商品组已确认清仓",
+    suggested_quantity: null,
+  })
+  load.mockResolvedValue(data)
+  render(<ReplenishmentPage />)
+  expect(await screen.findByText(item.replenishment_reason!)).toBeVisible()
+  expect(
+    screen.queryByRole("button", { name: "B 查看补货依据" })
+  ).not.toBeInTheDocument()
+  const trigger = screen.getByRole("button", { name: "A 查看补货依据" })
+  fireEvent.click(trigger)
+  const dialog = await screen.findByRole("dialog", { name: "补货依据" })
+  expect(dialog).toHaveTextContent("A · 休闲鞋 · 黑 · 工厂甲")
+  expect(dialog).toHaveTextContent("原 A · 试评 B")
+  expect(dialog).toHaveTextContent("目标 21 天，仅计入期内确认到货 5 双")
+  expect(dialog).toHaveTextContent("按每箱 12 双向上取整，建议补 48 双")
+  expect(within(dialog).getByText("核实季末日期")).toBeVisible()
+  fireEvent.click(within(dialog).getByText("分级与配码说明"))
+  expect(within(dialog).getByText("常规周销 28，月销 96")).toBeVisible()
+  fireEvent.keyDown(dialog, { key: "Escape" })
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+  expect(trigger).toHaveFocus()
+  expect(load).toHaveBeenCalledTimes(1)
+})
+
+test("供应商规则展示分码需求、在途抵扣与交期风险，零补货仍能核对原因", async () => {
+  const data = response()
+  const item = data.items[0]
+  item.suggested_quantity = 0
+  item.replenishment_reason = "各码库存已覆盖目标需求"
+  item.calculation_basis = { 库存抵扣: "扣除同码现货和采购在途" }
+  item.size_details[0].target_demand = "10.50"
+  item.size_details[0].suggested_quantity = 0
+  load.mockResolvedValue(data)
+  render(<ReplenishmentPage />)
+  expect(await screen.findByText("各码库存已覆盖目标需求")).toBeVisible()
+  expect(screen.getByText("交期内可能缺货 35 码")).toBeVisible()
+  fireEvent.click(screen.getByRole("button", { name: "A 查看补货依据" }))
+  const dialog = within(await screen.findByRole("dialog", { name: "补货依据" }))
+  expect(dialog.getByText("暂不补货")).toBeVisible()
+  expect(dialog.getByText("扣除同码现货和采购在途")).toBeVisible()
+  expect(dialog.getByRole("row", { name: "35 1 10.50 5 6 0" })).toBeVisible()
+})
+
 test("smiley grades use fixed windows and show the size target after purchases", async () => {
   render(<ReplenishmentPage />)
   await screen.findByText("A")
@@ -286,6 +353,7 @@ test("smiley grades use fixed windows and show the size target after purchases",
     target_quantity: 150,
     suggested_quantity: 4,
     replenishment_reason: "35 码现货＜10 双",
+    calculation_basis: { 分码计算: "只合计正缺口，尺码之间不抵扣，共补 4 双" },
   })
   Object.assign(item.size_details[0], {
     ratio: 10,
@@ -317,6 +385,11 @@ test("smiley grades use fixed windows and show the size target after purchases",
   expect(grid.getByText("合计 4 双")).toBeVisible()
   expect(grid.getByText("笑脸固定配比")).toBeVisible()
   expect(screen.getByRole("button", { name: "复核与配码" })).toBeEnabled()
+  fireEvent.click(screen.getByRole("button", { name: "SMILEY-1 查看补货依据" }))
+  const basis = within(await screen.findByRole("dialog", { name: "补货依据" }))
+  expect(basis.getByText(/尺码之间不抵扣/)).toBeVisible()
+  expect(basis.getByRole("row", { name: "35 10% 15 5 6 4" })).toBeVisible()
+  fireEvent.click(basis.getByRole("button", { name: "关闭" }))
   fireEvent.click(screen.getByText("查看 1 个尺码"))
   expect(
     screen.getByRole("row", { name: "35 10% 15 5 6 4" })

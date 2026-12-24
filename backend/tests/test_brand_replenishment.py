@@ -5,6 +5,7 @@ import pytest
 
 from domain.brand_grading import EBLAN, MEN, WOMEN, eblan_grade, mens_trial, price_review, season_days
 from domain.brand_replenishment import brand_plan, first_order, mens_demand, mens_gap, split_gaps
+from domain.stock_brand_rules import DEFAULTS
 from domain.stock_replenishment import select_replenishment
 
 
@@ -25,6 +26,56 @@ def shoe(brand, qty, transit=0, **values):
 def test_women_turnover_and_single_color_minimum(week, stock, left, moq, expected):
     plan = brand_plan(shoe(WOMEN, stock, week=week, last3=week * 3 // 7), remaining=left, minimum=moq)
     assert plan["suggested_quantity"] == expected
+
+
+def test_basis_uses_confirmed_arrivals_and_actual_minimum_for_women():
+    item = shoe(WOMEN, 55, 80, arrivals=[{"day": 3, "sizes": {"37": 20}}])
+    rules = {**DEFAULTS[WOMEN], "active": [14, 21, 28], "minimum": 65}
+    row = select_replenishment({"items": [item]}, {}, brand_rules=rules)["items"][0]
+    basis = row["calculation_basis"]
+    assert "在仓 55 双 + 已确认到货 20 双 = 75 双" in basis["周转判断"]
+    assert "不超过 14 天" in basis["周转判断"]
+    assert "21 天" in basis["目标缺口"] and "缺口 51 双" in basis["目标缺口"]
+    assert "最多可补 93 双" in basis["目标缺口"]
+    assert "起订 65 双" in basis["起订与上限"] and row["suggested_quantity"] == 65
+
+
+def test_mens_basis_tracks_peak_before_later_arrival_and_box_rounding():
+    item = shoe(MEN, 0, 340, net7=77, vip7=0, arrivals=[{"day": 20, "sizes": {"40": 300}},
+                                                        {"day": 31, "sizes": {"40": 40}}])
+    rules = {**DEFAULTS[MEN], "box": 12}
+    plan = brand_plan(item, rules=rules)
+    basis = plan["calculation_basis"]
+    assert "期内确认到货 300 双" in basis["测算范围"]
+    assert "第 19 天缺口最大" in basis["最大缺口"] and "第 15–19 天需求约 55.00 双" in basis["最大缺口"]
+    assert "缺货 14 天" in basis["到货前缺货"]
+    assert "每箱 12 双" in basis["起订与箱规"] and plan["suggested_quantity"] == 60
+    item["brand_metrics"]["stop"] = "档案停补"
+    stopped = brand_plan(item, rules=rules)
+    assert stopped["suggested_quantity"] == 0 and not stopped["calculation_basis"]
+
+
+def test_eblan_basis_explains_core_size_trigger_and_actual_transit():
+    item = shoe(EBLAN, 100, 10, sell=29, core=66)
+    plan = brand_plan(item, rules={**DEFAULTS[EBLAN], "safety": 6})
+    basis = plan["calculation_basis"]
+    assert "核心齐码率 66.00% 低于 80%" in basis["触发条件"]
+    assert "安全库存 6 天" in basis["需求目标"] and "160.00 双" in basis["需求目标"]
+    assert "在仓 100 双 − 采购在途 10 双" in basis["库存抵扣"] and plan["suggested_quantity"] == 50
+
+
+@pytest.mark.parametrize("deduct,quantity", [(False, 4), (True, 2)])
+def test_supplier_basis_keeps_size_rounding_and_transit_choice(deduct, quantity):
+    item = dict(id=1, sku="A", supplier="X", size_group="G", sizes=[{"name": "35"}, {"name": "36"}],
+                net_sales="7", observation_days=7, available_quantity="0", stock_by_size={},
+                transit_by_size={"35": 10}, issues=[], size_issues=[])
+    rules = {"X": dict(lead_days=1, cover_days=2, size_ratios={"G": {"35": 1, "36": 1}})}
+    row = select_replenishment({"items": [item]}, rules, deduct_transit=deduct)["items"][0]
+    assert "1 天 + 到货后备货 2 天 = 3 天" in row["calculation_basis"]["备货周期"]
+    assert ("未抵扣" in row["calculation_basis"]["库存抵扣"]) == (not deduct)
+    assert row["size_details"][0]["target_demand"] == "1.50"
+    assert row["suggested_quantity"] == quantity
+    assert f"合计 {quantity} 双" in row["calculation_basis"]["库存抵扣"]
 
 
 @pytest.mark.parametrize("inbound,expected", [([5, 0, 10], [10, 34, 16]), ([0, 5, 10], [15, 29, 16])])
@@ -395,6 +446,7 @@ def test_block_and_filters_override_supplier_rules():
     assert "brand_metrics" not in result["items"][0]
     blocked = select_replenishment(facts, rules, blocked={1: "清仓"}, status="all")
     assert blocked["suggested_quantity"] == 0 and blocked["items"][0]["grade"] == "一般"
+    assert not blocked["items"][0].get("calculation_basis")
 
 
 def test_eblan_winter_control_consistent_with_stocking_report():
@@ -440,6 +492,7 @@ def test_grade_filter_rejects_cross_brand_values_and_hides_internal_metrics(monk
         assert response.status_code == 200
         data = response.json()
         assert data["items"][0]["grade"] == grade
+        assert data["items"][0]["calculation_basis"]["日均需求"]
         assert "brand_metrics" not in response.text and "cost_price" not in response.text
 
 

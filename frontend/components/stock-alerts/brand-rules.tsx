@@ -13,6 +13,7 @@ import type {
   ReplenishmentItem,
 } from "@/lib/stock-replenishment"
 import type { PlanFilters, StockPlan } from "@/lib/stock-planning"
+import { ReplenishmentBasis } from "./replenishment-basis"
 
 function describeRules(brand: string, r: BrandRuleValues) {
   if (brand === "cbanner_mens")
@@ -224,17 +225,7 @@ export function BrandCells({
         )}
       </td>
       <td className="px-3 py-3 leading-5">
-        {item.blocked_reason || item.replenishment_reason}
-        {!!item.rule_notes?.length && (
-          <details className="mt-1 text-muted-foreground">
-            <summary className="cursor-pointer text-primary">
-              {item.rule_notes[0]}
-            </summary>
-            {item.rule_notes.slice(1).map((text) => (
-              <p key={text}>{text}</p>
-            ))}
-          </details>
-        )}
+        <ReplenishmentBasis item={item} />
       </td>
       <td className="px-3 py-3 text-right tabular-nums">
         <strong className="text-sm">

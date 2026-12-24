@@ -65,6 +65,10 @@ def test_one_missing_size_triggers_even_above_total_and_each_size_is_checked():
     item = product(sales=336, stock=dict(zip(RATIOS, [14, 32, 54, 33, 21, 0])))
     result = evaluate_replenishment(item, None)
     assert result["replenishment_reason"] == "40 码现货＜10 双"
+    basis = result["calculation_basis"]
+    assert "336 双" in basis["商品分级"] and "动销标准 300 双" in basis["商品分级"]
+    assert "现货共 154 双" in basis["现货判断"] and "40 码 0 双" in basis["单码不足"]
+    assert "尺码之间不抵扣，共补 13 双" in basis["分码计算"]
     assert [s["suggested_quantity"] for s in result["size_details"]] == [1, 0, 0, 0, 0, 12]
     assert result["suggested_quantity"] == 13
     item = product(stock=dict(zip(RATIOS, [15, 32, 39, 31, 21, 11])))

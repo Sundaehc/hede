@@ -40,6 +40,7 @@ import type {
   SupplierReplenishmentSummary,
 } from "@/lib/stock-replenishment"
 import { cn } from "@/lib/utils"
+import { ReplenishmentBasis, SizeTargets } from "./replenishment-basis"
 import { ReplenishmentRuleDialog } from "./replenishment-rule-dialog"
 import { ReplenishmentSupplierPicker } from "./replenishment-supplier-picker"
 import { StockListState, StockStatusCard } from "./workspace-ui"
@@ -66,7 +67,7 @@ const smileyColumns = [
   "可售现货 / 采购在途",
   "近 180 / 365 天净销",
   "商品分级",
-  "补单依据",
+  "补货依据",
   "建议补单",
   "建议配码（双）",
 ]
@@ -157,7 +158,7 @@ function SmileyCells({
           pending && "text-amber-800 dark:text-amber-300"
         )}
       >
-        {item.blocked_reason || item.replenishment_reason}
+        <ReplenishmentBasis item={item} />
       </td>
       <td className="p-3 text-right tabular-nums">
         <strong className="text-base">
@@ -187,45 +188,9 @@ function SmileyCells({
             <summary className="cursor-pointer font-medium text-primary">
               查看 {item.size_details.length} 个尺码
             </summary>
-            <table className="mt-2 w-full text-right leading-6 tabular-nums">
-              <thead className="text-muted-foreground">
-                <tr>
-                  {["尺码", "配比", "目标", "现货", "在途", "建议补"].map(
-                    (label) => (
-                      <th key={label} className="font-normal">
-                        {label}
-                      </th>
-                    )
-                  )}
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {item.size_details.map((size) => (
-                  <tr key={size.name}>
-                    <td>{size.name}</td>
-                    <td>{size.ratio}%</td>
-                    <td>{size.target_quantity ?? "—"}</td>
-                    <td
-                      className={cn(
-                        size.at_risk &&
-                          "font-semibold text-amber-700 dark:text-amber-300"
-                      )}
-                    >
-                      {size.available_quantity}
-                    </td>
-                    <td>{size.purchase_in_transit}</td>
-                    <td
-                      className={cn(
-                        size.suggested_quantity > 0 &&
-                          "font-semibold text-primary"
-                      )}
-                    >
-                      {size.suggested_quantity}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="mt-2">
+              <SizeTargets item={item} />
+            </div>
           </details>
         )}
       </td>
@@ -839,7 +804,7 @@ export function ReplenishmentPage() {
                         filters.brand === "cbanner_mens"
                           ? "试评等级"
                           : "商品分级",
-                        "补单依据",
+                        "补货依据",
                         "整款试算",
                         "建议配码（双）",
                         "待核事项",
@@ -851,7 +816,7 @@ export function ReplenishmentPage() {
                           "可售库存 / 采购在途",
                           "近期净销 / 日均净销",
                           "预计可售天数",
-                          "交期内可能缺货尺码",
+                          "补货依据 / 交期风险",
                           "建议补货",
                           "供应商起订进度",
                           "尺码补货明细（配比估算）",
@@ -1002,19 +967,23 @@ export function ReplenishmentPage() {
                               : `${item.lead_days} 天`}
                           </p>
                         </td>
-                        <td className="px-3 py-3 leading-6">
-                          {item.pending_reasons.length ? (
-                            "待完善后估算"
-                          ) : item.size_details.some((size) => size.at_risk) ? (
-                            <span className="font-medium text-amber-800 dark:text-amber-300">
-                              {item.size_details
-                                .filter((size) => size.at_risk)
-                                .map((size) => size.name)
-                                .join("、")}
-                            </span>
-                          ) : (
-                            "暂无"
-                          )}
+                        <td className="px-3 py-3 leading-5">
+                          <ReplenishmentBasis item={item} />
+                          {item.suggested_quantity != null &&
+                            (item.size_details.some((size) => size.at_risk) ? (
+                              <p className="mt-1 font-medium text-amber-800 dark:text-amber-300">
+                                交期内可能缺货{" "}
+                                {item.size_details
+                                  .filter((size) => size.at_risk)
+                                  .map((size) => size.name)
+                                  .join("、")}{" "}
+                                码
+                              </p>
+                            ) : (
+                              <p className="mt-1 text-muted-foreground">
+                                交期内暂无缺货风险
+                              </p>
+                            ))}
                         </td>
                         <td className="px-3 py-3 text-right tabular-nums">
                           <p className="text-base font-semibold">

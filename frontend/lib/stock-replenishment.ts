@@ -59,6 +59,7 @@ export type SupplierReplenishmentSummary = {
 }
 
 export type ReplenishmentItem = {
+  brand?: string
   allocation?: Record<string, number> | null
   preview_allocation?: Record<string, number>
   allocation_basis?: string | null
@@ -72,6 +73,7 @@ export type ReplenishmentItem = {
   sales_365?: number | null
   target_quantity?: number | null
   replenishment_reason?: string
+  calculation_basis?: Record<string, string>
   image_url?: string | null
   id: number
   sku: string
@@ -99,6 +101,7 @@ export type ReplenishmentItem = {
     available_quantity: string
     purchase_in_transit: string
     daily_demand: string | null
+    target_demand?: string
     target_quantity?: number | null
     stock_days: string | null
     at_risk: boolean

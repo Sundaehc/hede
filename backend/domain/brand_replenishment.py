@@ -72,9 +72,9 @@ def mens_demand(net, gross_only, days):
     return (Fraction(net) - Fraction(gross_only) * Fraction(45, 100)) / days
 
 
-def mens_gap(daily, stock, shipments, lead, horizon, safety=0, backlog=0):
+def mens_gap(daily, stock, shipments, lead, horizon, safety=0, backlog=0, *, basis=None):
     """Day one is tomorrow. Lost demand before lead time is not a back order."""
-    remaining, lost, peak = stock + shipments.get(0, 0), [], 0
+    remaining, lost, peak, peak_day = stock + shipments.get(0, 0), [], 0, None
     for day in range(1, horizon + 1):
         remaining += shipments.get(day, 0) - daily
         if day < lead:
@@ -82,7 +82,19 @@ def mens_gap(daily, stock, shipments, lead, horizon, safety=0, backlog=0):
                 lost.append(day)
                 remaining = 0
         else:
-            peak = max(peak, backlog + (safety if day == horizon else 0) - remaining)
+            deficit = backlog + (safety if day == horizon else 0) - remaining
+            if deficit > peak:
+                peak, peak_day = deficit, day
+    if basis is not None and peak_day is not None:
+        # A stockout resets the running balance. Only subsequent demand and arrivals count.
+        start = lost[-1] + 1 if lost else 1
+        supply = (0 if lost else stock + shipments.get(0, 0)) + sum(
+            qty for day, qty in shipments.items() if start <= day <= peak_day)
+        extra = backlog + (safety if peak_day == horizon else 0)
+        basis["最大缺口"] = (
+            f"第 {peak_day} 天缺口最大。第 {start}–{peak_day} 天需求约 {float(daily * (peak_day - start + 1)):.2f} 双"
+            f" + 欠单及安全量 {extra} 双 − 可用供应 {supply} 双，向上取整为 {ceil(peak)} 双"
+        )
     return ceil(peak), lost
 
 
@@ -136,13 +148,18 @@ def _mens(m, stock, transit, p, result, notes, pending, rules):
         notes.append(f"50/30/20 日销对照 {m['comparison']:.2f}，未经回测不用于补量")
     else:
         notes.append("去年同期或前21天数据不全，不用零填补")
+    basis = result["calculation_basis"]
     if p.get("daily"):
         daily = Fraction(str(p["daily"]))
         if p.get("gross"):
             daily *= Fraction(55, 100)
             notes.append("人工毛日销按退货45%折算")
+        basis["日均需求"] = f"核实日销 {p['daily']} 双" + (" × 55%" if p.get("gross") else "")
     else:
-        daily = mens_demand(m["net7"], m.get("vip7", 0), min(7, m["age"] or 7))
+        days = min(7, m["age"] or 7)
+        daily = mens_demand(m["net7"], m.get("vip7", 0), days)
+        basis["日均需求"] = (f"近 {days} 天（常规渠道汇总 {m['net7']} 双 − 唯品未扣退销量 {m.get('vip7', 0)} 双 × 45%）"
+                            f"÷ {days} 天，约 {float(daily):.2f} 双/天")
         notes.append("聚水潭取净销，唯品未扣退部分按55%折算")
     if daily <= 0:
         pending.append("缺少有效常规日销")
@@ -155,6 +172,9 @@ def _mens(m, stock, transit, p, result, notes, pending, rules):
         pending.append("到货晚于目标末日")
         return 0, "先调拨或催交"
     shipments = _batches(m)
+    confirmed = sum(v for day, v in shipments.items() if day <= horizon)
+    basis["测算范围"] = (f"原等级 {original}，目标 {horizon} 天（含交期 {lead} 天）。在仓 {stock} 双，"
+                         f"采购在途 {transit} 双，仅计入期内确认到货 {confirmed} 双，按到货日逐日抵扣")
     if shipments:
         notes.append("确认可售日 " + "、".join(f"第{d}天 {shipments[d]}双" for d in sorted(shipments)))
     # Order holds have already reduced available stock. Carry them separately so
@@ -171,14 +191,18 @@ def _mens(m, stock, transit, p, result, notes, pending, rules):
                 outstanding[n] -= used
                 shipments[day] -= used
         notes.append(f"订单占用缺口 {held} 双，抵扣同码确认到货后仍需 {sum(outstanding.values())} 双")
+        basis["订单占用"] = f"在仓已扣的 {held} 双单独计算，同码到货抵扣后仍欠 {sum(outstanding.values())} 双"
     safety = 0 if horizon == left else p.get("safety", 0)
     reserved = sum(outstanding.values())
     backlog = p.get("backlog", 0) + reserved
-    gap, lost = mens_gap(daily, stock, shipments, lead, horizon, safety, backlog)
+    gap, lost = mens_gap(daily, stock, shipments, lead, horizon, safety, backlog, basis=basis)
     # Stock in a different size cannot fulfil an existing order.
+    if reserved > gap:
+        basis["同码欠单"] = f"整款缺口 {gap} 双低于同码欠单 {reserved} 双，按欠单量补足"
     gap = max(gap, reserved)
     result["gap"] = gap
     if lost:
+        basis["到货前缺货"] = f"交期前缺货 {len(lost)} 天，未满足的预测需求不累计到补货量"
         next_day = min((day for day in shipments if day > lost[0] and shipments[day]), default=None)
         notes.append(f"第{lost[0]}天起到货前缺货共{len(lost)}天，优先催交/调拨" +
                      (f"，下一批第{next_day}天到" if next_day else ""))
@@ -203,6 +227,7 @@ def _mens(m, stock, transit, p, result, notes, pending, rules):
         pending.append("按近7天常规净销试算，待核正常日销")
     pending.append("采购复核商品状态、清仓店、成本、货期及供应商")
     notes.append(f"目标 {horizon} 天，交期 {lead} 天，起订 {minimum}，箱规 {box}，多订 {batch - gap} 双")
+    basis["起订与箱规"] = f"缺口 {gap} 双达到起订量 {minimum} 双，按每箱 {box} 双向上取整，建议补 {batch} 双"
     return batch, f"到货后最大缺口 {gap} 双，待采购审核"
 
 
@@ -237,16 +262,26 @@ def _womens(m, stock, transit, p, result, notes, pending, rules):
     if trend * 100 >= daily * (100 + rules["trend"]):
         notes.append(f"日销上涨至少{rules['trend']}%，按新速度复查断码")
         result["risk_daily"] = trend
-    trigger, target, limit = rules["hot" if grade == "好卖" else "active"]
+    tier = "hot" if grade == "好卖" else "active"
+    trigger, target, limit = rules[tier]
     if left is not None:
         target, limit = min(target, left), min(limit, left)
     result["cover_days"] = target
+    basis = result["calculation_basis"]
+    required_days = f"出单至少 {rules[tier + '_days']} 天" if age >= 7 else "新品近 5 天连续出单"
+    basis["商品分级"] = (f"近 {min(age, 7)} 天非清仓毛销量 {week} 双，出单 {days} 天。"
+                         f"{grade}款要求至少 {rules[tier + '_sales']} 双且{required_days}")
+    basis["日均需求"] = f"{week} 双 ÷ {min(age, 7)} 天，约 {float(daily):.2f} 双/天"
+    basis["周转判断"] = (f"在仓 {stock} 双 + 已确认到货 {before - stock} 双 = {before} 双，"
+                         f"可周转约 {float(before / daily):.2f} 天。{grade}款触发条件为周转不超过 {trigger} 天")
     if before > daily * trigger:
         return 0, f"整款周转高于{trigger}天，断码仅调货或催交"
     gap = max(0, ceil(daily * target - before))
     cap = max(0, floor(daily * limit - before))
     minimum = p.get("minimum", rules["minimum"])
     result["gap"] = gap
+    basis["目标缺口"] = (f"日均需求 × {target} 天 − 补前库存 {before} 双，向上取整后缺口 {gap} 双。"
+                         f"周转上限 {limit} 天，最多可补 {cap} 双")
     notes.append(f"目标 {target} 天，缺口 {gap} 双，起订 {minimum} 双，上限 {cap} 双")
     if not gap:
         return 0, "目标已覆盖"
@@ -255,7 +290,9 @@ def _womens(m, stock, transit, p, result, notes, pending, rules):
         return 0, "暂缓，复核工厂起订量"
     if left is None:
         pending.append("按正价期充足试算，请输入剩余正价天数")
-    return min(cap, max(minimum, gap)), f"整款周转≤{trigger}天，按同款同色补至{target}天"
+    batch = min(cap, max(minimum, gap))
+    basis["起订与上限"] = f"同款同色起订 {minimum} 双，取起订量与缺口中的较大值，不超过 {cap} 双，建议补 {batch} 双"
+    return batch, f"整款周转≤{trigger}天，按同款同色补至{target}天"
 
 
 def _eblan(m, stock, transit, p, result, notes, pending, rules):
@@ -292,10 +329,24 @@ def _eblan(m, stock, transit, p, result, notes, pending, rules):
         return None, f"净售罄不足{rules['min_sell']}%，核心齐码率待确认"
     if sell < rules["min_sell"] and core >= rules["core"]:
         return 0, f"净售罄未达{rules['min_sell']}%，未确认核心断码"
-    if stock + transit + p.get("recoverable", 0) > daily * left * Fraction(rules["limit"], 100):
+    supply = stock + transit + p.get("recoverable", 0)
+    limit = daily * left * Fraction(rules["limit"], 100)
+    if supply > limit:
         return 0, f"含预计回流退货的库存超过剩余需求{rules['limit']}%"
     factor = Fraction(str(p.get("factor", 1)))
-    batch = max(0, ceil(daily * result["cover_days"] * factor - stock - transit))
+    target = daily * result["cover_days"] * factor
+    batch = max(0, ceil(target - stock - transit))
+    basis = result["calculation_basis"]
+    basis["日均需求"] = (f"非清仓净销 {m['net14']} 双 ÷ {min(14, m.get('age') or 14)} 天，约 {float(daily):.2f} 双/天，"
+                         f"达到 {rules['daily']} 双/天的补货线")
+    qualification = (f"净售罄率 {sell:.2f}% 达到 {rules['min_sell']}%" if sell >= rules["min_sell"]
+                     else f"核心齐码率 {core:.2f}% 低于 {rules['core']}%")
+    basis["触发条件"] = (f"{grade} 级，{qualification}。可售约 {float(days):.2f} 天，低于 {rules['cover']} 天，"
+                         f"剩余销售期 {left} 天，超过 {rules['stop_days']} 天")
+    basis["季末上限"] = f"含预计回流的库存 {supply} 双，未超过剩余需求的 {rules['limit']}%（约 {float(limit):.2f} 双）"
+    basis["需求目标"] = (f"日均需求 ×（交期 {rules['lead']} 天 + 安全库存 {rules['safety']} 天）"
+                         f"× 系数 {float(factor):g}，约 {float(target):.2f} 双")
+    basis["库存抵扣"] = f"目标需求 − 在仓 {stock} 双 − 采购在途 {transit} 双，正缺口向上取整，建议补 {batch} 双"
     notes.append(f"系数 {float(factor):g}，核心码目标 {'80%以上' if grade == 'B' else '100%'}")
     return batch, f"{rules['lead']}天交期+{rules['safety']}天安全库存，扣可用与采购在途" if batch else "采购在途已覆盖"
 
@@ -468,7 +519,7 @@ def brand_plan(item, *, rules=None, allocate_sizes=True, **params):
     stock = _qty(item["available_quantity"]) + m.get("warehouse", 0)
     transit = _qty(item["purchase_in_transit"])
     pending, notes = list(m.get("issues", [])), []
-    result = {"grade": "待核对", "size_details": [], "pending_reasons": pending, "rule_notes": notes,
+    result = {"grade": "待核对", "size_details": [], "pending_reasons": pending, "rule_notes": notes, "calculation_basis": {},
               "lead_days": None, "cover_days": None, "warehouse_stock": stock, "original_grade": m.get("original"),
               "confirmed_transit": sum(_batches(m).values()), "allocation": None}
     result["order_shortages"] = _outstanding_orders(item, m, stock)
@@ -483,6 +534,8 @@ def brand_plan(item, *, rules=None, allocate_sizes=True, **params):
         pending.clear()
     if brand == MEN and p.get("exception"):
         qty, reason = 0, "清仓店有销售、停补或活动异常，暂停补单"
+    if m.get("stop") or (brand == MEN and p.get("exception")):
+        result["calculation_basis"].clear()
     if brand != EBLAN and transit != result["confirmed_transit"] and (qty or result.get("gap")) and not m.get("stop"):
         pending.append("在途未全部确认，未确认部分未抵扣")
     if qty and not item.get("supplier"):

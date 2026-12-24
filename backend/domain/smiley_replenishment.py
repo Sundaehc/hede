@@ -82,7 +82,21 @@ def smiley_plan(*, sales_180, sales_365, names, available, stock, transit, issue
         reason = "，".join(reasons)
         if not quantity:
             reason += "，现货和采购在途已覆盖各码目标"
-    return {"grade": grade, "target_quantity": target, "replenishment_reason": reason,
+    basis = {}
+    if target and not pending:
+        threshold = rules["hot_sales" if grade == "爆款" else "active_sales"]
+        basis["商品分级"] = f"近 180 天净销 {sales_180} 双，达到{grade}标准 {threshold} 双"
+        trigger = f"现货总量低于 {target} 双"
+        if grade == "动销":
+            trigger += f"或任一码现货低于 {rules['low_size']} 双"
+        basis["现货判断"] = f"现货共 {available} 双。{trigger}时触发补货，判断时不计采购在途"
+        if low:
+            sizes = "、".join(f"{name} 码 {stock.get(name, 0)} 双" for name in low)
+            basis["单码不足"] = f"{sizes}，低于单码下限 {rules['low_size']} 双"
+        if triggered:
+            basis["分码计算"] = (f"按配比将 {target} 双分到各码。各码目标 − 同码现货 − 同码采购在途，"
+                              f"只合计正缺口，尺码之间不抵扣，共补 {quantity} 双")
+    return {"grade": grade, "target_quantity": target, "replenishment_reason": reason, "calculation_basis": basis,
             "allocation_basis": "笑脸固定配比" if quantity else None,
             "allocation": {row["name"]: row["suggested_quantity"] for row in details} if quantity else None,
             "suggested_quantity": None if pending else quantity, "size_details": details,

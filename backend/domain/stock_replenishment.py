@@ -42,23 +42,37 @@ def evaluate_replenishment(item, rule, *, deduct_transit=False, brand_rules=None
     elif rule and (set(ratios) != set(size_names) or not any(ratios.values())):
         issues.append("请补齐当前尺码组的配比（尺码组变动后需重新保存）")
     issues.extend(item["size_issues"])
-    details, quantity = [], 0
+    details, quantity, basis = [], 0, {}
+    reason = "待完善数据或规则"
     if not issues:
         ratio_total = sum(ratios.values())
+        horizon = rule["lead_days"] + rule["cover_days"]
         for name in size_names:
             demand = daily * ratios[name] / ratio_total
             available = max(_number(item["stock_by_size"].get(name)), Decimal(0))
             transit = max(_number(item["transit_by_size"].get(name)), Decimal(0))
             inventory = available + (transit if deduct_transit else Decimal(0))
-            shortage = max(demand * (rule["lead_days"] + rule["cover_days"]) - Fraction(inventory), Fraction(0))
+            target = demand * horizon
+            shortage = max(target - Fraction(inventory), Fraction(0))
             suggested = ceil(shortage)
             quantity += suggested
             # In-transit has no ETA: current-stock risk must not disappear when it is deducted.
             at_risk = demand > 0 and Fraction(available) <= demand * rule["lead_days"]
             details.append({"name": name, "ratio": ratios[name], "available_quantity": str(available),
+                            "target_demand": f"{float(target):.2f}",
                             "purchase_in_transit": str(transit), "daily_demand": str((Decimal(demand.numerator) / demand.denominator).quantize(Decimal("0.01"))),
                             "stock_days": _days(available, demand), "at_risk": at_risk, "suggested_quantity": suggested})
-    return {**item, "daily_sales": str((Decimal(daily.numerator) / daily.denominator).quantize(Decimal("0.01"))) if not item["issues"] else None,
+        short_sizes = sum(row["suggested_quantity"] > 0 for row in details)
+        reason = (f"{horizon} 天内有 {short_sizes} 个尺码库存不足" if quantity else
+                  "各码库存已覆盖目标需求" if daily else "统计期内无正净销")
+        basis["日均需求"] = (f"净销 {item['net_sales']} 双 ÷ {item['observation_days']} 天，约 {float(daily):.2f} 双/天"
+                            if daily else "统计期内无正净销，按零需求计算")
+        basis["备货周期"] = f"供应商交期 {rule['lead_days']} 天 + 到货后备货 {rule['cover_days']} 天 = {horizon} 天"
+        basis["分码目标"] = f"日均需求 × {horizon} 天 × 各码配比 ÷ 配比合计 {ratio_total}"
+        deduction = "扣除同码现货和采购在途" if deduct_transit else "仅扣除同码现货，未抵扣采购在途"
+        basis["库存抵扣"] = f"{deduction}。按未取整的目标计算，逐码将正缺口向上取整后合计 {quantity} 双，供应商起订量仅作提示"
+    return {**item, "replenishment_reason": reason, "calculation_basis": basis,
+            "daily_sales": str((Decimal(daily.numerator) / daily.denominator).quantize(Decimal("0.01"))) if not item["issues"] else None,
             "stock_days": stock_days, "suggested_quantity": quantity if not issues else None,
             "size_details": details, "pending_reasons": list(dict.fromkeys(issues)),
             "lead_days": rule["lead_days"] if rule else None, "cover_days": rule["cover_days"] if rule else None}
