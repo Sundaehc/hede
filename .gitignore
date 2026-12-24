@@ -9,6 +9,7 @@ wheels/
 
 # Excel export temporary files and local test artifacts
 openpyxl.*
+hede-inventory-export-*/
 /backend/.pytest-tmp/
 /backend/pytest-of-*/
 
