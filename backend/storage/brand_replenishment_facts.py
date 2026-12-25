@@ -225,7 +225,7 @@ def attach_metrics(conn, inspector, matcher, groups, items, brand, today, end, c
                  style=" ".join(str(product.get(k) or "") for k in ("category", "product_name", "group_name")),
                  original=str(product.get("product_level") or "").strip().upper(),
                  warehouse=int(warehouses[key]), warehouse_sizes={s["name"]: int(warehouse_sizes[key, s["name"]])
-                 for s in item["sizes"] if warehouse_sizes[key, s["name"]]})
+                 for s in item["sizes"] if brand != EBLAN and warehouse_sizes[key, s["name"]]})
         override = overrides.get(item["id"], {})
         status = " ".join(str(override.get(k) or "") for k in ("product_role", "product_type", "clearance"))
         if any(s in status for s in ("停产", "已取消", "不补", "淘汰", "停款", "清仓")) or override.get("clearance") == "是":

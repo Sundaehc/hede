@@ -11,7 +11,7 @@ from storage.seasonal_analysis_facts import _indexed_sales_codes
 from storage.stock_alert_facts import _sales_dates
 from storage.stock_replenishment_facts import _catalog
 
-WINDOWS = (1, 3, 7, 15, 30)
+WINDOWS = (1, 3, 7, 15, 30, 60, 90)
 
 
 def _sales(connection, inspector, matcher, keys, brand, codes, today):
@@ -22,7 +22,7 @@ def _sales(connection, inspector, matcher, keys, brand, codes, today):
     if not all(ends):
         return {"cutoff": None, "windows": {}, "channels": []}
     end = min(today - timedelta(days=1), *ends)
-    start = end - timedelta(days=29)
+    start = end - timedelta(days=max(WINDOWS) - 1)
     dates = [set(_sales_dates(connection, name, end, start)) for name in sources]
     covered = dates[0] & dates[1]
     complete = {n: all(end - timedelta(days=d) in covered for d in range(n)) for n in WINDOWS}

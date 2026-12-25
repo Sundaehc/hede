@@ -11,6 +11,8 @@ import {
   Truck,
 } from "lucide-react"
 import { useAuth } from "@/components/auth/auth-provider"
+import { canViewBrand } from "@/lib/access-groups"
+import { canUseFeature } from "@/lib/feature-access"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select } from "@/components/ui/select"
@@ -470,7 +472,9 @@ export function StockPlanningPanel({
   productId: number
   manager: boolean
 }) {
-  const { hasPermission } = useAuth()
+  const { hasPermission, user } = useAuth()
+  const canEditAllocation = canViewBrand(user, "/stock-alerts/replenishment", brand) &&
+    canUseFeature(user, "/stock-alerts/replenishment", "allocation", hasPermission("product.manage"))
   const [plan, setPlan] = useState<StockPlan | null>(null)
   const [filters, setFilters] = useState<PlanFilters>({})
   const [revision, setRevision] = useState(0)
@@ -548,7 +552,7 @@ export function StockPlanningPanel({
   const adjusted = Object.fromEntries(
     allocationSizes.map((size) => [
       size,
-      adjust?.[size] ?? String(plan.suggested?.[size] ?? 0),
+      (canEditAllocation ? adjust?.[size] : undefined) ?? String(plan.suggested?.[size] ?? 0),
     ])
   )
   const adjustedTotal = Object.values(adjusted).reduce(
@@ -944,14 +948,14 @@ export function StockPlanningPanel({
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h4 className="text-sm font-medium">配码试算结果</h4>
                 <span className={muted}>
-                  {adjust
+                  {canEditAllocation && adjust
                     ? "手动配码"
                     : plan.suggested
                       ? (plan.allocation_basis ?? basisText[plan.basis])
                       : plan.reference &&
                           !Object.keys(plan.reference.weights).length
-                        ? "参考款色样本不足，可改选或手调"
-                        : "未生成自动建议，可手动填写"}
+                        ? "参考款色样本不足，可改选参考"
+                        : "未生成自动建议"}
                 </span>
               </div>
               <p className={muted}>
@@ -963,7 +967,7 @@ export function StockPlanningPanel({
                     {plan.requires_verification &&
                       "请核实并勾选正常齐码销售日。"}
                     {plan.total ? "重新生成后" : "输入采购审核量并重新生成后"}
-                    ，可逐码调整并复制。
+                    {canEditAllocation ? "，可逐码调整并复制。" : "，可复制配码。"}
                   </span>
                 )}
                 {branded ? (
@@ -1058,7 +1062,7 @@ export function StockPlanningPanel({
                             max="1000000"
                             step="1"
                             value={adjusted[size]}
-                            disabled={loading || preview || needsTrial}
+                            disabled={!canEditAllocation || loading || preview || needsTrial}
                             onChange={(event) => {
                               setCopied(false)
                               setAdjust({

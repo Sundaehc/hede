@@ -63,14 +63,24 @@ def test_original_code_detail_uses_inventory_once_and_keeps_sales_windows_and_pu
             conn.execute(text("""INSERT INTO jst_full_stock VALUES (:today, 'OLD', 'OLD', '38', 'A', 6, 0),
                 (:today, 'OLD', 'OLD', '38', 'B', 2, 0), (:today, 'NEW', 'OLD', '38', 'A', 11, 5)"""), {"today": today})
             yesterday = today - timedelta(days=1)
-            for offset in range(30):
+            for offset in range(91):
                 day = yesterday - timedelta(days=offset)
                 conn.execute(text("INSERT INTO jst_daily_sales VALUES (:day, 'OTHER', '', '', 0, 0, 0)"), {"day": day})
-                if offset != 12:
+                if offset != 75:
                     conn.execute(text("INSERT INTO vip_daily_sales VALUES (:day, 'OTHER', '', 0)"), {"day": day})
             conn.execute(text("""INSERT INTO jst_daily_sales VALUES (:day, 'OLD', 'OLD', '千百度京东自营', 7, 1, 6),
                 (:day, 'OLD', 'OLD', '千百度京东自营VMI', 7, 1, 6), (:day, 'NEW', 'OLD', '千百度-唯品会', 2, 0, 2)"""), {"day": yesterday})
             conn.execute(text("INSERT INTO vip_daily_sales VALUES (:day, 'NEW', 'OLD', 5)"), {"day": yesterday})
+            conn.execute(text("""INSERT INTO jst_daily_sales VALUES
+                (:day60, 'OLD', 'OLD', '千百度京东自营', 4, 2, 2),
+                (:day61, 'OLD', 'OLD', '千百度京东自营', 2, 0, 2),
+                (:day91, 'OLD', 'OLD', '千百度京东自营', 99, 0, 99)"""), {
+                "day60": yesterday - timedelta(days=59),
+                "day61": yesterday - timedelta(days=60),
+                "day91": yesterday - timedelta(days=90),
+            })
+            conn.execute(text("INSERT INTO vip_daily_sales VALUES (:day90, 'NEW', 'OLD', 3)"),
+                         {"day90": yesterday - timedelta(days=89)})
             conn.execute(text("""INSERT INTO mv_jst_purchase_inbound_age_reference VALUES
                 ('OLD', 'OLD', 'OLD', :day, :day, 10), ('NEW', 'OLD', 'OLD', :day, :day, 22)"""), {"day": yesterday})
             conn.execute(text("""INSERT INTO v_jst_purchase_inbound_age_candidates VALUES
@@ -93,9 +103,22 @@ def test_original_code_detail_uses_inventory_once_and_keeps_sales_windows_and_pu
         sales = {row["platform"]: row for row in detail["sales"]["channels"]}
         assert sales["京东"]["windows"][1] == {"gross": 7, "returns": 1, "net": 6}
         assert sales["唯品"]["windows"][7] == {"gross": 5, "returns": None, "net": 5}
-        assert sales["唯品"]["windows"][15] is None
+        assert sales["京东"]["windows"][30] == {"gross": 7, "returns": 1, "net": 6}
+        assert detail["sales"]["windows"][60] is True
+        assert sales["京东"]["windows"][60] == {"gross": 11, "returns": 3, "net": 8}
+        assert detail["sales"]["windows"][90] is False
+        assert sales["唯品"]["windows"][90] is None
+        with engine.begin() as conn:
+            conn.execute(text("INSERT INTO vip_daily_sales VALUES (:day, 'OTHER', '', 0)"),
+                         {"day": yesterday - timedelta(days=75)})
         permitted = load_portfolio_detail(repo, brand, 1, {}, can_view_inventory=True,
                                           can_view_purchases=True, today=today)
+        assert permitted["sales"]["windows"][90] is True
+        long_sales = {row["platform"]: row["windows"][90] for row in permitted["sales"]["channels"]}
+        assert long_sales == {
+            "京东": {"gross": 13, "returns": 3, "net": 10},
+            "唯品": {"gross": 8, "returns": None, "net": 8},
+        }
         assert permitted["orders"][0]["id"] == 55
         assert permitted["orders"][0]["delivery_date"] == date(2026, 11, 27)
         assert permitted["receipts"]["recent"][0]["inbound_id"] == "IN-1"

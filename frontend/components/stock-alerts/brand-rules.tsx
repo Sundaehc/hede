@@ -14,6 +14,7 @@ import type {
 } from "@/lib/stock-replenishment"
 import type { PlanFilters, StockPlan } from "@/lib/stock-planning"
 import { ReplenishmentBasis } from "./replenishment-basis"
+import { SizeAllocation, type AllocationEditor } from "./replenishment-size-allocation"
 
 function describeRules(brand: string, r: BrandRuleValues) {
   if (brand === "cbanner_mens")
@@ -98,115 +99,16 @@ export function BrandRules({
   )
 }
 
-export function SizeAllocation({
-  item,
-  brand,
-}: {
-  item: ReplenishmentItem
-  brand: string
-}) {
-  const rows = item.size_details
-  const smiley = brand === "smiley"
-  const total = rows.reduce((sum, row) => sum + row.suggested_quantity, 0)
-  if (!item.suggested_quantity || item.blocked_reason) {
-    if (
-      smiley &&
-      item.suggested_quantity == null &&
-      !item.blocked_reason &&
-      item.pending_reasons.length
-    )
-      return <span className="text-muted-foreground">配码待确认</span>
-    return <span className="text-muted-foreground">—</span>
-  }
-  if (
-    (!smiley && !item.allocation && !item.preview_allocation) ||
-    total !== item.suggested_quantity
-  ) {
-    return (
-      <div className="space-y-1 text-muted-foreground">
-        <p className="font-medium text-foreground">配码待确认</p>
-        <p>
-          {item.pending_reasons.find((reason) =>
-            /库存|在仓|尺码|分码|发货|模板|样本|核心码|订单占用/.test(reason)
-          ) ?? "请核对分码库存、配比及补量"}
-        </p>
-      </div>
-    )
-  }
-  const missing =
-    brand === "cbanner_mens" ? rows.filter((row) => row.ratio === 0) : []
-  const held = rows.filter((row) => row.order_shortage)
-  const columns =
-    rows.length > 10 ||
-    (rows.length > 5 &&
-      rows.some((row) => row.name.length > 4 || row.suggested_quantity > 999))
-      ? Math.min(5, Math.ceil(rows.length / 2))
-      : rows.length
-  return (
-    <div
-      role="group"
-      aria-label={item.sku + " 建议配码"}
-      className="space-y-1.5 tabular-nums"
-    >
-      <dl
-        className="grid gap-px overflow-hidden rounded-lg border bg-border text-center"
-        style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
-      >
-        {rows.map((row) => (
-          <div
-            key={row.name}
-            className="min-w-0 bg-card"
-            title={`${row.name} 码 · 在仓 ${row.available_quantity} 双 · 计入在途 ${row.purchase_in_transit} 双 · 建议补 ${row.suggested_quantity} 双`}
-          >
-            <dt className="bg-muted/70 py-1 text-[11px] text-muted-foreground">
-              {row.name}
-            </dt>
-            <dd
-              className={cn(
-                "py-1 font-semibold",
-                row.suggested_quantity
-                  ? "text-primary"
-                  : "font-normal text-muted-foreground"
-              )}
-            >
-              {row.suggested_quantity}
-            </dd>
-          </div>
-        ))}
-      </dl>
-      <div className="flex flex-wrap justify-between gap-1 text-[11px] text-muted-foreground">
-        <span>
-          {item.allocation_basis ??
-            (smiley ? "笑脸固定配比" : "按整款建议量预配")}
-        </span>
-        <span>合计 {total} 双</span>
-      </div>
-      {held.length > 0 && (
-        <p className="text-[11px] text-muted-foreground">
-          已含订单欠货{" "}
-          {held
-            .map((row) => `${row.name} 码 ${row.order_shortage} 双`)
-            .join("、")}
-        </p>
-      )}
-      {missing.length > 0 && (
-        <p className="text-[11px] text-muted-foreground">
-          {missing.map((row) => row.name).join("、")}{" "}
-          码无发货记录，需核对应售尺码
-        </p>
-      )}
-    </div>
-  )
-}
-
 export function BrandCells({
   item,
   brand,
   open,
+  editor,
 }: {
   item: ReplenishmentItem
   brand: string
   open?: () => void
+  editor?: AllocationEditor
 }) {
   return (
     <>
@@ -244,7 +146,7 @@ export function BrandCells({
         )}
       </td>
       <td className="px-3 py-3">
-        <SizeAllocation item={item} brand={brand} />
+        <SizeAllocation item={item} brand={brand} editor={editor} />
       </td>
       <td className="px-3 py-3 leading-5 text-muted-foreground">
         {item.pending_reasons.length

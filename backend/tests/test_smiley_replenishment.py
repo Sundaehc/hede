@@ -104,7 +104,8 @@ def test_api_grade_filter_and_clearance(monkeypatch):
     app.include_router(stock_replenishment.router)
     app.state.repository = SimpleNamespace(product_archive_brands=lambda: ["smiley"])
     app.state.stock_replenishment_rules = SimpleNamespace(list_rules=lambda _: {})
-    app.state.stock_operating = SimpleNamespace(decisions=lambda _: {2: {"confirmed": True}})
+    app.state.stock_operating = SimpleNamespace(decisions=lambda _: {2: {"confirmed": True}},
+                                                replenishment_allocations=lambda *_: {})
     facts = {"items": [product(), {**product(500, 600), "id": 2, "sku": "S2"}]}
     monkeypatch.setattr(stock_replenishment, "load_replenishment_facts", lambda *args, **kwargs: facts)
     client = TestClient(app)

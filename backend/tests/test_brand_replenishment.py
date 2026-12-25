@@ -395,6 +395,8 @@ def test_mens_list_reads_valid_shipment_days_and_does_not_mix_styles(monkeypatch
         rows = {r["id"]: r for r in select_replenishment(facts, {}, status="all")["items"]}
         assert rows[1]["allocation"] == {"240": 5, "245": 70}
         assert rows[1]["allocation_basis"] == "本款发货 100 双 · 覆盖 354 天"
+        assert rows[1]["stock_by_size"] == {"240": "-6", "245": "10"}
+        assert rows[1]["purchase_warehouse_by_size"] == {"240": "1", "245": "0"}
         assert rows[2]["allocation"] is None and any("映射" in s for s in rows[2]["pending_reasons"])
         assert rows[3]["suggested_quantity"] is None and rows[3]["allocation"] is None
 

@@ -204,9 +204,9 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
     branded = brand in GRADES and "gross_quantity" in {
         c["name"] for c in inspector.get_columns("factory_channel_sales_daily_summaries")}
     stock_columns = {c["name"] for c in inspector.get_columns("jst_full_stock")}
-    warehouse_sql = "0"
-    if branded and brand != EBLAN and not historical_stock and "purchase_warehouse_stock_qty" in stock_columns:
-        warehouse_sql = "sum(purchase_warehouse_stock_qty)"
+    include_warehouse = branded and brand != EBLAN
+    has_warehouse = (branded or brand == "smiley") and not historical_stock and "purchase_warehouse_stock_qty" in stock_columns
+    warehouse_sql = "sum(purchase_warehouse_stock_qty)" if has_warehouse else "0"
     seen, size_mismatches, unmatched = set(), defaultdict(lambda: defaultdict(dict)), 0
     explicit_sizes, unexplained_negative_stock, order_holds = defaultdict(set), set(), set()
     size_names, size_barcodes = defaultdict(set), defaultdict(set)
@@ -234,11 +234,12 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
         seen.add(identity)
         available, transit = Decimal(str(available or 0)), Decimal(str(transit or 0))
         stocks[identity] += available
-        warehouses[identity] += Decimal(str(warehouse or 0))
+        if include_warehouse:
+            warehouses[identity] += Decimal(str(warehouse or 0))
         transits[identity] += transit
         if unexplained_negative and (available < 0 or brand == "smiley" or branded):
             unexplained_negative_stock.add(identity)
-        if (branded or brand == "smiley") and (Decimal(str(warehouse or 0)) < 0 or transit < 0):
+        if (branded or brand == "smiley") and ((include_warehouse and Decimal(str(warehouse or 0)) < 0) or transit < 0):
             unexplained_negative_stock.add(identity)
         if branded and available < 0:
             order_holds.add(identity)
@@ -251,7 +252,7 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
         # Explicit size and rule-based barcode parsing must agree when both resolve.
         matches = named & encoded if named and encoded else named or encoded
         if not matches or len(matches) != 1:
-            if not historical_stock and (available or transit or (branded and warehouse)):
+            if not historical_stock and (available or transit or (include_warehouse and warehouse)):
                 observation = raw_size or f"无尺码（商品编码 {raw_code or '为空'}）"
                 if not groups.get(group):
                     reason = "未配置可用尺码，聚水潭尺码无法匹配"
@@ -384,6 +385,9 @@ def _load(connection, repository, brand, today, window_days, *, overview=False, 
                       "season": item.get("season_category"), "year": item.get("year"), "category": item.get("category"),
                       "observation_days": observation_days, "issues": issues,
                       "size_issues": _stock_size_issues(group, size_mismatches.get(identity, {}))})
+        if has_warehouse:
+            items[-1]["purchase_warehouse_by_size"] = {
+                size["name"]: str(warehouse_sizes[identity, size["name"]]) for size in sizes}
         if brand == "smiley":
             items[-1].update(sales_180=windows.get("sales_180"), sales_365=windows.get("sales_365"))
             if stock_date != today and not overview:

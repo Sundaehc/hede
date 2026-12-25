@@ -351,6 +351,8 @@ def api_feature(request: Request, page: str) -> str | None:
     if page in {"/stock-alerts/new-products", "/stock-alerts/slow-sales", "/stock-alerts/replenishment"}:
         if path == "/stock-alerts/replenishment/brand-rules":
             return None if method in reads else "rules"
+        if path == "/stock-alerts/replenishment/allocation":
+            return None if method in reads else "allocation"
         return "rules" if path.endswith("/rules") else None
     if page == "/stock-alerts/tasks":
         if path.endswith(("/assignees", "/batch-create", "/from-overview", "/batch-from-overview")) or (path == page and method == "POST"):

@@ -14,6 +14,7 @@ import { beijingDate } from "@/lib/stock-alert-tasks"
 import type { OverviewItem, OverviewResponse } from "@/lib/stock-overview"
 import type { PortfolioResponse } from "@/lib/stock-portfolio"
 import { StockOverviewPage } from "./stock-overview-page"
+import { StockPortfolioDetail } from "./stock-portfolio-detail"
 
 const {
   overview,
@@ -131,6 +132,41 @@ test("keeps portfolio options and the table in place while loading a new filter"
     within(table).queryByRole("button", { name: "ORIGINAL-12" })
   ).not.toBeInTheDocument()
   expect(results).toHaveAttribute("aria-busy", "false")
+})
+
+test("switches channel sales between the 30, 60 and 90 day windows", async () => {
+  portfolioItem.mockResolvedValue({
+    original_sku: "ORIGINAL-12",
+    stock_date: "2099-01-01",
+    unmatched_stock: 0,
+    items: [],
+    receipts: null,
+    orders: null,
+    sales: {
+      cutoff: "2098-12-31",
+      windows: { 30: true, 60: true, 90: true },
+      channels: [{ platform: "京东", shop: "测试店", windows: {
+        30: { gross: 11, returns: 1, net: 10 },
+        60: { gross: 24, returns: 2, net: 22 },
+        90: { gross: 39, returns: 3, net: 36 },
+      } }],
+    },
+  })
+  const user = userEvent.setup()
+  render(<StockPortfolioDetail brand="cbanner_mens" productId={12} manager={false} onClose={vi.fn()} onChanged={vi.fn()} />)
+  const tab = screen.getByRole("tab", { name: "渠道日销" })
+  await waitFor(() => expect(tab).toBeEnabled())
+  await user.click(tab)
+
+  const sales = within(screen.getByRole("region", { name: "分渠道日销" }))
+  const window = sales.getByRole("combobox", { name: "统计窗口" })
+  expect(window).toHaveValue("30")
+  expect(sales.getByRole("cell", { name: "10" })).toBeVisible()
+  await user.selectOptions(window, "60")
+  expect(sales.getByRole("cell", { name: "22" })).toBeVisible()
+  await user.selectOptions(window, "90")
+  expect(sales.getByRole("cell", { name: "36" })).toBeVisible()
+  expect(portfolioItem).toHaveBeenCalledOnce()
 })
 
 test("switches portfolio brand independently and opens the matching brand's detail", async () => {

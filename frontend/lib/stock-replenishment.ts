@@ -58,10 +58,28 @@ export type SupplierReplenishmentSummary = {
   meets_moq: boolean | null
 }
 
+export type ReplenishmentAllocationWrite = {
+  brand: string
+  product_id: number
+  stock_date: string
+  sales_end: string
+  window_days: number
+  version: number
+  sizes: Record<string, number> | null
+  verified: boolean
+}
+
+export type ReplenishmentAllocationRecord = {
+  version: number
+  sizes: ReplenishmentAllocationWrite["sizes"]
+}
+
 export type ReplenishmentItem = {
   brand?: string
   allocation?: Record<string, number> | null
   preview_allocation?: Record<string, number>
+  manual_allocation?: Record<string, number>
+  allocation_version?: number
   allocation_basis?: string | null
   original_grade?: string | null
   rule_notes?: string[]
@@ -84,6 +102,9 @@ export type ReplenishmentItem = {
   size_group: string
   available_quantity: string
   purchase_in_transit: string
+  stock_by_size?: Record<string, string>
+  purchase_warehouse_by_size?: Record<string, string>
+  transit_by_size?: Record<string, string>
   net_sales: string
   sales_returns: string
   observation_days: number

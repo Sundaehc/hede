@@ -46,7 +46,8 @@ import { ReplenishmentSupplierPicker } from "./replenishment-supplier-picker"
 import { StockListState, StockStatusCard } from "./workspace-ui"
 import { StockProductPhoto } from "./stock-product-photo"
 import { StockPortfolioDetail } from "./stock-portfolio-panel"
-import { BrandCells, BrandRules, SizeAllocation } from "./brand-rules"
+import { BrandCells, BrandRules } from "./brand-rules"
+import { SizeAllocation, type AllocationEditor } from "./replenishment-size-allocation"
 
 const DEFAULT_FILTERS: ReplenishmentFilters = {
   brand: "cbanner_mens",
@@ -126,9 +127,11 @@ function SmileyRules({ values }: { values: BrandRuleValues }) {
 function SmileyCells({
   item,
   open,
+  editor,
 }: {
   item: ReplenishmentItem
   open?: () => void
+  editor?: AllocationEditor
 }) {
   const pending = item.pending_reasons.length > 0
   return (
@@ -182,7 +185,7 @@ function SmileyCells({
         )}
       </td>
       <td className="p-3">
-        <SizeAllocation item={item} brand="smiley" />
+        <SizeAllocation item={item} brand="smiley" editor={editor} />
         {item.size_details.length > 0 && (
           <details className="mt-2">
             <summary className="cursor-pointer font-medium text-primary">
@@ -243,6 +246,9 @@ export function ReplenishmentPage() {
       "rules",
       hasPermission("product.manage")
     )
+  const canEditAllocation = canUseFeature(
+    user, "/stock-alerts/replenishment", "allocation", hasPermission("product.manage")
+  )
   const optionsError = Boolean(options.error)
   const [revision, setRevision] = useState(0)
   const [editingSupplier, setEditingSupplier] = useState<string | null>(null)
@@ -313,6 +319,15 @@ export function ReplenishmentPage() {
     setFilters(next)
   }
   const hasRows = Boolean(data?.items.length)
+  const allocationEditor = canEditAllocation && data?.stock_date && data.sales_end
+    ? {
+        stockDate: data.stock_date,
+        salesEnd: data.sales_end,
+        windowDays: data.window_days,
+        disabled: refreshing,
+        onSaved: () => setRevision((value) => value + 1),
+      }
+    : undefined
   if (!filters.brand) return <div className="app-content"><p role="status" className="surface-panel p-8 text-sm text-muted-foreground">{optionsError ? "品牌加载失败" : options.data ? "此页面没有可见品牌，请联系管理员。" : "加载品牌中…"}</p></div>
   const hasSearch = Boolean(filters.supplier || filters.query)
 
@@ -326,7 +341,7 @@ export function ReplenishmentPage() {
           <h1 className="text-2xl font-semibold tracking-tight">补货建议</h1>
           <p className="mt-1.5 text-sm text-muted-foreground">
             {branded || smiley
-              ? "清单按品牌规则预配各码。点击「复核与配码」，按采购审核量重新分配、调整并复制。"
+              ? "按品牌规则预配各码，并列显示库存、采购在途和补后汇总。"
               : "估算现有库存可售天数与尺码缺口，按供应商合计核对起订量。"}
           </p>
         </div>
@@ -791,7 +806,7 @@ export function ReplenishmentPage() {
             <table
               className={cn(
                 "w-full table-fixed text-left text-xs",
-                smiley ? "min-w-[1200px]" : "min-w-[1400px]"
+                smiley ? "min-w-[1290px]" : branded ? "min-w-[1520px]" : "min-w-[1400px]"
               )}
             >
               <thead className="sticky top-0 z-10 bg-muted text-muted-foreground">
@@ -834,7 +849,7 @@ export function ReplenishmentPage() {
                               "w-20",
                               "w-44",
                               "w-24",
-                              "w-96",
+                              "w-[32rem]",
                               "w-56",
                             ][index]
                           : smiley
@@ -845,7 +860,7 @@ export function ReplenishmentPage() {
                                 "w-24",
                                 "w-48",
                                 "w-28",
-                                "w-96",
+                                "w-[32rem]",
                               ][index]
                             : index === 0 || index === 7
                               ? "w-56"
@@ -922,6 +937,7 @@ export function ReplenishmentPage() {
                       <BrandCells
                         item={item}
                         brand={filters.brand}
+                        editor={allocationEditor}
                         open={
                           canViewDetail
                             ? () => setPortfolioItem(item.id)
@@ -931,6 +947,7 @@ export function ReplenishmentPage() {
                     ) : smiley ? (
                       <SmileyCells
                         item={item}
+                        editor={allocationEditor}
                         open={
                           canViewDetail
                             ? () => setPortfolioItem(item.id)

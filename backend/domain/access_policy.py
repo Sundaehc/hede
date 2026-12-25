@@ -64,7 +64,7 @@ PAGE_FEATURES = {
     "/stock-alerts/new-product-stocking": EXPORT,
     "/stock-alerts/new-products": {"rules": "维护预警规则"},
     "/stock-alerts/slow-sales": {"rules": "维护预警规则"},
-    "/stock-alerts/replenishment": {"rules": "维护补货规则"},
+    "/stock-alerts/replenishment": {"rules": "维护补货规则", "allocation": "手动修改补单配码"},
     "/stock-alerts/tasks": {"assign": "分配与调整待办", "edit": "处理待办"},
     "/size-groups": CRUD,
     "/color-barcodes": {**CRUD, **EXPORT},

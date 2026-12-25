@@ -9,14 +9,17 @@ import { afterEach, expect, test, vi } from "vitest"
 import type { StockPlan } from "@/lib/stock-planning"
 import { StockPlanningPanel } from "./stock-planning-panel"
 
-const { getPlan } = vi.hoisted(() => ({ getPlan: vi.fn() }))
+const { getPlan, permissions } = vi.hoisted(() => ({ getPlan: vi.fn(), permissions: { manage: true } }))
 
 vi.mock("@/lib/api", () => ({ getStockPlan: getPlan }))
 vi.mock("@/components/auth/auth-provider", () => ({
-  useAuth: () => ({ hasPermission: () => false }),
+  useAuth: () => ({ hasPermission: (permission: string) => permission === "product.manage" && permissions.manage }),
 }))
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  permissions.manage = true
+})
 
 test("男鞋预配可在审核后改用特大码模板，逐码合计须与审核量一致", async () => {
   const sizes = Array.from({ length: 10 }, (_, i) => String(240 + i * 5))

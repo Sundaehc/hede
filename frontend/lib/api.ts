@@ -57,7 +57,7 @@ import type { StockAlertFilters, StockAlertKind, StockAlertResponse, StockAlertR
 import type { AutoAssignmentRule, ClearanceDecision, PortfolioDetail, PortfolioFilters, PortfolioResponse } from "@/lib/stock-portfolio"
 import type { QualityReportList } from "@/lib/product-quality-reports"
 import type { ArrivalBoard, ArrivalScope, ArrivalWrite, OrderLinkWrite, Campaign, CampaignWrite, ClearanceRecovery, ClearanceWeek, PlanFilters, Quantities, StockPlan } from "@/lib/stock-planning"
-import type { BrandRuleRecord, ReplenishmentFilters, ReplenishmentResponse, ReplenishmentRule, ReplenishmentRuleResponse } from "@/lib/stock-replenishment"
+import type { BrandRuleRecord, ReplenishmentAllocationRecord, ReplenishmentAllocationWrite, ReplenishmentFilters, ReplenishmentResponse, ReplenishmentRule, ReplenishmentRuleResponse } from "@/lib/stock-replenishment"
 import type { StockingReport } from "@/lib/new-product-stocking"
 import type { StockAlertTask, TaskAssignee, TaskCreate, TaskEventsResponse, TaskFilters, TaskListResponse, TaskUpdate } from "@/lib/stock-alert-tasks"
 import type { TaskBatchCreate, TaskBatchResult, TaskBatchUpdate } from "@/lib/stock-alert-tasks"
@@ -216,6 +216,12 @@ export function getReplenishment(filters: ReplenishmentFilters, options: { signa
   Object.entries(filters).forEach(([key, value]) => search.set(key, String(value)))
   if (options.refresh) search.set("refresh", "true")
   return request<ReplenishmentResponse>(`/stock-alerts/replenishment?${search}`, { signal: options.signal, cache: "no-store" })
+}
+
+export function saveReplenishmentAllocation(payload: ReplenishmentAllocationWrite) {
+  return request<ReplenishmentAllocationRecord>("/stock-alerts/replenishment/allocation", {
+    method: "PUT", body: JSON.stringify(payload),
+  })
 }
 
 export function getBrandRules(brand: string, signal?: AbortSignal) {

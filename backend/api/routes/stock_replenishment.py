@@ -15,13 +15,14 @@ from api.stock_product_images import add_stock_product_images
 from domain.brand_grading import GRADES
 from domain.stock_brand_rules import BRANDS, GROUPS
 from domain.stock_portfolio import replenishment_block
-from domain.stock_replenishment import select_replenishment
+from domain.stock_replenishment import evaluate_replenishment, select_replenishment, valid_manual_allocation
 from storage.stock_alert_rules import RuleConflict
 from storage.stock_brand_rules import read_brand_rules
 from storage.stock_replenishment_facts import load_replenishment_facts, supplier_catalog
 
 router = APIRouter(prefix="/stock-alerts/replenishment", tags=["存"])
 logger = logging.getLogger(__name__)
+PAGE = "/stock-alerts/replenishment"
 
 
 @router.get("")
@@ -50,8 +51,73 @@ def list_replenishment(request: Request, brand: str = Query(min_length=1, max_le
         supplier=supplier, query=query, grade=grade, status=status,
         page=page, page_size=page_size, deduct_transit=deduct_transit, brand_rules=brand_rules)
     result["brand_rules"] = brand_rules
+    if operating and brand in BRANDS and result["items"]:
+        saved = operating.replenishment_allocations(brand, [item["id"] for item in result["items"]])
+        for item in result["items"]:
+            record = saved.get(item["id"])
+            if not record:
+                continue
+            item["allocation_version"] = record["version"]
+            if (record["stock_date"] == facts["stock_date"] and record["sales_end"] == facts["sales_end"]
+                    and valid_manual_allocation(item, record["sizes"])):
+                item["manual_allocation"] = record["sizes"]
     add_stock_product_images(request, result["items"], brand=brand)
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+class AllocationWrite(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    brand: str = Field(min_length=1, max_length=100)
+    product_id: int = Field(strict=True, gt=0)
+    stock_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    sales_end: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    window_days: Literal[7, 15, 30] = 30
+    version: int = Field(strict=True, ge=0, le=2_147_483_646)
+    sizes: Annotated[dict[Annotated[str, Field(min_length=1, max_length=80)],
+                          Annotated[int, Field(strict=True, ge=0, le=1_000_000)]], Field(max_length=100)] | None
+    verified: bool = False
+
+
+@router.put("/allocation")
+def save_allocation(request: Request, body: AllocationWrite):
+    require_brand(request, PAGE, body.brand)
+    user = getattr(request.state, "current_user", None) or {}
+    view = page_access(user, PAGE)
+    access = feature_access(user, PAGE, "allocation")
+    if (view == "deny" or (view != "allow" and not user_has_permission(user, "product.view"))
+            or access == "deny" or (access != "allow" and not user_has_permission(user, "product.manage"))):
+        raise HTTPException(403, "没有手动修改补单配码权限")
+    _validate_brand(request, body.brand)
+    if body.brand not in BRANDS:
+        raise HTTPException(422, "该品牌未启用品牌配码")
+    state = request.app.state
+    rules = read_brand_rules(getattr(state, "stock_brand_rules", None), body.brand)
+    facts = load_replenishment_facts(state.repository, body.brand,
+        window_days=body.window_days, allocation_rules=rules if body.brand in GRADES else None)
+    item = next((row for row in facts["items"] if row["id"] == body.product_id), None)
+    if (item is None or body.stock_date != facts["stock_date"] or body.sales_end != facts["sales_end"]
+            or replenishment_block(body.product_id, state.stock_operating.decisions(body.brand))):
+        raise HTTPException(409, "商品或补货快照已变化，请刷新后重试")
+    if body.sizes is not None:
+        plan = evaluate_replenishment(item, None, brand_rules=rules)
+        if not valid_manual_allocation(plan, body.sizes):
+            raise HTTPException(422, "请按当前尺码填写，合计须等于整款建议量，并保留各码订单欠货量")
+        if plan.get("preview_allocation") and not body.verified:
+            raise HTTPException(422, "请先核实正常齐码销售日")
+    try:
+        record = state.stock_operating.save_replenishment_allocation(
+            body.brand, body.product_id, body.version, user["id"],
+            stock_date=body.stock_date, sales_end=body.sales_end, sizes=body.sizes)
+    except RuleConflict as error:
+        raise HTTPException(409, str(error)) from error
+    try:
+        write_operation_log(request, module="inventory", action="stock_replenishment_allocation_update",
+            entity_type="stock_planning", entity_label=f"{body.brand}/{item['sku']}",
+            summary="恢复系统配码" if body.sizes is None else "手动修改补单配码",
+            after_data={**body.model_dump(), "version": record["version"]})
+    except Exception:
+        logger.exception("Replenishment allocation saved, but operation log could not be written")
+    return {"version": record["version"], "sizes": record["sizes"]}
 
 
 class BrandRuleWrite(BaseModel):

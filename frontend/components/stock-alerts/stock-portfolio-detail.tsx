@@ -43,7 +43,7 @@ const tabs = [
   { id: "purchase", title: "采购与入库", icon: ClipboardList },
   { id: "planning", title: "补单与到货", icon: CalendarDays },
 ] as const
-const windows = [1, 3, 7, 15, 30]
+const windows = [1, 3, 7, 15, 30, 60, 90]
 const number = new Intl.NumberFormat("zh-CN")
 const date = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai" })
 const qty = (value: number | null | undefined) =>

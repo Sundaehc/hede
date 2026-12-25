@@ -16,6 +16,7 @@ from domain.stock_brand_rules import DEFAULTS, EBLAN, MEN, SMILEY, WOMEN, W_SIZE
 from storage import stock_overview
 from storage.stock_alert_rules import RuleConflict
 from storage.stock_brand_rules import BRAND_RULES, StockBrandRuleRepository
+from storage.stock_operating_rules import META as OPERATING_META, StockOperatingRepository
 
 
 @pytest.fixture
@@ -136,12 +137,70 @@ def test_api_respects_view_edit_denial_and_version(repo, monkeypatch):
     assert client.get(path, params={"brand": SMILEY}).json()["can_edit"]
 
 
+def test_manual_allocation_requires_a_grant_and_saves_for_the_current_snapshot(repo, monkeypatch):
+    app = FastAPI()
+    app.include_router(api.router)
+    app.state.repository = SimpleNamespace(product_archive_brands=lambda: [SMILEY, MEN])
+    app.state.stock_replenishment_rules = SimpleNamespace(list_rules=lambda _: {})
+    OPERATING_META.create_all(repo.engine)
+    app.state.stock_operating = StockOperatingRepository(repo.engine)
+    user = {"id": 8, "permissions": ["product.view"], "page_access": {}}
+    path = "/stock-alerts/replenishment"
+
+    @app.middleware("http")
+    async def current_user(request, call_next):
+        request.state.current_user = user
+        if request.method == "PUT":
+            assert api_page(request) == path
+            assert api_feature(request, path) == "allocation"
+        return await call_next(request)
+
+    item = dict(id=1, brand=SMILEY, sku="S1", supplier="X", size_group="G", available_quantity="0",
+                sizes=[{"name": size} for size in W_SIZES], stock_by_size={}, transit_by_size={},
+                issues=[], size_issues=[], sales_180=420, sales_365=600)
+    facts = dict(items=[item], stock_date="2026-12-20", sales_end="2026-12-19")
+    logs = []
+    monkeypatch.setattr(api, "load_replenishment_facts", lambda *args, **kwargs: facts)
+    monkeypatch.setattr(api, "write_operation_log", lambda _, **kw: logs.append(kw))
+    client = TestClient(app)
+    query = {"brand": SMILEY}
+    auto = client.get(path, params=query).json()["items"][0]["allocation"]
+    manual = {**auto, "35": auto["35"] + 1, "36": auto["36"] - 1}
+    edit = path + "/allocation"
+    payload = dict(brand=SMILEY, product_id=1, stock_date=facts["stock_date"], sales_end=facts["sales_end"],
+                   version=0, sizes=manual)
+
+    assert client.put(edit, json=payload).status_code == 403
+    user["permissions"].append("product.manage")
+    user["page_access"][path + ":allocation"] = "deny"
+    assert client.put(edit, json=payload).status_code == 403
+    user["permissions"].pop()
+    user["page_access"] = {path + ":allocation": "allow", path + ":brand:smiley": "allow"}
+    assert client.put(edit, json={**payload, "brand": MEN}).status_code == 403
+    assert client.put(edit, json={**payload, "sizes": {**manual, "35": manual["35"] + 1}}).status_code == 422
+    assert client.put(edit, json=payload).json() == {"version": 1, "sizes": manual}
+    assert client.put(edit, json=payload).status_code == 409
+    saved = client.get(path, params=query).json()["items"][0]
+    assert saved["manual_allocation"] == manual
+    assert saved["allocation"] == auto
+    assert saved["allocation_version"] == 1
+
+    facts["stock_date"] = "2026-12-21"
+    assert "manual_allocation" not in client.get(path, params=query).json()["items"][0]
+    assert client.put(edit, json={**payload, "version": 1}).status_code == 409
+    reset = {**payload, "stock_date": facts["stock_date"], "version": 1, "sizes": None}
+    assert client.put(edit, json=reset).json() == {"version": 2, "sizes": None}
+    assert "manual_allocation" not in client.get(path, params=query).json()["items"][0]
+    assert [entry["after_data"]["version"] for entry in logs] == [1, 2]
+
+
 def test_saved_rule_applies_to_cached_overview_list_and_trial(repo, monkeypatch):
     app = FastAPI()
     app.include_router(api.router)
     app.state.repository = SimpleNamespace(engine=repo.engine, product_archive_brands=lambda: [SMILEY])
     app.state.stock_brand_rules = repo
-    app.state.stock_operating = SimpleNamespace(decisions=lambda _: {})
+    OPERATING_META.create_all(repo.engine)
+    app.state.stock_operating = StockOperatingRepository(repo.engine)
     app.state.stock_alert_rules = app.state.stock_replenishment_rules = SimpleNamespace(list_rules=lambda _: {})
 
     @app.middleware("http")

@@ -19,6 +19,14 @@ def _days(stock, demand):
     return str((Decimal(value.numerator) / value.denominator).quantize(Decimal("0.1")))
 
 
+def valid_manual_allocation(item, quantities):
+    proposed = item.get("allocation") or item.get("preview_allocation")
+    return bool(proposed and quantities is not None and quantities.keys() == proposed.keys()
+                and sum(quantities.values()) == item["suggested_quantity"]
+                and all(quantities.get(row["name"], 0) >= row.get("order_shortage", 0)
+                        for row in item["size_details"]))
+
+
 def evaluate_replenishment(item, rule, *, deduct_transit=False, brand_rules=None):
     if "brand_metrics" in item:
         return {**{k: v for k, v in item.items() if k != "brand_metrics"}, **brand_plan(item, rules=brand_rules)}

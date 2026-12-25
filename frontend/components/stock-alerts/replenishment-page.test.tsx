@@ -7,24 +7,29 @@ import {
   waitFor,
   within,
 } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { ReplenishmentPage } from "./replenishment-page"
 import { clearSessionQueryStates } from "@/lib/session-query-state"
 import { clearStockModuleQueries } from "@/lib/stock-module-query"
 import type { ReplenishmentResponse } from "@/lib/stock-replenishment"
 
-const { load, options, getRule, save, permission } = vi.hoisted(() => ({
-  load: vi.fn(),
-  options: vi.fn(),
-  getRule: vi.fn(),
-  save: vi.fn(),
-  permission: { manage: true },
-}))
+const { load, options, getRule, save, saveAllocation, permission } = vi.hoisted(
+  () => ({
+    load: vi.fn(),
+    options: vi.fn(),
+    getRule: vi.fn(),
+    save: vi.fn(),
+    saveAllocation: vi.fn(),
+    permission: { manage: true },
+  })
+)
 vi.mock("@/lib/api", () => ({
   getReplenishment: load,
   getStockAlertOptions: options,
   getReplenishmentRule: getRule,
   saveReplenishmentRule: save,
+  saveReplenishmentAllocation: saveAllocation,
 }))
 vi.mock("@/components/auth/auth-provider", () => ({
   useAuth: () => ({
@@ -122,6 +127,10 @@ beforeEach(() => {
     groups: response().supplier_options["工厂甲"],
   })
   save.mockResolvedValue({ message: "已保存" })
+  saveAllocation.mockImplementation(async (payload) => ({
+    version: payload.version + 1,
+    sizes: payload.sizes,
+  }))
 })
 afterEach(cleanup)
 
@@ -144,16 +153,98 @@ test("男鞋清单列出十码、零发货尺码、样本来源及合计", async
   )
   load.mockResolvedValue(data)
   render(<ReplenishmentPage />)
-  const grid = within(await screen.findByRole("group", { name: "A 建议配码" }))
-  expect(grid.getAllByRole("term")).toHaveLength(10)
+  const grid = within(await screen.findByRole("form", { name: "A 建议配码" }))
+  expect(grid.getAllByRole("columnheader").slice(1, -1)).toHaveLength(10)
   expect(
-    grid.getAllByRole("definition").map((el) => Number(el.textContent))
+    within(grid.getByRole("row", { name: /^补单 / }))
+      .getAllByRole("cell")
+      .slice(0, -1)
+      .map((el) => Number(el.textContent))
   ).toEqual(quantities)
   expect(grid.getByText(item.allocation_basis)).toBeVisible()
-  expect(grid.getByText("合计 155 双")).toBeVisible()
+  expect(grid.getByRole("cell", { name: "155" })).toBeVisible()
   expect(grid.getByText("已含订单欠货 265 码 2 双")).toBeVisible()
   expect(grid.getByText(/275、280、285 码无发货记录/)).toBeVisible()
   expect(screen.getByRole("button", { name: "复核与配码" })).toBeEnabled()
+})
+
+test("配码表逐码显示库存、进货仓、采购在途及补后数量，并按权限保存手调", async () => {
+  const data = response()
+  data.brand_grades = ["B"]
+  const item = data.items[0]
+  Object.assign(item, {
+    grade: "B",
+    suggested_quantity: 20,
+    allocation_basis: "本款发货 200 双 · 覆盖 30 天",
+    stock_by_size: { "240": "8", "245": "4" },
+    purchase_warehouse_by_size: { "240": "2", "245": "1" },
+    transit_by_size: { "240": "5", "245": "3" },
+    size_details: [
+      {
+        ...item.size_details[0],
+        name: "240",
+        ratio: 1,
+        available_quantity: "10",
+        purchase_in_transit: "5",
+        suggested_quantity: 12,
+      },
+      {
+        ...item.size_details[0],
+        name: "245",
+        ratio: 1,
+        available_quantity: "5",
+        purchase_in_transit: "3",
+        suggested_quantity: 8,
+      },
+    ],
+    allocation: { "240": 12, "245": 8 },
+  })
+  load.mockResolvedValue(data)
+  render(<ReplenishmentPage />)
+
+  const grid = within(await screen.findByRole("form", { name: "A 建议配码" }))
+  expect(grid.getByRole("row", { name: "可用＋进货仓 10 5 15" })).toBeVisible()
+  expect(grid.getByRole("row", { name: "采购在途 5 3 8" })).toBeVisible()
+  expect(grid.getByRole("row", { name: "补后汇总 27 16 43" })).toBeVisible()
+  expect(screen.getByRole("button", { name: "修改配码" })).toBeEnabled()
+
+  const user = userEvent.setup()
+  await user.click(screen.getByRole("button", { name: "修改配码" }))
+  await user.clear(screen.getByLabelText("补单 240 码"))
+  await user.type(screen.getByLabelText("补单 240 码"), "13")
+  expect(screen.getByRole("button", { name: "保存配码" })).toBeDisabled()
+  await user.clear(screen.getByLabelText("补单 245 码"))
+  await user.type(screen.getByLabelText("补单 245 码"), "7")
+  await user.click(screen.getByRole("button", { name: "保存配码" }))
+  await waitFor(() =>
+    expect(saveAllocation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        brand: "cbanner_mens",
+        product_id: 1,
+        version: 0,
+        sizes: { "240": 13, "245": 7 },
+      })
+    )
+  )
+  expect(await screen.findByText("配码已保存")).toBeVisible()
+})
+
+test("无手动配码权限时保持建议配码只读", async () => {
+  permission.manage = false
+  const data = response()
+  data.brand_grades = ["B"]
+  data.items[0].allocation = { "35": 15 }
+  data.items[0].suggested_quantity = 15
+  load.mockResolvedValue(data)
+  render(<ReplenishmentPage />)
+
+  expect(await screen.findByRole("form", { name: "A 建议配码" })).toBeVisible()
+  expect(
+    screen.queryByRole("button", { name: "修改配码" })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole("textbox", { name: "补单 35 码" })
+  ).not.toBeInTheDocument()
 })
 
 test.each([
@@ -185,21 +276,21 @@ test.each([
   load.mockResolvedValue(data)
   fireEvent.click(screen.getByRole("button", { name: "查询" }))
   const grid = within(
-    await screen.findByRole("group", { name: "B-01 建议配码" })
+    await screen.findByRole("form", { name: "B-01 建议配码" })
   )
-  expect(grid.getAllByRole("term").map((el) => el.textContent)).toEqual([
-    "220",
-    "225",
-    "230",
-    "235",
-    "240",
-    "245",
-    "250",
-  ])
   expect(
-    grid.getAllByRole("definition").map((el) => Number(el.textContent))
+    grid
+      .getAllByRole("columnheader")
+      .slice(1, -1)
+      .map((el) => el.textContent)
+  ).toEqual(["220", "225", "230", "235", "240", "245", "250"])
+  expect(
+    within(grid.getByRole("row", { name: /^补单 / }))
+      .getAllByRole("cell")
+      .slice(0, -1)
+      .map((el) => Number(el.textContent))
   ).toEqual(quantities)
-  expect(grid.getByText("合计 60 双")).toBeVisible()
+  expect(grid.getByRole("cell", { name: "60" })).toBeVisible()
   expect(grid.getByText(basis)).toBeVisible()
   expect(grid.queryByText(/无发货记录/)).not.toBeInTheDocument()
   expect(screen.getByRole("button", { name: "复核与配码" })).toBeEnabled()
@@ -222,7 +313,7 @@ test("男鞋样本不足提示待确认，停补款不展示配码", async () =>
   const status = await screen.findByText("配码待确认")
   expect(status.parentElement).toHaveTextContent("本款发货 20 双，未达 30 双")
   expect(
-    screen.queryByRole("group", { name: /建议配码/ })
+    screen.queryByRole("form", { name: /建议配码/ })
   ).not.toBeInTheDocument()
 })
 
@@ -381,8 +472,8 @@ test("smiley grades use fixed windows and show the size target after purchases",
   expect(screen.getByText("342")).toBeInTheDocument()
   expect(screen.getByText("35 码现货＜10 双")).toBeInTheDocument()
   expect(screen.getByText("4 双")).toBeInTheDocument()
-  const grid = within(screen.getByRole("group", { name: "SMILEY-1 建议配码" }))
-  expect(grid.getByText("合计 4 双")).toBeVisible()
+  const grid = within(screen.getByRole("form", { name: "SMILEY-1 建议配码" }))
+  expect(within(grid.getByRole("row", { name: "补单 4 4" })).getAllByRole("cell")).toHaveLength(2)
   expect(grid.getByText("笑脸固定配比")).toBeVisible()
   expect(screen.getByRole("button", { name: "复核与配码" })).toBeEnabled()
   fireEvent.click(screen.getByRole("button", { name: "SMILEY-1 查看补货依据" }))

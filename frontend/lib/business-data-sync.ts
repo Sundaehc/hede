@@ -125,6 +125,7 @@ export function notifyBusinessMutation(path: string, method = "GET") {
     return
   }
   if (pathname === "/stock-alerts/rules" || pathname === "/stock-alerts/replenishment/rules" ||
+    pathname === "/stock-alerts/replenishment/allocation" ||
     pathname === "/stock-alerts/replenishment/brand-rules" || pathname === "/stock-alerts/overview/clearance" ||
     pathname === "/stock-alerts/overview/auto-assignment") {
     publishBusinessDataChange(["stock-alert-rules"])

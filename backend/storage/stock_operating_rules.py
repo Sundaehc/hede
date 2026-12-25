@@ -1,7 +1,7 @@
 """Persist confirmed clearance and optional brand/type assignment rules."""
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, Integer, MetaData, Table, Text, delete, insert, select, text, tuple_, update
+from sqlalchemy import JSON, Boolean, CheckConstraint, Column, DateTime, Integer, MetaData, Table, Text, delete, insert, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
 
 from storage.stock_alert_rules import RuleConflict
@@ -11,6 +11,14 @@ CLEARANCE = Table("stock_clearance_decisions", META,
     Column("brand", Text, primary_key=True), Column("product_id", Integer, primary_key=True),
     Column("confirmed", Boolean, nullable=False), Column("reason", Text, nullable=False),
     Column("version", Integer, nullable=False), Column("updated_by", Integer, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+REPLENISHMENT_ALLOCATIONS = Table("stock_replenishment_allocations", META,
+    Column("brand", Text, primary_key=True), Column("product_id", Integer, primary_key=True),
+    Column("stock_date", Text, nullable=False), Column("sales_end", Text, nullable=False),
+    Column("sizes", JSON),
+    Column("version", Integer, nullable=False),
+    Column("updated_by", Integer, nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 ASSIGNMENT = Table("stock_auto_assignment_rules", META,
@@ -43,6 +51,21 @@ class StockOperatingRepository:
         stmt = select(CLEARANCE).where(CLEARANCE.c.brand == brand)
         with self.engine.connect() as conn:
             return {row["product_id"]: dict(row) for row in conn.execute(stmt).mappings()}
+
+    def replenishment_allocations(self, brand, product_ids):
+        table = REPLENISHMENT_ALLOCATIONS
+        with self.engine.connect() as conn:
+            return {row["product_id"]: dict(row) for row in conn.execute(select(table).where(
+                table.c.brand == brand, table.c.product_id.in_(product_ids))).mappings()}
+
+    def save_replenishment_allocation(self, brand, product_id, version, user_id, *, stock_date, sales_end, sizes):
+        with self.engine.begin() as conn:
+            lock_stock_decision(conn, brand, product_id)
+            if conn.execute(select(CLEARANCE.c.confirmed).where(
+                CLEARANCE.c.brand == brand, CLEARANCE.c.product_id == product_id)).scalar():
+                raise RuleConflict("该商品已确认清仓，请刷新补货建议")
+            return self._save(conn, REPLENISHMENT_ALLOCATIONS, {"brand": brand, "product_id": product_id},
+                              version, user_id, {"stock_date": stock_date, "sales_end": sales_end, "sizes": sizes})
 
     def assignments(self, brand=None):
         stmt = select(ASSIGNMENT)
