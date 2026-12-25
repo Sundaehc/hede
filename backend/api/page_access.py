@@ -178,6 +178,10 @@ def inventory_document_page(record: Mapping[str, object]) -> str:
     return "/purchase-orders" if normalize_document_type(record.get("document_type")) == PURCHASE_DOCUMENT_TYPE else "/inventory"
 
 
+def is_inventory_detail_query(method: str, path: str) -> bool:
+    return method == "POST" and re.fullmatch(r"/inventory/[0-9]+/details/query", path) is not None
+
+
 def require_inventory_document_access(
     request: Request, record: Mapping[str, object] | None, *, action: str | None = None,
 ) -> None:
@@ -208,7 +212,9 @@ def require_inventory_document_access(
         allowed = {"*", "inventory.manage", "purchase.manage"}.intersection(permissions)
         if action in {"create", "edit", "delete", "import"} and not allowed and not (action == "import" and "purchase.import" in permissions):
             raise HTTPException(403, "没有采购单操作权限")
-    if override is None or (action in {None, "print"} and getattr(request, "method", None) in {"GET", "HEAD"}):
+    method = getattr(request, "method", None)
+    is_read = method in {"GET", "HEAD"} or (method == "POST" and is_inventory_detail_query(method, request.url.path))
+    if override is None or (action in {None, "print"} and is_read):
         return
     allowed = "*" in permissions or "inventory.manage" in permissions or (
         page == "/purchase-orders" and (
@@ -397,7 +403,7 @@ def is_shared_page_read(request: Request) -> bool:
 def is_page_data_read(request: Request) -> bool:
     path = request.url.path
     return (
-        request.method in {"GET", "HEAD"}
+        (request.method in {"GET", "HEAD"} or is_inventory_detail_query(request.method, path))
         and request.query_params.get("purpose") != "export"
         and path != "/operation-logs"
         and not any(part.startswith(("export", "import")) for part in path.split("/"))

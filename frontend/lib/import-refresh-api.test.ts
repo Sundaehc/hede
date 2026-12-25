@@ -13,6 +13,15 @@ test("encodes the product code for detail searches and omits blank filters", asy
   ])
 })
 
+test("sends checked codes as JSON without splitting literal values", async () => {
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ items: [], total: 0 })))
+  await listDetails(88, { page: 2, pageSize: 100, productCodeValues: ["SH+A/B%,X", null], unitPriceValues: ["81"] })
+  expect(fetchMock).toHaveBeenCalledWith("/api/inventory/88/details/query", expect.objectContaining({ method: "POST", cache: "no-store" }))
+  expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+    page: 2, page_size: 100, product_code_values: ["SH+A/B%,X", null], unit_price_values: "81",
+  })
+})
+
 test("lists affected by imports always query fresh results with the existing filters", async () => {
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ items: [], total: 0 })))
   await listProducts({ brand: "cbanner_womens", query: "IMPORTED", page: 1, pageSize: 10 })

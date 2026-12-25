@@ -538,6 +538,34 @@ describe("ProductFormDialog", () => {
     })
   })
 
+  it("loads Lee Cooper options and matches an existing color", async () => {
+    const user = userEvent.setup()
+    const brand = "supplier_brand_5e9a195c253d"
+    mockListProductColorBarcodes.mockResolvedValue({ items: [
+      { brand, color_code: "D09", color_name: "粉色" },
+      { brand, color_code: "D10", color_name: "烟粉" },
+    ] })
+    render(<ProductFormDialog open mode="edit" item={{ ...sampleItem, brand, color: "粉色", color_code: null }}
+      brands={[{ key: brand, label: "Lee Cooper" }]} onOpenChange={vi.fn()} onSaved={vi.fn()} />)
+
+    const code = screen.getByLabelText("颜色代码")
+    await waitFor(() => expect(code).toHaveValue("D09 - 粉色"))
+    expect(mockListProductColorBarcodes).toHaveBeenCalledWith(brand)
+    await user.click(code)
+    await user.click(screen.getByRole("option", { name: /D10.*烟粉/ }))
+    expect(screen.getByLabelText("颜色")).toHaveValue("烟粉")
+  })
+
+  it("reports a failed color code request in the dropdown", async () => {
+    const user = userEvent.setup()
+    mockListProductColorBarcodes.mockRejectedValueOnce(new ApiError(400, "Invalid brand"))
+    render(<ProductFormDialog open mode="edit" item={sampleItem} onOpenChange={vi.fn()} onSaved={vi.fn()} />)
+    const code = screen.getByLabelText("颜色代码")
+    await waitFor(() => expect(code).toBeEnabled())
+    await user.click(code)
+    expect(screen.getByText("颜色代码读取失败，请重新打开商品编辑重试")).toBeInTheDocument()
+  })
+
   it("uses a compact searchable size selector in the product editor and saves its name", async () => {
     const user = userEvent.setup()
     mockListSizeGroups.mockResolvedValue({ items: [

@@ -4092,12 +4092,23 @@ class InventoryRepository:
         page_size: int,
         unit_price_values: list[Decimal | None] | None = None,
         product_code: str | None = None,
+        product_code_values: list[str | None] | None = None,
     ) -> dict[str, object]:
         table = INVENTORY_DETAIL_TABLE
         normalized_page = max(1, page)
         normalized_page_size = min(max(1, page_size), 500)
         offset = (normalized_page - 1) * normalized_page_size
         conditions = self._detail_conditions(document_id, product_code)
+        if product_code_values is not None:
+            code = table.c.product_code
+            exact_codes = [value for value in product_code_values if value is not None]
+            if self.engine.dialect.name == "postgresql":
+                matches = code == any_(literal(exact_codes, type_=ARRAY(code.type)))
+            else:
+                matches = code.in_(exact_codes)
+            if None in product_code_values:
+                matches = or_(matches, code.is_(None), code == "")
+            conditions.append(matches)
         if unit_price_values is not None:
             numeric_values = [value for value in unit_price_values if value is not None]
             value_conditions = []
@@ -4127,6 +4138,17 @@ class InventoryRepository:
             "page": normalized_page,
             "page_size": normalized_page_size,
         }
+
+    def list_detail_product_code_options(self, document_id: int) -> list[dict[str, object]]:
+        table = INVENTORY_DETAIL_TABLE
+        code = func.nullif(table.c.product_code, "")
+        statement = (
+            select(code.label("value"), func.count().label("count"))
+            .where(table.c.document_id == document_id)
+            .group_by(code)
+        )
+        with self.engine.connect() as connection:
+            return [dict(row) for row in connection.execute(statement).mappings()]
 
     def list_detail_unit_price_options(
         self,

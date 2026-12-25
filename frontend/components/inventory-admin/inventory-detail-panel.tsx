@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react"
 import { useCrossTabRefresh } from "@/lib/use-cross-tab-refresh"
-import { AlertCircle, Check, Copy, Plus, Trash2, Edit, X, Upload, Search, Printer, Settings2, ChevronLeft, ChevronRight, Filter, LoaderCircle } from "lucide-react"
+import { AlertCircle, Check, Copy, Plus, Trash2, Edit, X, Upload, Search, Printer, Settings2, ChevronLeft, ChevronRight, LoaderCircle } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { EU_TO_MILLIMETER_SIZE, MILLIMETER_TO_EU_SIZE } from "@/lib/purchase-size"
 import { Input } from "@/components/ui/input"
@@ -30,6 +30,7 @@ import { useAccountPreferenceState } from "@/lib/session-query-state"
 import { DEFAULT_PURCHASE_DETAIL_COLUMN_ORDER, DEFAULT_PURCHASE_DETAIL_COLUMN_WIDTHS, PURCHASE_DETAIL_COLUMNS, normalizePurchaseDetailColumnOrder, normalizePurchaseDetailColumnWidths, purchaseDetailColumnWidthLimits, type PurchaseDetailColumnKey } from "@/lib/purchase-detail-columns"
 import { PurchaseDetailColumnSettings } from "./purchase-detail-column-settings"
 import { PurchaseDetailColumnResizeHandle } from "./purchase-detail-column-resize-handle"
+import { DetailColumnFilter } from "./detail-column-filter"
 import {
   getPurchasePrintTemplate,
   listPurchasePrintTemplates,
@@ -38,6 +39,7 @@ import {
   setDefaultPurchasePrintTemplate,
   deletePurchasePrintTemplate,
   listDetails,
+  listInventoryDetailProductCodeOptions,
   listInventoryDetailUnitPriceOptions,
   listInventoryPrintLabels,
   lookupInventoryDetail,
@@ -54,7 +56,6 @@ import {
   ApiError,
   type InventoryRecord,
   type InventoryDetail,
-  type InventoryDetailUnitPriceOption,
   type InventoryDetailCandidate,
   type InventoryPrintLabel,
   type PurchasePrintTemplateConfig,
@@ -117,6 +118,12 @@ const MILLIMETER_SIZE_BRANDS = new Set(["cbanner_mens", "cbanner_womens", "yando
 const ACCOUNTING_DOCUMENT_TYPES = new Set(["应付款减少", "应付款增加", "应收款减少", "应收款增加"])
 const DETAIL_PAGE_SIZE = 100
 const BLANK_UNIT_PRICE_FILTER_VALUE = "__blank__"
+type DetailFilterField = "productCode" | "unitPrice"
+type DetailFilterValues = (string | null)[] | null
+
+function loadDetailPriceOptions(documentId: number, signal: AbortSignal) {
+  return listInventoryDetailUnitPriceOptions(documentId, { limit: 5000 }, signal)
+}
 
 type Props = {
   record: InventoryRecord | null
@@ -249,14 +256,6 @@ function computeAmount(quantity: string, unitPrice: string): string {
   const price = Number.parseFloat(unitPrice || "0")
   if (!Number.isFinite(qty) || !Number.isFinite(price) || !quantity || !unitPrice) return ""
   return (qty * price).toFixed(2)
-}
-
-function unitPriceOptionKey(option: InventoryDetailUnitPriceOption): string {
-  return option.value ?? BLANK_UNIT_PRICE_FILTER_VALUE
-}
-
-function unitPriceOptionLabel(option: InventoryDetailUnitPriceOption): string {
-  return option.value ?? "（空白）"
 }
 
 function isNiSupplierName(name: string | null | undefined) {
@@ -454,61 +453,6 @@ function CopyablePurchaseCode({ code }: { code: string }) {
   )
 }
 
-function PurchaseDetailSearch({ value, onSearch }: { value: string; onSearch: (code: string) => void }) {
-  const [input, setInput] = useState(value)
-  const inputRef = useRef<HTMLInputElement>(null)
-  const query = input.trim()
-
-  useEffect(() => {
-    if (query === value) return
-    const timer = window.setTimeout(() => onSearch(query), 250)
-    return () => window.clearTimeout(timer)
-  }, [query, value, onSearch])
-
-  function clear() {
-    setInput("")
-    onSearch("")
-    inputRef.current?.focus()
-  }
-
-  return (
-    <div className="relative w-48 max-w-full">
-      <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-      <Input
-        ref={inputRef}
-        type="search"
-        aria-label="按货号搜索"
-        placeholder="按货号搜索"
-        autoComplete="off"
-        value={input}
-        className="h-8 px-8 text-sm text-foreground [&::-webkit-search-cancel-button]:hidden"
-        onChange={(event) => {
-          setInput(event.target.value)
-          if (!event.target.value.trim()) onSearch("")
-        }}
-        onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return
-          if (event.key === "Enter") onSearch(query)
-          if (event.key === "Escape" && input) {
-            event.preventDefault()
-            event.stopPropagation()
-            clear()
-          }
-        }}
-      />
-      {input && (
-        <Button
-          type="button" variant="ghost" size="icon"
-          className="absolute top-1 right-1 size-6 text-muted-foreground"
-          aria-label="清空货号搜索" onClick={clear}
-        >
-          <X className="size-3.5" />
-        </Button>
-      )}
-    </div>
-  )
-}
-
 export function InventoryDetailPanel({
   record, suppliers, onClose, onTotalChanged, onDocumentUpdated, presentation = "drawer", readOnly = false,
   canCreate = !readOnly, canEdit = !readOnly, canDelete = !readOnly, canImport = !readOnly,
@@ -524,20 +468,15 @@ export function InventoryDetailPanel({
   const [items, setItems] = useState<InventoryDetail[]>([])
   const [isLoading, setIsLoading] = useState(false)
   const [detailPage, setDetailPage] = useState(1)
-  const [codeFilter, setCodeFilter] = useState<{ documentId: number; code: string } | null>(null)
-  const detailCode = isPurchaseOrder && codeFilter?.documentId === documentId ? codeFilter.code : ""
+  const [filters, setFilters] = useState<{ documentId: number; values: Partial<Record<DetailFilterField, DetailFilterValues>> } | null>(null)
+  const [openFilter, setOpenFilter] = useState<DetailFilterField | null>(null)
+  const currentFilters = filters?.documentId === documentId ? filters.values : null
+  const productCodeValues = currentFilters?.productCode ?? null
+  const unitPriceValues = currentFilters?.unitPrice ?? null
+  const hasDetailFilter = productCodeValues !== null || unitPriceValues !== null
   const tableScrollRef = useRef<HTMLDivElement>(null)
   const [detailCount, setDetailCount] = useState<number | "error" | null>(null)
   const detailTotal = typeof detailCount === "number" ? detailCount : 0
-  const [unitPriceValues, setUnitPriceValues] = useState<string[] | null>(null)
-  const [unitPriceFilterOpen, setUnitPriceFilterOpen] = useState(false)
-  const [unitPriceFilterError, setUnitPriceFilterError] = useState("")
-  const [unitPriceOptionSearch, setUnitPriceOptionSearch] = useState("")
-  const [unitPriceOptions, setUnitPriceOptions] = useState<InventoryDetailUnitPriceOption[]>([])
-  const [unitPriceOptionsLoading, setUnitPriceOptionsLoading] = useState(false)
-  const [unitPriceOptionsLoaded, setUnitPriceOptionsLoaded] = useState(false)
-  const [unitPriceOptionsTruncated, setUnitPriceOptionsTruncated] = useState(false)
-  const [unitPriceDraftValues, setUnitPriceDraftValues] = useState<string[]>([])
   const detailRequestIdRef = useRef(0)
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
   const [storedColumnOrder, setColumnOrder] = useAccountPreferenceState<PurchaseDetailColumnKey[]>("purchase-order:detail-columns:v1", DEFAULT_PURCHASE_DETAIL_COLUMN_ORDER)
@@ -590,26 +529,6 @@ export function InventoryDetailPanel({
   const firstVisibleColumn = columnOrder.find((key) => key !== "sizes" || tableSizeColumns.length > 0)
   const formSizeColumns = purchaseSizeColumns
   const detailColumnCount = isAccountingDocument ? 6 : isPurchaseOrder ? 18 + tableSizeColumns.length : 9 + tableSizeColumns.length
-  const unitPriceDraftValueSet = useMemo(() => new Set(unitPriceDraftValues), [unitPriceDraftValues])
-  const visibleUnitPriceOptions = useMemo(() => {
-    const query = unitPriceOptionSearch.trim().toLocaleLowerCase("zh-CN")
-    return unitPriceOptions
-      .filter((option) => !query || unitPriceOptionLabel(option).toLocaleLowerCase("zh-CN").includes(query))
-      .toSorted((left, right) => {
-        if (left.value === null) return right.value === null ? 0 : -1
-        if (right.value === null) return 1
-        return Number(right.value) - Number(left.value)
-      })
-  }, [unitPriceOptionSearch, unitPriceOptions])
-  const selectedUnitPriceValues = useMemo(() => {
-    const matchingValues = new Set(visibleUnitPriceOptions.map(unitPriceOptionKey))
-    return unitPriceOptions.map(unitPriceOptionKey)
-      .filter((value) => matchingValues.has(value) && unitPriceDraftValueSet.has(value))
-  }, [unitPriceDraftValueSet, unitPriceOptions, visibleUnitPriceOptions])
-  const allVisibleUnitPriceOptionsSelected = visibleUnitPriceOptions.length > 0
-    && visibleUnitPriceOptions.every((option) => unitPriceDraftValueSet.has(unitPriceOptionKey(option)))
-  const hasUnitPriceFilter = unitPriceValues !== null
-
   const [deleteTarget, setDeleteTarget] = useState<InventoryDetail | null>(null)
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
@@ -657,17 +576,6 @@ export function InventoryDetailPanel({
     }
   }, [documentId])
 
-  const searchDetails = useCallback((code: string) => {
-    if (!documentId || code === detailCode) return
-    detailRequestIdRef.current += 1
-    setCodeFilter(code ? { documentId, code } : null)
-    setDetailPage(1)
-    setSelectedIds(new Set())
-    setIsLoading(true)
-    setItems([])
-    if (tableScrollRef.current) tableScrollRef.current.scrollTop = 0
-  }, [documentId, detailCode])
-
   const load = useCallback(async () => {
     if (!documentId) return
     const requestId = ++detailRequestIdRef.current
@@ -676,8 +584,8 @@ export function InventoryDetailPanel({
       const res = await listDetails(documentId, {
         page: detailPage,
         pageSize: DETAIL_PAGE_SIZE,
-        productCode: detailCode || undefined,
-        unitPriceValues: unitPriceValues || undefined,
+        ...(productCodeValues && { productCodeValues }),
+        unitPriceValues: unitPriceValues?.map((value) => value ?? BLANK_UNIT_PRICE_FILTER_VALUE),
       })
       if (requestId !== detailRequestIdRef.current) return
       const lastPage = Math.max(1, Math.ceil(res.total / DETAIL_PAGE_SIZE))
@@ -701,127 +609,25 @@ export function InventoryDetailPanel({
     } finally {
       if (requestId === detailRequestIdRef.current) setIsLoading(false)
     }
-  }, [detailPage, documentId, detailCode, unitPriceValues])
+  }, [detailPage, documentId, productCodeValues, unitPriceValues])
 
   useCrossTabRefresh(["inventory", "products"], () => { void load(); onTotalChanged() },
     !documentId || formOpen || isSaving || isReplacing || isDeleting
-    || deleteTarget !== null || batchDeleteOpen || printTemplateOpen || unitPriceFilterOpen || columnSettingsOpen)
+    || deleteTarget !== null || batchDeleteOpen || printTemplateOpen || openFilter !== null || columnSettingsOpen)
 
   useEffect(() => {
     setSelectedIds(new Set())
     setReplaceValidation(null)
     setDetailPage(1)
-    setCodeFilter(null)
+    setFilters(null)
+    setOpenFilter(null)
     setDetailCount(null)
-    setUnitPriceValues(null)
-    setUnitPriceFilterOpen(false)
-    setUnitPriceFilterError("")
-    setUnitPriceOptionSearch("")
-    setUnitPriceOptions([])
-    setUnitPriceOptionsLoaded(false)
-    setUnitPriceOptionsTruncated(false)
-    setUnitPriceDraftValues([])
     setPrintTemplateOpen(false)
     setSelectedPrintTemplateKey("")
     setColumnSettingsOpen(false)
   }, [documentId])
 
   useEffect(() => { void load() }, [load, importRevision])
-
-  useEffect(() => {
-    if (!unitPriceFilterOpen || !documentId) return
-    let cancelled = false
-    setUnitPriceOptionsLoading(true)
-    setUnitPriceOptionsLoaded(false)
-    setUnitPriceFilterError("")
-    void listInventoryDetailUnitPriceOptions(documentId, { limit: 5000 })
-      .then((result) => {
-        if (cancelled) return
-        setUnitPriceOptions(result.items)
-        setUnitPriceOptionsLoaded(true)
-        setUnitPriceOptionsTruncated(result.truncated)
-        const availableValues = result.items.map(unitPriceOptionKey)
-        const availableValueSet = new Set(availableValues)
-        setUnitPriceDraftValues(
-          unitPriceValues === null
-            ? availableValues
-            : unitPriceValues.filter((value) => availableValueSet.has(value)),
-        )
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return
-        setUnitPriceOptions([])
-        setUnitPriceOptionsLoaded(false)
-        setUnitPriceOptionsTruncated(false)
-        setUnitPriceDraftValues([])
-        setUnitPriceFilterError(getErrorMessage(error))
-      })
-      .finally(() => {
-        if (!cancelled) setUnitPriceOptionsLoading(false)
-      })
-    return () => { cancelled = true }
-  }, [documentId, unitPriceFilterOpen, unitPriceValues])
-
-  const applyUnitPriceFilter = () => {
-    if (unitPriceOptionsLoading || !unitPriceOptionsLoaded) {
-      if (!unitPriceOptionsLoading) setUnitPriceFilterError("单价选项尚未加载成功，请重试")
-      return
-    }
-    const availableValues = unitPriceOptions.map(unitPriceOptionKey)
-    const selectedValues = selectedUnitPriceValues
-    if (availableValues.length > 0 && selectedValues.length === 0) {
-      setUnitPriceFilterError("请至少选择一个单价")
-      return
-    }
-    setUnitPriceFilterError("")
-    const allSelected = !unitPriceOptionsTruncated && selectedValues.length === availableValues.length
-    setUnitPriceValues(allSelected ? null : selectedValues)
-    setDetailPage(1)
-    setUnitPriceFilterOpen(false)
-  }
-
-  const toggleUnitPriceOption = (value: string) => {
-    setUnitPriceDraftValues((current) => {
-      const next = new Set(current)
-      if (next.has(value)) next.delete(value)
-      else next.add(value)
-      return Array.from(next)
-    })
-    setUnitPriceFilterError("")
-  }
-
-  const toggleAllVisibleUnitPriceOptions = () => {
-    const visibleValues = visibleUnitPriceOptions.map(unitPriceOptionKey)
-    setUnitPriceDraftValues((current) => {
-      const next = new Set(current)
-      if (allVisibleUnitPriceOptionsSelected) visibleValues.forEach((value) => next.delete(value))
-      else visibleValues.forEach((value) => next.add(value))
-      return Array.from(next)
-    })
-    setUnitPriceFilterError("")
-  }
-
-  const invertVisibleUnitPriceOptions = () => {
-    const visibleValues = visibleUnitPriceOptions.map(unitPriceOptionKey)
-    setUnitPriceDraftValues((current) => {
-      const next = new Set(current)
-      visibleValues.forEach((value) => {
-        if (next.has(value)) next.delete(value)
-        else next.add(value)
-      })
-      return Array.from(next)
-    })
-    setUnitPriceFilterError("")
-  }
-
-  const clearUnitPriceFilter = () => {
-    setUnitPriceValues(null)
-    setUnitPriceFilterError("")
-    setUnitPriceOptionSearch("")
-    setUnitPriceDraftValues(unitPriceOptions.map(unitPriceOptionKey))
-    setDetailPage(1)
-    setUnitPriceFilterOpen(false)
-  }
 
   const loadSubjects = useCallback(async () => {
     try {
@@ -1191,9 +997,8 @@ export function InventoryDetailPanel({
       if (replaceInputRef.current) replaceInputRef.current.value = ""
       detailRequestIdRef.current += 1
       setDetailPage(1)
-      setCodeFilter(null)
-      setUnitPriceValues(null)
-      setUnitPriceOptionsLoaded(false)
+      setFilters(null)
+      setOpenFilter(null)
       setSelectedIds(new Set())
       setImportRevision((revision) => revision + 1)
       onTotalChanged()
@@ -1433,6 +1238,26 @@ export function InventoryDetailPanel({
 
   if (documentId === null) return null
 
+  const renderColumnFilter = (field: DetailFilterField, label: string, columnTitle = label) => {
+    const values = currentFilters?.[field] ?? null
+    return <DetailColumnFilter key={`${documentId}:${importRevision}`} documentId={documentId}
+      label={label} columnTitle={columnTitle} values={values} open={openFilter === field}
+      align={field === "unitPrice" ? "end" : "start"}
+      onOpenChange={(open) => setOpenFilter((current) => open ? field : current === field ? null : current)}
+      loadOptions={field === "unitPrice" ? loadDetailPriceOptions : listInventoryDetailProductCodeOptions}
+      onApply={(next) => {
+        if (next === values && detailPage === 1) return
+        detailRequestIdRef.current += 1
+        setFilters({ documentId, values: { ...currentFilters, [field]: next } })
+        setDetailPage(1)
+        setSelectedIds(new Set())
+        setIsLoading(true)
+        setItems([])
+        if (tableScrollRef.current) tableScrollRef.current.scrollTop = 0
+      }}
+    />
+  }
+
   const allSelected = items.length > 0 && items.every((item) => selectedIds.has(item.id))
   const totalPages = Math.max(1, Math.ceil(detailTotal / DETAIL_PAGE_SIZE))
   const firstDetailIndex = detailTotal === 0 ? 0 : (detailPage - 1) * DETAIL_PAGE_SIZE + 1
@@ -1467,14 +1292,13 @@ export function InventoryDetailPanel({
             >
               单据明细{documentSummary ? `（${documentSummary}）` : ""}
             </h2>
-            <p className="text-xs text-muted-foreground">单据 {record?.document_number || documentId}{!isPurchaseOrder && detailTotal > 0 ? ` · ${firstDetailIndex}-${lastDetailIndex} / ${detailTotal} 条` : ""}</p>
+            <p className="text-xs text-muted-foreground">单据 {record?.document_number || documentId}{isAccountingDocument && detailTotal > 0 ? ` · ${firstDetailIndex}-${lastDetailIndex} / ${detailTotal} 条` : ""}</p>
             {isPurchaseOrder && record && <PurchaseDocumentNote key={record.id} record={record} onUpdated={canEdit ? onDocumentUpdated : undefined} />}
-            {isPurchaseOrder && (
+            {!isAccountingDocument && (
               <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
-                <PurchaseDetailSearch key={`${documentId}:${importRevision}`} value={detailCode} onSearch={searchDetails} />
                 <span role="status" className="font-medium tabular-nums text-foreground">
                   {isLoading ? "正在读取明细行数…" : detailCount === "error" ? "明细行数读取失败" : (
-                    typeof detailCount === "number" && `${detailCode ? "匹配" : "共"} ${detailCount} 行明细`
+                    typeof detailCount === "number" && `${hasDetailFilter ? "匹配" : "共"} ${detailCount} 行明细`
                   )}
                   {!isLoading && detailTotal > DETAIL_PAGE_SIZE && (
                     <span className="ml-2 font-normal text-muted-foreground">
@@ -1482,7 +1306,7 @@ export function InventoryDetailPanel({
                     </span>
                   )}
                 </span>
-                <span>拖动表头右边界调整列宽，双击恢复默认；尺码列同步调整。</span>
+                {isPurchaseOrder && <span>拖动表头右边界调整列宽，双击恢复默认；尺码列同步调整。</span>}
               </div>
             )}
           </div>
@@ -1553,7 +1377,7 @@ export function InventoryDetailPanel({
                   title="直接打印到本机 TSCTTP-244 Pro"
                 >
                   {isPrinting ? <LoaderCircle className="h-4 w-4 animate-spin motion-reduce:animate-none" /> : <Printer className="h-4 w-4" />}
-                  <span className="ml-1.5">{printPhase === "preparing" ? "准备标签..." : printPhase === "sending" ? "正在发送..." : printPhase === "cancelling" ? "正在取消..." : detailCode ? "打印整单" : "打印"}</span>
+                  <span className="ml-1.5">{printPhase === "preparing" ? "准备标签..." : printPhase === "sending" ? "正在发送..." : printPhase === "cancelling" ? "正在取消..." : hasDetailFilter ? "打印整单" : "打印"}</span>
                 </Button>
                 <Button
                   size="sm"
@@ -1676,7 +1500,10 @@ export function InventoryDetailPanel({
                     return key === "sizes" ? tableSizeColumns.map((size, sizeIndex) => (
                       <th key={`size:${size}`} aria-label={size} style={{ width: columnWidths.sizes }} className={`${purchaseHeaderClassName} text-right ${sizeIndex === 0 ? fixed : ""}`}>{size}{resizeHandle(`尺码${size}`)}</th>
                     )) : (
-                      <th key={key} aria-label={column.label} style={{ width: columnWidths[key] }} className={`${purchaseHeaderClassName} ${fixed} ${["quantity", "unit_price", "amount"].includes(key) ? "text-right" : ""}`}><span className="block truncate" title={column.label}>{column.label}</span>{resizeHandle(column.label)}</th>
+                      <th key={key} aria-label={column.label} style={{ width: columnWidths[key] }} className={`${purchaseHeaderClassName} ${fixed} ${["quantity", "unit_price", "amount"].includes(key) ? "text-right" : ""}`}>
+                        {key === "product_code" ? renderColumnFilter("productCode", "货号", column.label) : <span className="block truncate" title={column.label}>{column.label}</span>}
+                        {resizeHandle(column.label)}
+                      </th>
                     )
                   })}
                   <th className="sticky right-0 z-30 w-20 border-l border-border bg-muted px-4 py-2.5 font-medium whitespace-nowrap shadow-[-5px_0_10px_-9px_rgb(0_0_0_/_0.45)]">操作</th>
@@ -1693,7 +1520,9 @@ export function InventoryDetailPanel({
                       aria-label="选择全部明细"
                     />
                   </th>
-                  <th className="sticky left-10 z-40 w-[140px] bg-muted px-3 py-2.5 font-medium whitespace-nowrap">货号</th>
+                  <th aria-label="货号" className="sticky left-10 z-40 w-[140px] bg-muted px-3 py-2.5 font-medium whitespace-nowrap">
+                    {renderColumnFilter("productCode", "货号")}
+                  </th>
                   <th className="w-[180px] px-3 py-2.5 font-medium whitespace-nowrap">商品全名</th>
                   <th className="w-[96px] px-3 py-2.5 font-medium whitespace-nowrap">颜色条码</th>
                   <th className="w-[104px] px-3 py-2.5 font-medium whitespace-nowrap">颜色名称</th>
@@ -1701,138 +1530,8 @@ export function InventoryDetailPanel({
                     <th key={size} className="w-[72px] px-2 py-2.5 text-right font-medium whitespace-nowrap">{size}</th>
                   ))}
                   <th className="w-[72px] px-3 py-2.5 text-right font-medium whitespace-nowrap">数量</th>
-                  <th className="relative w-[112px] px-3 py-2.5 font-medium whitespace-nowrap">
-                    <div className="flex items-center justify-end gap-1">
-                      <span className={hasUnitPriceFilter ? "font-semibold text-foreground" : ""}>单价</span>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className={`h-6 w-6 cursor-pointer rounded-md ${hasUnitPriceFilter ? "bg-primary/10 text-primary" : ""}`}
-                        title={hasUnitPriceFilter ? "单价已筛选" : "筛选单价"}
-                        aria-label={hasUnitPriceFilter ? "单价已筛选" : "筛选单价"}
-                        onClick={() => {
-                          setUnitPriceFilterError("")
-                          setUnitPriceFilterOpen((open) => {
-                            if (!open) {
-                              setUnitPriceOptionSearch("")
-                            }
-                            return !open
-                          })
-                        }}
-                      >
-                        <Filter className={`h-3.5 w-3.5 ${hasUnitPriceFilter ? "fill-current" : ""}`} />
-                      </Button>
-                    </div>
-                    {unitPriceFilterOpen && (
-                      <div
-                        role="dialog"
-                        aria-label="单价筛选"
-                        className="absolute right-1 top-[calc(100%+6px)] z-[80] flex w-[340px] flex-col overflow-hidden rounded-lg border border-border bg-popover text-left text-popover-foreground shadow-xl"
-                        onClick={(event) => event.stopPropagation()}
-                      >
-                        <div className="flex items-center justify-between border-b border-border px-3 py-2">
-                          <div>
-                            <p className="text-sm font-medium">单价筛选</p>
-                            <p className="mt-0.5 text-[11px] font-normal text-muted-foreground">勾选具体单价筛选整张单据</p>
-                          </div>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="h-7 w-7 cursor-pointer rounded-md"
-                            onClick={() => setUnitPriceFilterOpen(false)}
-                            aria-label="关闭单价筛选"
-                            title="关闭"
-                          >
-                            <X className="h-4 w-4" />
-                          </Button>
-                        </div>
-                        <div className="border-b border-border px-3 py-2">
-                          <div className="relative">
-                            <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-                            <Input
-                              value={unitPriceOptionSearch}
-                              onChange={(event) => setUnitPriceOptionSearch(event.target.value)}
-                              onKeyDown={(event) => {
-                                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                                  event.preventDefault()
-                                  applyUnitPriceFilter()
-                                }
-                                if (event.key === "Escape") setUnitPriceFilterOpen(false)
-                              }}
-                              className="h-8 rounded-md pl-8 text-xs"
-                              placeholder="搜索单价"
-                              aria-label="搜索单价"
-                              autoFocus
-                            />
-                          </div>
-                        </div>
-                        <div className="flex items-center justify-between border-b border-border bg-muted/20 px-3 py-2 text-xs font-normal">
-                          <div className="flex items-center gap-3">
-                            <label className="flex cursor-pointer items-center gap-2">
-                              <input
-                                type="checkbox"
-                                checked={allVisibleUnitPriceOptionsSelected}
-                                disabled={unitPriceOptionsLoading || visibleUnitPriceOptions.length === 0}
-                                onChange={toggleAllVisibleUnitPriceOptions}
-                                className="h-4 w-4 cursor-pointer rounded border-border"
-                              />
-                              <span>全选</span>
-                            </label>
-                            <button
-                              type="button"
-                              className="cursor-pointer text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-                              disabled={unitPriceOptionsLoading || visibleUnitPriceOptions.length === 0}
-                              onClick={invertVisibleUnitPriceOptions}
-                            >
-                              反选
-                            </button>
-                          </div>
-                          <span className="text-muted-foreground">已选 {selectedUnitPriceValues.length} / {unitPriceOptions.length}</span>
-                        </div>
-                        <div className="min-h-40 max-h-56 overflow-y-auto px-2 py-1.5 font-normal">
-                          {unitPriceOptionsLoading && (
-                            <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
-                              <LoaderCircle className="h-4 w-4 animate-spin" />
-                              正在读取单价...
-                            </div>
-                          )}
-                          {!unitPriceOptionsLoading && unitPriceOptionsTruncated && (
-                            <p className="mx-1 mb-1.5 rounded-md border border-border bg-muted/40 px-2 py-1.5 text-xs text-muted-foreground">单价选项较多，当前展示前 5000 项</p>
-                          )}
-                          {!unitPriceOptionsLoading && visibleUnitPriceOptions.length === 0 && (
-                            <p className="py-12 text-center text-xs text-muted-foreground">没有匹配的单价</p>
-                          )}
-                          {!unitPriceOptionsLoading && visibleUnitPriceOptions.map((option) => {
-                            const value = unitPriceOptionKey(option)
-                            return (
-                              <label key={value} className="flex h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-xs hover:bg-muted/70">
-                                <input
-                                  type="checkbox"
-                                  aria-label={`选择${unitPriceOptionLabel(option)}`}
-                                  checked={unitPriceDraftValueSet.has(value)}
-                                  onChange={() => toggleUnitPriceOption(value)}
-                                  className="h-4 w-4 cursor-pointer rounded border-border"
-                                />
-                                <span className="min-w-0 flex-1 truncate tabular-nums text-foreground">{unitPriceOptionLabel(option)}</span>
-                                <span className="shrink-0 tabular-nums text-muted-foreground">{option.count.toLocaleString("zh-CN")}</span>
-                              </label>
-                            )
-                          })}
-                        </div>
-                        {unitPriceFilterError && (
-                          <p className="border-t border-border bg-destructive/5 px-3 py-2 text-xs font-normal text-destructive">{unitPriceFilterError}</p>
-                        )}
-                        <div className="flex items-center justify-between border-t border-border px-3 py-2">
-                          <Button type="button" variant="ghost" size="sm" className="h-8 cursor-pointer px-2 text-xs" onClick={clearUnitPriceFilter}>清除此列</Button>
-                          <div className="flex gap-2">
-                            <Button type="button" variant="outline" size="sm" className="h-8 cursor-pointer" onClick={() => setUnitPriceFilterOpen(false)}>取消</Button>
-                            <Button type="button" size="sm" className="h-8 cursor-pointer" disabled={unitPriceOptionsLoading || !unitPriceOptionsLoaded} onClick={applyUnitPriceFilter}>确定</Button>
-                          </div>
-                        </div>
-                      </div>
-                    )}
+                  <th aria-label="单价" className="w-[112px] px-3 py-2.5 font-medium whitespace-nowrap">
+                    {renderColumnFilter("unitPrice", "单价")}
                   </th>
                   <th className="w-[90px] px-3 py-2.5 text-right font-medium whitespace-nowrap">金额</th>
                   <th className="sticky right-0 z-30 w-20 border-l border-border bg-muted px-4 py-2.5 font-medium whitespace-nowrap shadow-[-5px_0_10px_-9px_rgb(0_0_0_/_0.45)]">操作</th>
@@ -1848,8 +1547,8 @@ export function InventoryDetailPanel({
               {!isLoading && items.length === 0 && (
                 <tr>
                   <td colSpan={detailColumnCount} className="px-6 py-12 text-muted-foreground">
-                    <span className={detailCode ? "sticky left-6" : "block text-center"}>
-                      {isPurchaseOrder && detailCount === "error" ? "明细加载失败" : detailCode ? "没有匹配该货号的明细" : hasUnitPriceFilter ? "没有符合单价条件的明细" : "暂无明细数据"}
+                    <span className={hasDetailFilter ? "sticky left-6" : "block text-center"}>
+                      {detailCount === "error" ? "明细加载失败" : hasDetailFilter ? "没有符合筛选条件的明细" : "暂无明细数据"}
                     </span>
                   </td>
                 </tr>
@@ -1923,7 +1622,7 @@ export function InventoryDetailPanel({
             {isPurchaseOrder && !isLoading && detailTotal > 0 && (
               <tfoot>
                 <tr className="border-t-2 border-border bg-muted/60 font-medium">
-                  <td className="sticky left-0 z-10 bg-muted px-1 py-3 text-center whitespace-nowrap">{detailCode && <span className="block">整单</span>}合计</td>
+                  <td className="sticky left-0 z-10 bg-muted px-1 py-3 text-center whitespace-nowrap">{hasDetailFilter && <span className="block">整单</span>}合计</td>
                   {columnOrder.map((key) => {
                     const fixed = key === firstVisibleColumn ? "sticky left-10 z-10 bg-muted" : ""
                     if (key === "sizes") return tableSizeColumns.map((size, sizeIndex) => <td key={`size:${size}`} className={sizeIndex === 0 ? fixed : ""} />)

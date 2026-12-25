@@ -9,7 +9,7 @@ from starlette.responses import JSONResponse
 from api.product_image_auth import authorize_product_image_token
 from api.page_access import (
     FEATURE_LABELS, INVENTORY_DOCUMENT_PAGES, PAGE_DEPARTMENTS, PAGE_LABELS, api_feature, api_feature_override, api_page, feature_access,
-    inventory_history_action, is_page_data_read, is_shared_page_read, page_access,
+    inventory_history_action, is_inventory_detail_query, is_page_data_read, is_shared_page_read, page_access,
 )
 from api.supplier_review_permissions import may_review_supplier_changes
 from api.routes.auth import get_current_user_from_request, requires_feishu_binding, user_has_permission
@@ -110,6 +110,8 @@ def required_permission_for_request(
         return ("inventory.export", "purchase.export")
     if path.startswith("/inventory/import") or "import" in path:
         return ("inventory.manage", "purchase.import", "purchase.manage")
+    if is_inventory_detail_query(method, path):
+        return "inventory.view"
     if path.startswith("/inventory"):
         return "inventory.view" if method == "GET" else ("inventory.manage", "purchase.manage")
     return None
@@ -164,9 +166,10 @@ async def auth_middleware(request: Request, call_next):
 
     page = api_page(request) if user.get("page_access") else None
     override = page_access(user, page) if page else None
+    read_request = request.method in {"GET", "HEAD"} or is_inventory_detail_query(request.method, path)
     if page == "/admin" and not user_has_permission(user, "system.admin"):
         return JSONResponse({"detail": "权限不足"}, status_code=403)
-    if page and (user.get("page_levels") or {}).get(page) == "ro" and request.method not in {"GET", "HEAD"}:
+    if page and (user.get("page_levels") or {}).get(page) == "ro" and not read_request:
         return JSONResponse({"detail": f"{PAGE_LABELS[page]}仅允许查看"}, status_code=403)
     if page and override == "deny" and not is_shared_page_read(request):
         return JSONResponse({"detail": f"没有{PAGE_LABELS[page]}的访问权限"}, status_code=403)
@@ -199,7 +202,7 @@ async def auth_middleware(request: Request, call_next):
         if allowed_departments is None or user.get("department_code") in allowed_departments:
             request.state.current_user = user
             return await call_next(request)
-    if page == "/inventory" and override == "allow" and request.method not in {"GET", "HEAD"}:
+    if page == "/inventory" and override == "allow" and not read_request:
         if not user_has_permission(user, "inventory.manage"):
             return JSONResponse({"detail": "没有经营历程编辑权限"}, status_code=403)
     if page == "/product-goods" and override == "allow" and request.method not in {"GET", "HEAD"}:
@@ -291,9 +294,10 @@ async def auth_middleware(request: Request, call_next):
     ):
         # Shared document handlers also authorize against the actual document type.
         allowed = True
-    if not allowed and (
-        path == "/inventory" or path == "/inventory/recycle-bin" or re.fullmatch(r"/inventory/[0-9]+(?:/details(?:/unit-price-options)?)?", path)
-    ) and request.method in {"GET", "HEAD"}:
+    if not allowed and read_request and (
+        path in {"/inventory", "/inventory/recycle-bin"}
+        or re.fullmatch(r"/inventory/[0-9]+(?:/details(?:/(?:query|(?:unit-price|product-code)-options))?)?", path)
+    ):
         allowed = any(page_access(user, item) == "allow" for item in INVENTORY_DOCUMENT_PAGES)
     if not allowed:
         return JSONResponse({"detail": "权限不足"}, status_code=403)

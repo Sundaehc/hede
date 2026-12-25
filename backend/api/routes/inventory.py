@@ -6,7 +6,7 @@ import logging
 import re
 import urllib.parse
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import CancelledError
 from decimal import Decimal, InvalidOperation
 from datetime import date, datetime, timedelta
@@ -18,7 +18,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import xlrd
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -2541,6 +2541,17 @@ def _split_purchase_partial_combined_size_code(product_code: str) -> tuple[str, 
         if base_code:
             return base_code, size
     return None
+
+
+def _legacy_ni_detail_base_codes(product_codes: Iterable[str]) -> dict[str, str]:
+    base_codes = {}
+    for code in product_codes:
+        if not code.strip().upper().startswith("NI"):
+            continue
+        combined_size = _split_purchase_combined_size_code(code) or _split_purchase_partial_combined_size_code(code)
+        if combined_size is not None:
+            base_codes[code] = combined_size[0]
+    return base_codes
 
 
 def _purchase_size_from_code(size_code: str, brand: str | None) -> str:
@@ -7292,6 +7303,35 @@ def list_inventory_detail_unit_price_options(
     )
 
 
+def _detail_code_options_and_aliases(repository, record_id: int):
+    options = repository.list_detail_product_code_options(record_id)
+    base_codes = _legacy_ni_detail_base_codes(row["value"] for row in options if row["value"] is not None)
+    aliases = {}
+    if base_codes:
+        with repository.engine.connect() as connection:
+            profiles = _load_legacy_ni_combined_detail_profiles(connection, base_codes)
+        aliases = {code: profile["product_code"] for code, profile in profiles.items()}
+    return options, aliases
+
+
+@router.get("/inventory/{record_id}/details/product-code-options")
+def list_inventory_detail_product_code_options(request: Request, record_id: int):
+    repository = request.app.state.inventory_repository
+    record = repository.get_record(record_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="单据不存在")
+    require_inventory_document_access(request, record)
+    options, aliases = _detail_code_options_and_aliases(repository, record_id)
+    counts = Counter()
+    for option in options:
+        value = option["value"]
+        counts[aliases.get(value, value)] += option["count"]
+    return {"items": [
+        {"value": value, "count": counts[value]}
+        for value in sorted(counts, key=lambda value: (value is not None, (value or "").casefold(), value or ""))
+    ]}
+
+
 def _find_detail_price_archive(connection, detail, product_code):
     identity_id = detail.get("product_identity_id")
     if identity_id and product_code == _cell_text(detail.get("product_code")):
@@ -7400,6 +7440,38 @@ def list_inventory_details(
     unit_price_values: str | None = None,
     product_code: str | None = None,
 ):
+    return _list_inventory_details(
+        request, record_id, page=page, page_size=page_size,
+        unit_price_values=unit_price_values, product_code=product_code,
+    )
+
+
+@router.post("/inventory/{record_id}/details/query")
+def query_inventory_details(
+    request: Request,
+    record_id: int,
+    product_code_values: Annotated[list[str | None], Body(min_length=1)],
+    page: Annotated[int, Body()] = 1,
+    page_size: Annotated[int, Body()] = 100,
+    unit_price_values: Annotated[str | None, Body()] = None,
+    product_code: Annotated[str | None, Body()] = None,
+):
+    return _list_inventory_details(
+        request, record_id, page=page, page_size=page_size,
+        unit_price_values=unit_price_values, product_code=product_code, product_code_values=product_code_values,
+    )
+
+
+def _list_inventory_details(
+    request: Request,
+    record_id: int,
+    *,
+    page: int | None,
+    page_size: int | None,
+    unit_price_values: str | None,
+    product_code: str | None = None,
+    product_code_values: list[str | None] | None = None,
+):
     repository = request.app.state.inventory_repository
     record = repository.get_record(record_id)
     require_inventory_document_access(request, record)
@@ -7424,6 +7496,12 @@ def list_inventory_details(
             if parsed_value not in parsed_unit_price_values:
                 parsed_unit_price_values.append(parsed_value)
     product_code = (product_code or "").strip() or None
+    if product_code_values is not None:
+        selected_codes = set(product_code_values)
+        if any(code and code.upper().startswith("NI") for code in selected_codes):
+            _, aliases = _detail_code_options_and_aliases(repository, record_id)
+            selected_codes.update(raw for raw, display in aliases.items() if display in selected_codes)
+        product_code_values = list(selected_codes)
     paged = page_size is not None
     if paged:
         result = repository.list_details_page(
@@ -7432,6 +7510,7 @@ def list_inventory_details(
             page_size=page_size,
             unit_price_values=parsed_unit_price_values,
             product_code=product_code,
+            product_code_values=product_code_values,
         )
         details = result["items"]
         total = int(result["total"])
@@ -7476,18 +7555,9 @@ def list_inventory_details(
         return {"items": details, "total": total, "page": response_page, "page_size": response_page_size}
 
     with repository.engine.connect() as connection:
-        legacy_ni_base_codes = {
-            product_code: combined_size[0]
-            for product_code in product_codes
-            for combined_size in [
-                _split_purchase_combined_size_code(product_code)
-                or _split_purchase_partial_combined_size_code(product_code)
-            ]
-            if product_code.upper().startswith("NI") and combined_size is not None
-        }
         legacy_ni_profiles = _load_legacy_ni_combined_detail_profiles(
             connection,
-            legacy_ni_base_codes,
+            _legacy_ni_detail_base_codes(product_codes),
         )
         size_ranges_by_product_code = _load_inventory_detail_size_ranges(
             connection,

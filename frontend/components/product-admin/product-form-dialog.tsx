@@ -52,6 +52,7 @@ function makeEmptyForm(): Record<string, string> {
 }
 
 const EMPTY_FORM: ProductFormValues = { brand: "", ...makeEmptyForm() } as ProductFormValues
+const EMPTY_COLOR_BARCODE_OPTIONS: ProductColorBarcodeItem[] = []
 
 function colorNameVariants(value: string) {
   const normalized = value.trim()
@@ -80,6 +81,7 @@ function findUniqueColorCode(colorName: string, options: ProductColorBarcodeItem
 type ColorCodeSearchSelectProps = {
   allowCustomValue?: boolean
   disabled: boolean
+  loadFailed: boolean
   id: string
   isLoading: boolean
   onChange: (value: string) => void
@@ -87,7 +89,7 @@ type ColorCodeSearchSelectProps = {
   value: string
 }
 
-function ColorCodeSearchSelect({ allowCustomValue = false, disabled, id, isLoading, onChange, options, value }: ColorCodeSearchSelectProps) {
+function ColorCodeSearchSelect({ allowCustomValue = false, disabled, loadFailed, id, isLoading, onChange, options, value }: ColorCodeSearchSelectProps) {
   const selectOptions = useMemo(() => options.map((option) => ({
     value: option.color_code,
     label: option.color_code,
@@ -105,7 +107,7 @@ function ColorCodeSearchSelect({ allowCustomValue = false, disabled, id, isLoadi
       disabled={disabled}
       isLoading={isLoading}
       placeholder="搜索颜色代码/颜色名称"
-      emptyText="没有匹配的颜色代码"
+      emptyText={loadFailed ? "颜色代码读取失败，请重新打开商品编辑重试" : "没有匹配的颜色代码"}
     />
   )
 }
@@ -240,8 +242,11 @@ export function ProductFormDialog({ brands = PRODUCT_ARCHIVE_BRANDS, item, mode,
   } | null>(null)
   const [postedChangeError, setPostedChangeError] = useState<string | null>(null)
   const [lookupStatus, setLookupStatus] = useState<ImageLookupStatusState>({ status: "idle", message: null })
-  const [colorBarcodeOptions, setColorBarcodeOptions] = useState<ProductColorBarcodeItem[]>([])
-  const [isLoadingColorBarcodes, setIsLoadingColorBarcodes] = useState(false)
+  const [colorBarcodeResult, setColorBarcodeResult] = useState<{ brand: string; items: ProductColorBarcodeItem[]; failed?: boolean } | null>(null)
+  const colorBarcodeBrand = open && values.brand !== "ni" && values.brand !== "ns" ? values.brand : ""
+  const currentColorBarcodes = colorBarcodeResult?.brand === colorBarcodeBrand ? colorBarcodeResult : null
+  const colorBarcodeOptions = currentColorBarcodes?.items ?? EMPTY_COLOR_BARCODE_OPTIONS
+  const isLoadingColorBarcodes = Boolean(colorBarcodeBrand && !currentColorBarcodes)
   const [supplierOptions, setSupplierOptions] = useState<SupplierItem[]>([])
   const [isLoadingSuppliers, setIsLoadingSuppliers] = useState(false)
   const autoMatchedColorCodeRef = useRef("")
@@ -283,41 +288,22 @@ export function ProductFormDialog({ brands = PRODUCT_ARCHIVE_BRANDS, item, mode,
   }, [initialValues, item, open])
 
   useEffect(() => {
-    if (!open || !values.brand) {
-      setColorBarcodeOptions([])
-      return
-    }
-
-    if (values.brand === "ni" || values.brand === "ns") {
-      setColorBarcodeOptions([])
-      setIsLoadingColorBarcodes(false)
-      return
-    }
-
+    setColorBarcodeResult(null)
+    if (!colorBarcodeBrand) return
     let cancelled = false
-    setIsLoadingColorBarcodes(true)
 
-    listProductColorBarcodes(values.brand)
+    listProductColorBarcodes(colorBarcodeBrand)
       .then((response) => {
-        if (!cancelled) {
-          setColorBarcodeOptions(response.items)
-        }
+        if (!cancelled) setColorBarcodeResult({ brand: colorBarcodeBrand, items: response.items })
       })
       .catch(() => {
-        if (!cancelled) {
-          setColorBarcodeOptions([])
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setIsLoadingColorBarcodes(false)
-        }
+        if (!cancelled) setColorBarcodeResult({ brand: colorBarcodeBrand, items: EMPTY_COLOR_BARCODE_OPTIONS, failed: true })
       })
 
     return () => {
       cancelled = true
     }
-  }, [open, values.brand])
+  }, [colorBarcodeBrand])
 
   useEffect(() => {
     if (!open || !values.brand) {
@@ -788,6 +774,7 @@ export function ProductFormDialog({ brands = PRODUCT_ARCHIVE_BRANDS, item, mode,
                                 value={values.color_code}
                                 options={colorBarcodeOptions}
                                 isLoading={isLoadingColorBarcodes}
+                                loadFailed={Boolean(currentColorBarcodes?.failed)}
                                 disabled={!values.brand || isLoadingColorBarcodes}
                                 allowCustomValue={values.brand === "smiley"}
                                 onChange={handleColorCodeChange}

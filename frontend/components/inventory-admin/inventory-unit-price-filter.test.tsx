@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { InventoryDetailPanel } from "@/components/inventory-admin/inventory-detail-panel"
 import type { InventoryRecord } from "@/lib/api"
 
-const { listMock, optionsMock, replaceMock } = vi.hoisted(() => ({ listMock: vi.fn(), optionsMock: vi.fn(), replaceMock: vi.fn() }))
+const { listMock, optionsMock, codeOptionsMock, replaceMock } = vi.hoisted(() => ({ listMock: vi.fn(), optionsMock: vi.fn(), codeOptionsMock: vi.fn(), replaceMock: vi.fn() }))
 vi.mock("@/components/auth/auth-provider", () => ({
   useAuth: () => ({ user: { id: 1, role_code: "super_admin" }, hasPermission: () => true }),
 }))
@@ -13,6 +13,7 @@ vi.mock("@/lib/api", async () => ({
   ...(await vi.importActual<typeof import("@/lib/api")>("@/lib/api")),
   listDetails: listMock,
   listInventoryDetailUnitPriceOptions: optionsMock,
+  listInventoryDetailProductCodeOptions: codeOptionsMock,
   replaceDetailsFromExcel: replaceMock,
   listInventoryAccountSubjects: vi.fn().mockResolvedValue({ items: [] }),
   listSizeGroupOptions: vi.fn().mockResolvedValue({ items: [] }),
@@ -22,6 +23,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   listMock.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 100 })
   optionsMock.mockResolvedValue({ items: ["268", "168", "99", null].map((value) => ({ value, count: 1 })), truncated: false })
+  codeOptionsMock.mockResolvedValue({ items: [{ value: "A,1", count: 2 }, { value: "B", count: 1 }, { value: null, count: 1 }] })
 })
 afterEach(cleanup)
 
@@ -84,6 +86,23 @@ test("cancel and clear retain their existing behavior", async () => {
   await user.click(screen.getByRole("button", { name: "单价已筛选" }))
   await user.click(within(screen.getByRole("dialog", { name: "单价筛选" })).getByRole("button", { name: "清除此列" }))
   await waitFor(() => expect(listMock).toHaveBeenLastCalledWith(6787, expect.objectContaining({ unitPriceValues: undefined })))
+})
+
+test("intersects checked codes with checked prices and clears only the chosen column", async () => {
+  const { user, search } = await openFilter()
+  await user.type(search, "268{Enter}")
+  await user.click(screen.getByRole("button", { name: "筛选货号" }))
+  const codes = within(screen.getByRole("dialog", { name: "货号筛选" }))
+  await user.click(await codes.findByRole("checkbox", { name: "选择B" }))
+  await user.click(codes.getByRole("button", { name: "确定" }))
+  await waitFor(() => expect(listMock).toHaveBeenLastCalledWith(6787, expect.objectContaining({
+    productCodeValues: ["A,1", null], unitPriceValues: ["268"],
+  })))
+  await user.click(screen.getByRole("button", { name: "货号已筛选" }))
+  await user.click(within(screen.getByRole("dialog", { name: "货号筛选" })).getByRole("button", { name: "清除此列" }))
+  await waitFor(() => expect(listMock).toHaveBeenLastCalledWith(6787, {
+    page: 1, pageSize: 100, unitPriceValues: ["268"],
+  }))
 })
 
 test("reimport resets detail pagination and price filters before querying the updated rows", async () => {

@@ -22,14 +22,16 @@ import {
   SessionQueryProvider,
 } from "@/lib/session-query-state"
 
-const { labelsMock, printMock, detailsMock } = vi.hoisted(() => ({
+const { labelsMock, printMock, detailsMock, codeOptionsMock } = vi.hoisted(() => ({
   labelsMock: vi.fn(),
   printMock: vi.fn(),
   detailsMock: vi.fn(),
+  codeOptionsMock: vi.fn(),
 }))
 vi.mock("@/lib/api", async () => ({
   ...(await vi.importActual<typeof import("@/lib/api")>("@/lib/api")),
   listDetails: detailsMock,
+  listInventoryDetailProductCodeOptions: codeOptionsMock,
   listInventoryPrintLabels: labelsMock,
   getPurchasePrintTemplate: async () => ({
     config: DEFAULT_PURCHASE_PRINT_TEMPLATE,
@@ -103,6 +105,12 @@ function panel(userId = 1, nextRecord = record) {
 async function loaded() {
   await screen.findByText("第二行")
 }
+async function openCodeFilter(user: ReturnType<typeof userEvent.setup>, active = false) {
+  await user.click(screen.getByRole("button", { name: active ? "货号已筛选" : "筛选货号" }))
+  const dialog = within(screen.getByRole("dialog", { name: "货号筛选" }))
+  await waitFor(() => expect(dialog.getByRole("button", { name: "确定" })).toBeEnabled())
+  return { dialog, search: dialog.getByRole("textbox", { name: "搜索货号" }) }
+}
 function columnNames() {
   return within(screen.getByRole("table"))
     .getAllByRole("columnheader")
@@ -125,6 +133,9 @@ beforeEach(() => {
   })
   labelsMock.mockResolvedValue({ items: labels, label_count: 5 })
   printMock.mockResolvedValue({ ok: true, printed: 5, printer: "Test" })
+  codeOptionsMock.mockResolvedValue({ items: [
+    { value: "QG653223M85", count: 1 }, { value: "QG653224M85", count: 3 }, { value: "SAME", count: 100 },
+  ] })
 })
 afterEach(cleanup)
 
@@ -148,73 +159,83 @@ test("shows the purchase detail total across pages, including an empty order", a
 
 test("searches the entire order from page one and clears the previous selection and query", async () => {
   const user = userEvent.setup()
-  detailsMock.mockImplementation(async (_id, { page, productCode }) => ({
-    items: productCode ? [{ ...details[0], product_code: "QG653223M85" }] : [details[1]],
-    total: productCode ? 1 : 101, page, page_size: 100,
+  detailsMock.mockImplementation(async (_id, { page, productCodeValues }) => ({
+    items: productCodeValues ? [{ ...details[0], product_code: "QG653223M85" }] : [details[1]],
+    total: productCodeValues ? 1 : 101, page, page_size: 100,
   }))
   render(panel())
   await user.click(await screen.findByRole("button", { name: "下一页" }))
   await screen.findByText("当前第 101 行")
   await user.click(screen.getByRole("checkbox", { name: "选择明细 SAME" }))
-  const search = screen.getByRole("searchbox", { name: "按货号搜索" })
-  await user.type(search, " qg653 {Enter}")
+  const { dialog, search } = await openCodeFilter(user)
+  expect(codeOptionsMock).toHaveBeenLastCalledWith(42, expect.any(AbortSignal))
+  await user.type(search, " qg653 ")
+  expect(dialog.getByText("已选 2 / 3")).toBeVisible()
+  await user.click(dialog.getByRole("checkbox", { name: "选择QG653224M85" }))
+  await user.click(dialog.getByRole("button", { name: "确定" }))
   expect(await screen.findByText("匹配 1 行明细")).toBeVisible()
-  expect(detailsMock).toHaveBeenLastCalledWith(42, expect.objectContaining({ page: 1, pageSize: 100, productCode: "qg653" }))
+  expect(detailsMock).toHaveBeenLastCalledWith(42, expect.objectContaining({ page: 1, pageSize: 100, productCodeValues: ["QG653223M85"] }))
   expect(screen.getByRole("button", { name: "复制货号 QG653223M85" })).toBeVisible()
   expect(screen.queryByRole("button", { name: "下一页" })).not.toBeInTheDocument()
   expect(screen.getByRole("button", { name: "打印已选" })).toBeDisabled()
   expect(screen.getByRole("button", { name: "打印整单" })).toBeVisible()
   expect(screen.getByRole("table").querySelector("tfoot")).toHaveTextContent("整单合计")
-  await user.click(screen.getByRole("button", { name: "清空货号搜索" }))
-  expect(search).toHaveValue("")
-  expect(search).toHaveFocus()
+  const reopened = await openCodeFilter(user, true)
+  expect(reopened.dialog.getByRole("checkbox", { name: "选择QG653224M85" })).not.toBeChecked()
+  await user.click(reopened.dialog.getByRole("button", { name: "清除此列" }))
   expect(await screen.findByText("共 101 行明细")).toBeVisible()
-  expect(detailsMock).toHaveBeenLastCalledWith(42, expect.objectContaining({ page: 1, productCode: undefined }))
+  expect(detailsMock).toHaveBeenLastCalledWith(42, { page: 1, pageSize: 100, unitPriceValues: undefined })
 })
 
-test("debounces code searches, shows no matches and resets the search on a different document", async () => {
+test("keeps history code choices pending until confirmed and resets them on a different document", async () => {
   const user = userEvent.setup()
-  detailsMock.mockImplementation(async (_id, { productCode }) => ({
-    items: productCode ? [] : details, total: productCode ? 0 : 2, page: 1, page_size: 100,
+  detailsMock.mockImplementation(async (_id, { productCodeValues }) => ({
+    items: productCodeValues ? [] : details, total: productCodeValues ? 0 : 2, page: 1, page_size: 100,
   }))
-  const view = render(panel())
-  await loaded()
-  const search = screen.getByRole("searchbox", { name: "按货号搜索" })
+  const inbound = { ...record, document_type: "进货单" }
+  const view = render(panel(1, inbound))
+  await screen.findByText("共 2 行明细")
+  const { dialog, search } = await openCodeFilter(user)
   await user.type(search, "MISSING")
-  expect(await screen.findByText("没有匹配该货号的明细")).toBeVisible()
-  expect(screen.getByText("匹配 0 行明细")).toBeVisible()
-  expect(detailsMock).toHaveBeenCalledTimes(2)
-  await user.keyboard("{Escape}")
-  await loaded()
-  expect(search).toHaveValue("")
-  await user.type(search, "OTHER{Enter}")
+  expect(dialog.getByText("没有匹配的货号")).toBeVisible()
+  await user.click(dialog.getByRole("button", { name: "确定" }))
+  expect(dialog.getByText("请至少选择一个货号")).toBeVisible()
+  await user.click(dialog.getByRole("button", { name: "取消" }))
+  await screen.findByText("共 2 行明细")
+  expect(detailsMock).toHaveBeenCalledTimes(1)
+  const reopened = await openCodeFilter(user)
+  expect(reopened.search).toHaveValue("")
+  await user.type(reopened.search, "SAME{Enter}")
   await screen.findByText("匹配 0 行明细")
-  view.rerender(panel(1, { ...record, id: 43 }))
-  await loaded()
-  expect(screen.getByRole("searchbox", { name: "按货号搜索" })).toHaveValue("")
-  expect(detailsMock).toHaveBeenLastCalledWith(43, expect.objectContaining({ productCode: undefined }))
-  view.rerender(panel(1, { ...record, id: 44, document_type: "进货单" }))
+  view.rerender(panel(1, { ...inbound, id: 43 }))
+  await screen.findByText("共 2 行明细")
+  expect(screen.getByRole("button", { name: "筛选货号" })).toBeVisible()
+  expect(detailsMock).toHaveBeenLastCalledWith(43, { page: 1, pageSize: 100, unitPriceValues: undefined })
+  view.rerender(panel(1, { ...record, id: 44, document_type: "应付款增加" }))
   await screen.findByText(/1-2 \/ 2 条/)
-  expect(screen.queryByRole("searchbox", { name: "按货号搜索" })).not.toBeInTheDocument()
+  expect(screen.queryByRole("button", { name: "筛选货号" })).not.toBeInTheDocument()
 })
 
-test("keeps the active code while paging and ignores a late result after clearing", async () => {
+test.each(["进货订单", "进货单"])("keeps the active code while paging %s and ignores a late result after clearing", async (documentType) => {
   const user = userEvent.setup()
   const pending = Promise.withResolvers<{ items: typeof details; total: number }>()
-  detailsMock.mockImplementation(async (_id, { page, productCode }) => {
-    if (!productCode) return { items: details, total: 2 }
+  detailsMock.mockImplementation(async (_id, { page, productCodeValues }) => {
+    if (!productCodeValues) return { items: details, total: 2 }
     return page === 1 ? { items: [details[0]], total: 101 } : pending.promise
   })
-  render(panel())
-  await loaded()
-  await user.type(screen.getByRole("searchbox", { name: "按货号搜索" }), "SAM{Enter}")
+  render(panel(1, { ...record, document_type: documentType }))
+  await screen.findByText("共 2 行明细")
+  const { search } = await openCodeFilter(user)
+  await user.type(search, "SAM{Enter}")
+  expect(await screen.findByText("匹配 101 行明细")).toBeVisible()
   await user.click(await screen.findByRole("button", { name: "下一页" }))
-  expect(detailsMock).toHaveBeenLastCalledWith(42, expect.objectContaining({ page: 2, productCode: "SAM" }))
-  await user.click(screen.getByRole("button", { name: "清空货号搜索" }))
-  await loaded()
+  expect(detailsMock).toHaveBeenLastCalledWith(42, expect.objectContaining({ page: 2, productCodeValues: ["SAME"] }))
+  const reopened = await openCodeFilter(user, true)
+  await user.click(reopened.dialog.getByRole("button", { name: "清除此列" }))
+  await screen.findByText("共 2 行明细")
   await act(async () => pending.resolve({ items: [details[0]], total: 101 }))
   expect(screen.getByText("共 2 行明细")).toBeVisible()
-  expect(screen.getByText("第二行")).toBeVisible()
+  expect(screen.getAllByRole("checkbox", { name: "选择明细 SAME" })).toHaveLength(2)
 })
 
 test("copies the exact purchase detail product code without selecting the row", async () => {

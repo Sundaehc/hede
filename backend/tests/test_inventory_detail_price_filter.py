@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
 from sqlalchemy.pool import StaticPool
 
+from api.auth_middleware import auth_middleware
 from api.routes.inventory import list_inventory_detail_unit_price_options, list_inventory_details, router
 from domain.inventory_schema import INVENTORY_DETAIL_TABLE, INVENTORY_TABLE
 from storage.inventory_repository import InventoryRepository
@@ -59,10 +60,11 @@ def test_inventory_detail_price_filter_is_applied_to_paged_query() -> None:
         "page_size": 100,
         "unit_price_values": [Decimal("99.50"), Decimal("199.90")],
         "product_code": None,
+        "product_code_values": None,
     }
 
 
-def test_detail_code_search_is_literal_and_scoped_before_pagination() -> None:
+def test_detail_code_search_is_literal_and_scoped_before_pagination(monkeypatch: pytest.MonkeyPatch) -> None:
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     event.listen(engine, "connect", lambda db, _: db.create_function("date_trunc", 2, lambda unit, value: value))
     repository = object.__new__(InventoryRepository)
@@ -72,7 +74,7 @@ def test_detail_code_search_is_literal_and_scoped_before_pagination() -> None:
         INVENTORY_DETAIL_TABLE.create(engine)
         with engine.begin() as connection:
             connection.execute(INVENTORY_TABLE.insert(), [
-                {"id": 42, "document_type": "进货订单"},
+                {"id": 42, "document_type": "进货单"},
                 {"id": 43, "document_type": "进货订单"},
             ])
             connection.execute(INVENTORY_DETAIL_TABLE.insert().values(
@@ -83,25 +85,49 @@ def test_detail_code_search_is_literal_and_scoped_before_pagination() -> None:
                 {"id": 3, "document_id": 42, "product_code": "SH-qg653-B", "unit_price": 120},
                 {"id": 4, "document_id": 43, "product_code": "SH-QG653-C", "unit_price": 99},
                 {"id": 5, "document_id": 42, "product_code": "SH-_%", "unit_price": 120},
+                {"id": 6, "document_id": 42, "product_code": None, "unit_price": 99},
+                {"id": 7, "document_id": 42, "product_code": "", "unit_price": 120},
+                {"id": 8, "document_id": 42, "product_code": "SH-QG653-A-EXTRA", "unit_price": 99},
             ])
         app = FastAPI()
+        app.middleware("http")(auth_middleware)
+        app.state.auth_repository = object()
         app.state.inventory_repository = repository
         app.include_router(router)
+        monkeypatch.setattr("api.auth_middleware.get_current_user_from_request", lambda request: {
+            "role_code": "employee", "permissions": ["inventory.history_readonly"],
+            "page_access": {"/inventory": "allow", "/purchase-orders": "deny"},
+            "page_levels": {"/inventory": "ro"},
+        })
         with TestClient(app) as client:
             response = client.get("/inventory/42/details", params={"product_code": " qg65 ", "page": 2, "page_size": 1})
             assert response.status_code == 200
             page = response.json()
             literal = client.get("/inventory/42/details", params={"product_code": "_%"}).json()
             unfiltered = client.get("/inventory/42/details", params={"product_code": " ", "page_size": 1}).json()
-        assert unfiltered["total"] == 4
+            options_response = client.get("/inventory/42/details/product-code-options")
+            assert options_response.status_code == 200
+            checked_response = client.post("/inventory/42/details/query", json={
+                "page": 2, "page_size": 1,
+                "product_code_values": ["SH-QG653-A", "SH-_%", None], "unit_price_values": "99",
+            })
+            assert checked_response.status_code == 200
+            assert client.get("/inventory/43/details/product-code-options").status_code == 403
+            assert client.post("/inventory/43/details/query", json={"product_code_values": ["SH-QG653-C"]}).status_code == 403
+        assert unfiltered["total"] == 7
         assert [row["id"] for row in literal["items"]] == [5]
-        assert page["total"] == 2
+        assert page["total"] == 3
         assert [row["id"] for row in page["items"]] == [3]
+        assert {item["value"]: item["count"] for item in options_response.json()["items"]} == {
+            None: 2, "SH-_%": 1, "SH-QG653-A": 1, "SH-QG653-A-EXTRA": 1, "SH-qg653-B": 1, "UNRELATED": 1,
+        }
+        assert checked_response.json()["total"] == 2
+        assert [row["id"] for row in checked_response.json()["items"]] == [6]
         priced = repository.list_details_page(
             42, product_code="QG65", unit_price_values=[Decimal("99")], page=1, page_size=100,
         )
-        assert priced["total"] == 1
-        assert [row["id"] for row in priced["items"]] == [2]
+        assert priced["total"] == 2
+        assert [row["id"] for row in priced["items"]] == [2, 8]
     finally:
         engine.dispose()
 

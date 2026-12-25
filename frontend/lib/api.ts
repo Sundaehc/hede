@@ -2631,27 +2631,43 @@ export function reorderGeneralCustomerUnits(shop_id: number, ids: number[]) {
   )
 }
 
+type InventoryDetailPage = {
+  items: InventoryDetail[]
+  total: number
+  page: number
+  page_size: number
+}
+
 export function listDetails(
   documentId: number,
   params?: {
     page?: number
     pageSize?: number
     productCode?: string
+    productCodeValues?: (string | null)[]
     unitPriceValues?: string[]
   }
 ) {
+  if (params?.productCodeValues?.length) {
+    return request<InventoryDetailPage>(`/inventory/${documentId}/details/query`, {
+      method: "POST",
+      cache: "no-store",
+      body: JSON.stringify({
+        page: params.page,
+        page_size: params.pageSize,
+        product_code: params.productCode?.trim() || undefined,
+        product_code_values: params.productCodeValues,
+        unit_price_values: params.unitPriceValues?.join(","),
+      }),
+    })
+  }
   const search = new URLSearchParams()
   if (params?.page) search.set("page", String(params.page))
   if (params?.pageSize) search.set("page_size", String(params.pageSize))
   if (params?.productCode?.trim()) search.set("product_code", params.productCode.trim())
   if (params?.unitPriceValues?.length) search.set("unit_price_values", params.unitPriceValues.join(","))
   const suffix = search.size > 0 ? `?${search.toString()}` : ""
-  return request<{
-    items: InventoryDetail[]
-    total: number
-    page: number
-    page_size: number
-  }>(`/inventory/${documentId}/details${suffix}`, { cache: "no-store" })
+  return request<InventoryDetailPage>(`/inventory/${documentId}/details${suffix}`, { cache: "no-store" })
 }
 
 export function setGeneralCustomerShopStatus(id: number, is_active: boolean) {
@@ -2810,7 +2826,7 @@ export async function resolveMissingImportTask(
   return result
 }
 
-export type InventoryDetailUnitPriceOption = {
+export type InventoryDetailColumnOption = {
   value: string | null
   count: number
 }
@@ -2836,17 +2852,25 @@ export function listInventoryDetailArchivePriceOptions(
 
 export function listInventoryDetailUnitPriceOptions(
   documentId: number,
-  params?: { search?: string; limit?: number }
+  params?: { search?: string; limit?: number },
+  signal?: AbortSignal,
 ) {
   const search = new URLSearchParams()
   if (params?.search) search.set("search", params.search)
   if (params?.limit) search.set("limit", String(params.limit))
   const suffix = search.size > 0 ? `?${search.toString()}` : ""
   return request<{
-    items: InventoryDetailUnitPriceOption[]
+    items: InventoryDetailColumnOption[]
     total: number
     truncated: boolean
-  }>(`/inventory/${documentId}/details/unit-price-options${suffix}`)
+  }>(`/inventory/${documentId}/details/unit-price-options${suffix}`, { signal, cache: "no-store" })
+}
+
+export function listInventoryDetailProductCodeOptions(documentId: number, signal?: AbortSignal) {
+  return request<{ items: InventoryDetailColumnOption[] }>(
+    `/inventory/${documentId}/details/product-code-options`,
+    { signal, cache: "no-store" },
+  )
 }
 
 export function listInventoryPrintLabels(documentId: number, signal?: AbortSignal, detailIds?: readonly number[]) {

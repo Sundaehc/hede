@@ -1,6 +1,10 @@
+from types import SimpleNamespace
+
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import MetaData, create_engine, event, select
 
+from api.routes.products import list_product_color_barcodes
 from domain.color_barcode_schema import COLOR_BARCODE_TABLE
 from domain.schema import PRODUCT_ARCHIVE_TABLES, build_product_archive_table
 from storage.product_repository import ProductRepository, _unique_color_codes
@@ -67,6 +71,27 @@ def color_repository(monkeypatch):
         yield repository, tables
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize(("brand", "source_brand", "code"), [
+    ("custom", "custom", "C01"),
+    ("yandou", "cbanner_mens", "01"),
+    ("unknown", None, None),
+])
+def test_product_editor_resolves_color_directory_by_archive_brand(color_repository, brand, source_brand, code):
+    repository, _ = color_repository
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        repository=repository, inventory_repository=repository,
+    )))
+    if source_brand is None:
+        with pytest.raises(HTTPException) as error:
+            list_product_color_barcodes(request, brand)
+        assert error.value.status_code == 400
+    else:
+        assert list_product_color_barcodes(request, brand) == {
+            "source_brand": source_brand,
+            "items": [{"brand": source_brand, "color_name": "黑色", "color_code": code}],
+        }
 
 
 @pytest.mark.parametrize("changes", [{}, {"previous_color_name": "黑色", "previous_color_code": "NS01", "sync_color_name": True}, {"previous_color_name": "黑色", "previous_color_code": "NS01", "remove": True}])

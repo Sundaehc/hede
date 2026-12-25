@@ -55,17 +55,8 @@ from domain.product_auxiliary_attribute_schema import (
 )
 from domain.schema import PRODUCT_ARCHIVE_TABLES
 from domain.size_group_schema import SIZE_GROUPS_TABLE
-from storage.product_repository import _product_list_conditions
+from storage.product_repository import PRODUCT_COLOR_BARCODE_SOURCE_BRANDS, _product_list_conditions
 from storage.stock_quality_reports import QualitySourceUnavailable
-
-PRODUCT_COLOR_BARCODE_BRANDS = {
-    "cbanner_mens": "cbanner_mens",
-    "cbanner_womens": "cbanner_womens",
-    "yandou": "cbanner_mens",
-    "eblan": "cbanner_mens",
-    "smiley": "smiley",
-    "ni": "ni",
-}
 from transform.rows import build_admin_record, filter_extra_fields
 
 
@@ -357,9 +348,11 @@ def get_product_years(request: Request, brand: str):
 @router.get("/products/color-barcodes")
 def list_product_color_barcodes(request: Request, brand: ProductArchiveBrandKey):
     require_brand(request, "/products", brand)
-    source_brand = PRODUCT_COLOR_BARCODE_BRANDS.get(brand)
+    source_brand = PRODUCT_COLOR_BARCODE_SOURCE_BRANDS.get(brand)
     if source_brand is None:
-        raise HTTPException(status_code=400, detail=f"Invalid brand: {brand}")
+        if not request.app.state.repository.is_product_archive_brand(brand):
+            raise HTTPException(status_code=400, detail=f"Invalid brand: {brand}")
+        source_brand = brand
 
     repository = request.app.state.inventory_repository
     with repository.engine.connect() as connection:

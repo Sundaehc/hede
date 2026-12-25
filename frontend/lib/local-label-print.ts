@@ -18,7 +18,7 @@ const MIN_FONT_SIZE_PT = 5
 const PRINT_AGENT_URL = (
   process.env.NEXT_PUBLIC_TSC_PRINT_AGENT_URL || "http://127.0.0.1:18120"
 ).replace(/\/+$/, "")
-const PACED_PRINT_TIMEOUT_MS = 16 * 60_000
+const PACED_PRINT_TIMEOUT_MS = 31 * 60_000
 
 const FONT_FAMILY = '"Microsoft YaHei", "SimSun", sans-serif'
 
