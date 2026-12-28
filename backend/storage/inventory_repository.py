@@ -27,7 +27,8 @@ from domain.inventory_template_import import validate_template_document_numbers
 from domain.ni_gendered_costs import split_sizes_by_gender
 from domain.supplier_change_schema import SUPPLIER_CHANGE_TABLE, SUPPLIER_REVIEW_NOTICE_TABLE, SupplierChangeConflict, SupplierNameExists
 from domain.inventory_brands import inventory_brand_filter_aliases, inventory_brand_options
-from domain.gj_brand import CBANNER_MENS_BRAND, EBLAN_BRAND, EBLAN_WOMENS_SUPPLIER_BRAND, infer_supplier_brand_from_name
+from domain.gj_brand import CBANNER_HEJIN_NAME, CBANNER_MENS_BRAND, EBLAN_BRAND, EBLAN_WOMENS_SUPPLIER_BRAND, infer_supplier_brand_from_name
+from domain.sources import CBANNER_HEJIN_BRAND
 from domain import jst_stock_snapshot_schema  # noqa: F401 - register JST stock snapshot tables on METADATA
 from domain import product_goods_schema  # noqa: F401 - register goods table overrides on METADATA
 from domain import product_size_group_mapping_schema  # noqa: F401 - register product size group mappings on METADATA
@@ -5463,14 +5464,19 @@ class InventoryRepository:
                       OR coalesce(name, '') LIKE '%笑脸%' THEN 'smiley'
                     WHEN upper(btrim(coalesce(name, ''))) ~ '(^|[（([:space:]])NI($|[）)[:space:]])' THEN 'ni'
                     WHEN coalesce(name, '') LIKE '%千百度品牌方%' THEN :default_brand
-                    WHEN coalesce(name, '') LIKE '%千百度女鞋%' THEN 'cbanner_womens'
+                    WHEN name ~ :hejin_pattern THEN :hejin_brand
+                    WHEN name LIKE '%千百度%' AND name LIKE '%女鞋%' THEN 'cbanner_womens'
                     WHEN coalesce(name, '') LIKE '%千百度%' THEN 'cbanner_mens'
                     ELSE :default_brand
                 END
                 WHERE brand IS NULL OR brand = ''
                 """
             ),
-            {"default_brand": CBANNER_MENS_BRAND},
+            {
+                "default_brand": CBANNER_MENS_BRAND,
+                "hejin_pattern": CBANNER_HEJIN_NAME.pattern,
+                "hejin_brand": CBANNER_HEJIN_BRAND,
+            },
         )
         ensure_not_null(connection, "suppliers", "brand")
         connection.execute(text("DROP INDEX IF EXISTS idx_suppliers_brand"))

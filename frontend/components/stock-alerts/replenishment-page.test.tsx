@@ -168,7 +168,7 @@ test("男鞋清单列出十码、零发货尺码、样本来源及合计", async
   expect(screen.getByRole("button", { name: "复核与配码" })).toBeEnabled()
 })
 
-test("配码表逐码显示库存、进货仓、采购在途及补后数量，并按权限保存手调", async () => {
+test("配码表逐码汇总库存，并可保存低于试算量的手调配码", async () => {
   const data = response()
   data.brand_grades = ["B"]
   const item = data.items[0]
@@ -214,7 +214,10 @@ test("配码表逐码显示库存、进货仓、采购在途及补后数量，�
   await user.type(screen.getByLabelText("补单 240 码"), "13")
   expect(screen.getByRole("button", { name: "保存配码" })).toBeDisabled()
   await user.clear(screen.getByLabelText("补单 245 码"))
-  await user.type(screen.getByLabelText("补单 245 码"), "7")
+  await user.type(screen.getByLabelText("补单 245 码"), "6")
+  expect(grid.getByText("补单合计 19 双 · 试算上限 20 双")).toBeVisible()
+  expect(grid.getByRole("row", { name: "补后汇总 28 14 42" })).toBeVisible()
+  expect(screen.getByRole("button", { name: "保存配码" })).toBeEnabled()
   await user.click(screen.getByRole("button", { name: "保存配码" }))
   await waitFor(() =>
     expect(saveAllocation).toHaveBeenCalledWith(
@@ -222,11 +225,12 @@ test("配码表逐码显示库存、进货仓、采购在途及补后数量，�
         brand: "cbanner_mens",
         product_id: 1,
         version: 0,
-        sizes: { "240": 13, "245": 7 },
+        sizes: { "240": 13, "245": 6 },
       })
     )
   )
   expect(await screen.findByText("配码已保存")).toBeVisible()
+  expect(grid.getByRole("row", { name: "补单 13 6 19" })).toBeVisible()
 })
 
 test("无手动配码权限时保持建议配码只读", async () => {

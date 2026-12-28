@@ -1,5 +1,12 @@
 from api.routes.fine_table import _merge_gj_product_row
-from pipeline.import_pipeline import PROTECTED_SYNC_BRANDS, _gj_row_to_product_row
+from domain.sources import CBANNER_HEJIN_BRAND
+from pipeline.import_pipeline import PROTECTED_SYNC_BRANDS, _brand_from_gj_row, _gj_row_to_product_row
+
+
+def test_gj_batch_sync_keeps_managed_hejin_archive_out_of_mens_products():
+    assert _brand_from_gj_row({"primary_supplier": "靓典（千百度赫锦）"}) is None
+    assert _brand_from_gj_row({"fine_table_brand": CBANNER_HEJIN_BRAND, "primary_supplier": "靓典（千百度）"}) is None
+    assert _brand_from_gj_row({"primary_supplier": "靓典（千百度）"}) == "cbanner_mens"
 
 
 def test_gj_product_row_keeps_product_name_and_model_in_their_own_fields():

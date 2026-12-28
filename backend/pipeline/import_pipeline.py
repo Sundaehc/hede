@@ -63,7 +63,9 @@ def _codes_for_archive_match(row: dict[str, object]) -> set[str]:
 
 
 def _brand_from_gj_row(row: dict[str, object]) -> str | None:
-    return normalize_gj_fine_table_brand(row.get("fine_table_brand")) or infer_gj_fine_table_brand(row)
+    brand = normalize_gj_fine_table_brand(row.get("fine_table_brand")) or infer_gj_fine_table_brand(row)
+    # Manually managed archives such as 千百度赫锦 are outside this batch sync.
+    return brand if brand in GJ_PRODUCT_BRANDS else None
 
 
 def _archive_group_key(brand_group: str) -> str:

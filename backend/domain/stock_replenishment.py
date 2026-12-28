@@ -22,7 +22,7 @@ def _days(stock, demand):
 def valid_manual_allocation(item, quantities):
     proposed = item.get("allocation") or item.get("preview_allocation")
     return bool(proposed and quantities is not None and quantities.keys() == proposed.keys()
-                and sum(quantities.values()) == item["suggested_quantity"]
+                and sum(quantities.values()) <= item["suggested_quantity"]
                 and all(quantities.get(row["name"], 0) >= row.get("order_shortage", 0)
                         for row in item["size_details"]))
 

@@ -451,14 +451,9 @@ function buildPageRange(current: number, total: number): (number | "ellipsis")[]
   return pages
 }
 
-function inferImportBrand(documentType: string, supplierName: string, suppliers: SupplierItem[]) {
-  if (![PURCHASE_ORDER_DOCUMENT_TYPE, ...DETAIL_IMPORT_DOCUMENT_TYPES].includes(documentType)) return "cbanner_mens"
-  const normalizedName = supplierName.trim()
-  if (/(^|[（(\s])NI($|[）)\s])/i.test(normalizedName)) return "ni"
-  if (normalizedName.includes("笑脸")) return "smiley"
-  const supplier = suppliers.find((item) => item.name === supplierName)
-  if (supplier?.brand) return supplier.brand === "eblan_womens" ? "eblan" : supplier.brand
-  return "cbanner_mens"
+function supplierArchiveBrand(supplierName: string, suppliers: SupplierItem[]) {
+  const brand = suppliers.find((item) => item.name === supplierName)?.brand
+  return brand === "eblan_womens" ? "eblan" : brand || undefined
 }
 
 function SearchableSelect({
@@ -1896,7 +1891,9 @@ export function InventoryPage({ mode = "inventory", refreshRevision = 0, detailO
       document_type: importFormData.document_type,
       handler: importFormData.handler,
       summary: importFormData.summary,
-      brand: isPurchasePage ? undefined : inferImportBrand(importFormData.document_type, importFormData.supplier, supplierOptions),
+      brand: isPurchasePage || isTransferImport
+        ? undefined
+        : supplierArchiveBrand(importFormData.supplier, supplierOptions),
     }
     if (purchasePreview) {
       for (const conflict of purchasePreview.conflicts) {

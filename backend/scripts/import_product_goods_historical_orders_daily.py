@@ -110,11 +110,11 @@ def _run_source(source: BrandSource, *, status_repo: ScheduledTaskStatusReposito
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="导入男女鞋最新货品表中的最新订单日期")
+    parser = argparse.ArgumentParser(description="导入千百度男女鞋、伊伴最新货品表中的最新订单日期")
     parser.add_argument("--brand", choices=("cbanner_mens", "cbanner_womens", "eblan"), action="append")
     parser.add_argument("--mens-root", type=Path, default=None)
     parser.add_argument("--womens-root", type=Path, default=None)
-    parser.add_argument("--eblan-root", type=Path, default=None)
+    parser.add_argument("--eblan-root", type=Path, default=None, help="伊伴货品表根目录，递归查找各年、月的最新工作簿")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
@@ -124,7 +124,7 @@ def main() -> int:
     eblan_root = args.eblan_root or settings.eblan_product_goods_order_source
     assert mens_root is not None, "CBANNER_MENS_GROUP_SOURCE is required"
     assert womens_root is not None, "CBANNER_WOMENS_PRODUCT_DETAIL_SOURCE is required"
-    assert eblan_root is not None, "EBLAN_PRODUCT_DETAIL_SOURCE is required"
+    assert eblan_root is not None, "EBLAN_PRODUCT_GOODS_ORDER_SOURCE is required"
     sources = (
         BrandSource("cbanner_womens", womens_root, ("赫德货品表", "千百度"), ("男鞋",)),
         BrandSource("cbanner_mens", mens_root, ("赫德货品表", "千百度男鞋")),

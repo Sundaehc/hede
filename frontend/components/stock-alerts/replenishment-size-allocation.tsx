@@ -126,7 +126,9 @@ function AllocationGrid({
   })
   const valid = adjusted.every((value) => value !== null)
   const adjustedTotal = valid ? sum(adjusted as number[]) : null
+  const withinTrialLimit = adjustedTotal !== null && adjustedTotal <= total
   const needsVerification = Boolean(item.preview_allocation && !item.allocation)
+  const canSave = withinTrialLimit && (!needsVerification || verified)
   const cell = "border-t border-border/70 px-1 py-1 text-center"
   const rowHeader =
     "border-t border-border/70 px-2 py-1 text-left whitespace-nowrap"
@@ -177,11 +179,7 @@ function AllocationGrid({
       className="min-w-0 space-y-1.5 tabular-nums"
       onSubmit={(event) => {
         event.preventDefault()
-        if (
-          editing &&
-          adjustedTotal === total &&
-          (!needsVerification || verified)
-        ) {
+        if (editing && canSave) {
           void save(
             Object.fromEntries(
               sizes.map((size, index) => [size, adjusted[index] as number])
@@ -341,12 +339,12 @@ function AllocationGrid({
           <p
             className={cn(
               "mr-auto text-[11px]",
-              adjustedTotal !== total && "text-destructive"
+              !withinTrialLimit && "text-destructive"
             )}
           >
             补单合计{" "}
-            {adjustedTotal === null ? "—" : number.format(adjustedTotal)} /{" "}
-            {number.format(total)} 双
+            {adjustedTotal === null ? "—" : number.format(adjustedTotal)} 双 ·
+            试算上限 {number.format(total)} 双
           </p>
           {needsVerification && (
             <label className="flex items-center gap-1.5 text-[11px]">
@@ -361,12 +359,7 @@ function AllocationGrid({
           <Button
             type="submit"
             size="xs"
-            disabled={
-              saving ||
-              editor?.disabled ||
-              adjustedTotal !== total ||
-              (needsVerification && !verified)
-            }
+            disabled={saving || editor?.disabled || !canSave}
           >
             {saving ? "保存中…" : "保存配码"}
           </Button>

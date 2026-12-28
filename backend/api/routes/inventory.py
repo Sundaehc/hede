@@ -64,7 +64,7 @@ from api.operation_log_utils import (
     write_operation_log,
 )
 from domain.color_barcode_schema import COLOR_BARCODE_TABLE
-from domain.gj_brand import CBANNER_MENS_BRAND, CBANNER_WOMENS_BRAND, EBLAN_BRAND, EBLAN_WOMENS_SUPPLIER_BRAND, NI_BRAND, SMILEY_BRAND, SUPPLIER_BRANDS, YANDOU_BRAND, infer_supplier_brand_from_name
+from domain.gj_brand import CBANNER_HEJIN_NAME, CBANNER_MENS_BRAND, CBANNER_WOMENS_BRAND, EBLAN_BRAND, EBLAN_WOMENS_SUPPLIER_BRAND, NI_BRAND, SMILEY_BRAND, SUPPLIER_BRANDS, YANDOU_BRAND, infer_supplier_brand_from_name
 from domain.inventory_brands import inventory_brand_groups, inventory_brand_key
 from domain.inventory_schema import SUPPLIER_BRAND_TABLE, SUPPLIER_TABLE
 from domain.inventory_template_import import TEMPLATE_HEADERS, read_template_documents
@@ -4502,10 +4502,16 @@ def _purchase_import_brand_for_supplier(
 ) -> str:
     # Preserve legacy purchase-order header brands when enriching old records.
     # New purchase imports resolve each detail without using a header brand.
-    if normalize_document_type(document_type) == "进货订单" and fallback_brand:
+    document_type = normalize_document_type(document_type)
+    if document_type == "进货订单" and fallback_brand:
         normalized_brand = _normalize_product_archive_brand(fallback_brand)
         return EBLAN_BRAND if normalized_brand == EBLAN_WOMENS_SUPPLIER_BRAND else normalized_brand
-    inferred_brand, _ = _infer_inventory_template_brand(repository, supplier, warehouse)
+    inferred_brand, _ = _infer_inventory_template_brand(repository, supplier, warehouse, document_type)
+    if document_type in TRANSFER_DOCUMENT_TYPES and not (inferred_brand or fallback_brand):
+        raise HTTPException(
+            status_code=400,
+            detail=f"同价调拨单无法识别品牌，请在仓库管理中核对入货仓库“{warehouse}”和出货仓库“{supplier}”的所属品牌",
+        )
     return inferred_brand or fallback_brand or _purchase_import_brand(document_type)
 
 
@@ -4519,8 +4525,13 @@ def _is_known_inventory_brand(repository, brand: str) -> bool:
     return isinstance(brand_record, dict) and _cell_text(brand_record.get("code")).lower() == brand
 
 
-def _infer_inventory_template_brand(repository, supplier: object, warehouse: object) -> tuple[str, str]:
-    supplier_name = _cell_text(supplier)
+def _infer_inventory_template_brand(
+    repository, supplier: object, warehouse: object, document_type: str = "",
+) -> tuple[str, str]:
+    # Transfers store the outbound warehouse in the supplier field.
+    is_transfer = document_type in TRANSFER_DOCUMENT_TYPES
+    supplier_name = "" if is_transfer else _cell_text(supplier)
+    supplier_hint = ""
     if supplier_name:
         supplier_record = repository.get_supplier_by_name(supplier_name)
         supplier_brand = _cell_text(supplier_record.get("brand") if supplier_record else "").lower()
@@ -4529,16 +4540,36 @@ def _infer_inventory_template_brand(repository, supplier: object, warehouse: obj
         if _is_known_inventory_brand(repository, supplier_brand):
             return supplier_brand, "往来单位档案"
         inferred_brand = infer_supplier_brand_from_name(supplier_brand) or infer_supplier_brand_from_name(supplier_name)
-        if inferred_brand:
+        if inferred_brand == CBANNER_MENS_BRAND and "男鞋" not in supplier_name:
+            # A bare 千百度 hint should not override a more specific warehouse brand.
+            supplier_hint = inferred_brand
+        elif inferred_brand:
             if inferred_brand == EBLAN_WOMENS_SUPPLIER_BRAND:
                 inferred_brand = EBLAN_BRAND
             return inferred_brand, "往来单位名称"
 
-    warehouse_name = _cell_text(warehouse)
-    warehouse_record = repository.get_warehouse_by_name(warehouse_name) if warehouse_name else None
-    warehouse_brand = _cell_text(warehouse_record.get("brand") if warehouse_record else "").lower()
+    # Prefer the inbound archive, then the outbound archive, before any name hints.
+    warehouses = (warehouse, supplier) if is_transfer else (warehouse,)
+    name_hint = ""
+    for value in warehouses:
+        warehouse_name = _cell_text(value)
+        if not warehouse_name:
+            continue
+        warehouse_record = repository.get_warehouse_by_name(warehouse_name)
+        warehouse_brand = _cell_text(warehouse_record.get("brand") if warehouse_record else "").lower()
+        archive_brand = _inventory_warehouse_archive_brand(repository, warehouse_brand)
+        if archive_brand:
+            return archive_brand, "仓库档案"
+        if not name_hint:
+            name_hint = _inventory_warehouse_name_brand(f"{warehouse_brand} {warehouse_name}".upper())
+    if name_hint:
+        return name_hint, "仓库名称"
+    return (supplier_hint, "往来单位名称") if supplier_hint else ("", "")
+
+
+def _inventory_warehouse_archive_brand(repository, warehouse_brand: str) -> str:
     if _is_known_inventory_brand(repository, warehouse_brand):
-        return warehouse_brand, "仓库档案"
+        return warehouse_brand
     list_brands = getattr(repository, "list_supplier_brands", None)
     configured_brands = list_brands() if warehouse_brand and callable(list_brands) else []
     if isinstance(configured_brands, (list, tuple)):
@@ -4547,29 +4578,39 @@ def _infer_inventory_template_brand(repository, supplier: object, warehouse: obj
         if archive_brand in {_cell_text(item.get("code")).lower() for item in configured_brands}:
             if archive_brand == EBLAN_WOMENS_SUPPLIER_BRAND:
                 archive_brand = EBLAN_BRAND
-            return archive_brand, "仓库档案"
-    warehouse_context = f"{warehouse_brand} {warehouse_name}".upper()
+            return archive_brand
+    return ""
+
+
+def _inventory_warehouse_name_brand(warehouse_context: str) -> str:
+    if CBANNER_HEJIN_NAME.search(warehouse_context):
+        return CBANNER_HEJIN_BRAND
     if "NI" in warehouse_context:
-        return "ni", "仓库名称"
+        return "ni"
     if "笑脸" in warehouse_context or "SMILEY" in warehouse_context:
-        return "smiley", "仓库名称"
+        return "smiley"
     if "伊伴" in warehouse_context or "EBLAN" in warehouse_context:
-        return "eblan", "仓库名称"
+        return "eblan"
     if "烟斗" in warehouse_context or "TRUMPPIPE" in warehouse_context:
-        return "yandou", "仓库名称"
+        return "yandou"
     if "女鞋" in warehouse_context:
-        return "cbanner_womens", "仓库名称"
+        return "cbanner_womens"
     if "男鞋" in warehouse_context:
-        return "cbanner_mens", "仓库名称"
-    return "", ""
+        return "cbanner_mens"
+    return ""
 
 
 def _purchase_import_brand_for_record(repository, record: dict[str, object]) -> str:
+    document_type = normalize_document_type(record.get("document_type"))
+    fallback_brand = _purchase_record_brand(record)
+    if document_type in TRANSFER_DOCUMENT_TYPES and not fallback_brand:
+        # Keep legacy records readable even if both warehouse archives are gone.
+        fallback_brand = _purchase_import_brand(document_type)
     return _purchase_import_brand_for_supplier(
         repository,
         _cell_text(record.get("supplier")),
-        _cell_text(record.get("document_type")),
-        _purchase_record_brand(record),
+        document_type,
+        fallback_brand,
         _cell_text(record.get("warehouse")),
     )
 
@@ -5556,9 +5597,7 @@ def _preview_inventory_template(request: Request, content: bytes):
         repository = request.app.state.inventory_repository
         for document in documents:
             inferred_brand, source = _infer_inventory_template_brand(
-                repository,
-                "" if document.document_type == "同价调拨单" else document.supplier,
-                document.warehouse,
+                repository, document.supplier, document.warehouse, document.document_type,
             )
             if inferred_brand:
                 brand_by_key[document.key] = inferred_brand
@@ -5652,7 +5691,7 @@ def _import_inventory_template(request: Request, filename: str | None, form: Map
         product_batches = []
         for document in active_documents:
             inferred_brand, _ = _infer_inventory_template_brand(
-                repository, "" if document.document_type == "同价调拨单" else document.supplier, document.warehouse,
+                repository, document.supplier, document.warehouse, document.document_type,
             )
             document_brand = inferred_brand or brand
             if not document_brand:
@@ -5786,7 +5825,7 @@ def _import_purchase_inventory(request: Request, filename: str | None, form: Map
     summary = str(form.get("summary") or "").strip()
     date_value = _normalize_date(str(form.get("date") or "")) or _today_text()
     delivery_date = _normalize_date(str(form.get("delivery_date") or "")) or None
-    brand = str(form.get("brand") or "").strip() or _purchase_import_brand(document_type)
+    brand = str(form.get("brand") or "").strip()
     fallback_unit_price = _to_decimal(form.get("unit_price"))
     repository = request.app.state.inventory_repository
     rows, sheet_name = _read_purchase_import_rows(content)
@@ -7799,11 +7838,15 @@ def _reimport_inventory_details_from_excel(request: Request, record_id: int, fil
         item["document_id"] = record_id
         detail_payloads.append(item)
     import_result = repository.merge_imported_details(record_id, detail_payloads)
-    repository.update_record(record_id, {
+    source_updates: dict[str, object] = {
         "source_workbook": filename or record.get("source_workbook") or "",
         "source_sheet": sheet_name or record.get("source_sheet") or "",
         "source_row_number": "replace_details",
-    })
+    }
+    raw_payload = _dict_or_empty(record.get("raw_payload"))
+    if document_type in TRANSFER_DOCUMENT_TYPES and raw_payload.get("brand") != brand:
+        source_updates["raw_payload"] = {**raw_payload, "brand": brand}
+    repository.update_record(record_id, source_updates)
     write_operation_log(
         request,
         module=inventory_module_for_record(record),

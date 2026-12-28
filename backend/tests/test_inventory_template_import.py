@@ -245,8 +245,8 @@ def test_transfer_template_download_and_read():
     assert documents[0].supplier == "出货仓库A"
     assert documents[0].warehouse == "入货仓库B"
     assert documents[0].rows == [
-        {"product_code": "A001", "quantity": "2", "unit_price": ""},
-        {"product_code": "A002", "quantity": "1", "unit_price": ""},
+        {"source_row_number": 2, "product_code": "A001", "quantity": "2", "unit_price": ""},
+        {"source_row_number": 3, "product_code": "A002", "quantity": "1", "unit_price": ""},
     ]
 
 
@@ -368,10 +368,13 @@ def test_transfer_template_import_uses_outbound_and_inbound_warehouses(monkeypat
     build_details = Mock(return_value=[
         {"id": 1, "product_code": "NI001", "quantity": 2, "unit_price": 10, "amount": 20},
     ])
+    lookup = Mock(return_value={"NI001": {"_archive_matched": True, "_archive_sku": "NI001"}})
+    monkeypatch.setattr(inventory_routes, "_load_purchase_product_lookup", lookup)
     monkeypatch.setattr(inventory_routes, "_build_purchase_details_from_rows", build_details)
     monkeypatch.setattr(inventory_routes, "write_operation_log", lambda *_args, **_kwargs: None)
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(inventory_repository=repository)),
+        state=SimpleNamespace(current_user={"permissions": ["inventory.manage"]}),
         form=AsyncMock(return_value={"decisions": "{}"}),
     )
     try:
@@ -385,6 +388,7 @@ def test_transfer_template_import_uses_outbound_and_inbound_warehouses(monkeypat
         assert record["supplier"] == "NI出货仓库"
         assert record["warehouse"] == "NI入货仓库"
         assert record["raw_payload"]["brand"] == "ni"
+        assert lookup.call_args.args[1] == "ni"
         assert build_details.call_args.kwargs["brand"] == "ni"
     finally:
         engine.dispose()

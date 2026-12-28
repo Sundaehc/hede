@@ -20,7 +20,7 @@ DEFAULT_EBLAN_PRODUCT_DETAIL_SOURCE = Path(
     r"\\Hede\运营组资料\9商品组（卢嘉诚）\商品分析\商品运营货品表\伊伴\2026\2026-06"
 )
 DEFAULT_EBLAN_PRODUCT_GOODS_ORDER_SOURCE = Path(
-    r"\\192.168.10.229\运营组资料\9商品组（卢嘉诚）\商品分析\商品运营货品表\伊伴\2026\2026-07"
+    r"\\192.168.10.229\运营组资料\9商品组（卢嘉诚）\商品分析\商品运营货品表\伊伴"
 )
 DEFAULT_JST_PRODUCT_PROFILE_ROOT = Path(
     r"\\192.168.10.229\商品组-财务组资料\聚水潭商品资料表"

@@ -155,8 +155,8 @@ def test_manual_allocation_requires_a_grant_and_saves_for_the_current_snapshot(r
             assert api_feature(request, path) == "allocation"
         return await call_next(request)
 
-    item = dict(id=1, brand=SMILEY, sku="S1", supplier="X", size_group="G", available_quantity="0",
-                sizes=[{"name": size} for size in W_SIZES], stock_by_size={}, transit_by_size={},
+    item = dict(id=1, brand=SMILEY, sku="S1", supplier="X", size_group="G", available_quantity="-1",
+                sizes=[{"name": size} for size in W_SIZES], stock_by_size={"35": "-1"}, transit_by_size={},
                 issues=[], size_issues=[], sales_180=420, sales_365=600)
     facts = dict(items=[item], stock_date="2026-12-20", sales_end="2026-12-19")
     logs = []
@@ -165,7 +165,7 @@ def test_manual_allocation_requires_a_grant_and_saves_for_the_current_snapshot(r
     client = TestClient(app)
     query = {"brand": SMILEY}
     auto = client.get(path, params=query).json()["items"][0]["allocation"]
-    manual = {**auto, "35": auto["35"] + 1, "36": auto["36"] - 1}
+    manual = {**auto, "36": auto["36"] - 1}
     edit = path + "/allocation"
     payload = dict(brand=SMILEY, product_id=1, stock_date=facts["stock_date"], sales_end=facts["sales_end"],
                    version=0, sizes=manual)
@@ -177,12 +177,14 @@ def test_manual_allocation_requires_a_grant_and_saves_for_the_current_snapshot(r
     user["permissions"].pop()
     user["page_access"] = {path + ":allocation": "allow", path + ":brand:smiley": "allow"}
     assert client.put(edit, json={**payload, "brand": MEN}).status_code == 403
-    assert client.put(edit, json={**payload, "sizes": {**manual, "35": manual["35"] + 1}}).status_code == 422
+    assert client.put(edit, json={**payload, "sizes": {**auto, "35": auto["35"] + 1}}).status_code == 422
+    assert client.put(edit, json={**payload, "sizes": {**manual, "35": 0}}).status_code == 422
     assert client.put(edit, json=payload).json() == {"version": 1, "sizes": manual}
     assert client.put(edit, json=payload).status_code == 409
     saved = client.get(path, params=query).json()["items"][0]
     assert saved["manual_allocation"] == manual
     assert saved["allocation"] == auto
+    assert sum(saved["manual_allocation"].values()) == saved["suggested_quantity"] - 1
     assert saved["allocation_version"] == 1
 
     facts["stock_date"] = "2026-12-21"

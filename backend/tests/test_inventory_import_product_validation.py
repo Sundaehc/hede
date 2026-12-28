@@ -21,6 +21,7 @@ from domain.product_archive_identity_schema import PRODUCT_ARCHIVE_IDENTITY_TABL
 from domain.schema import PRODUCT_ARCHIVE_TABLES
 from domain.size_group_schema import SIZE_GROUP_ITEMS_TABLE, SIZE_GROUPS_TABLE
 from domain.smiley_schema import SMILEY_FINE_TABLE
+from domain.sources import CBANNER_HEJIN_BRAND
 from domain.vip_schema import JST_PRICE_TABLE
 from storage.inventory_repository import InventoryRepository
 
@@ -173,6 +174,91 @@ def test_all_goods_templates_validate_products_on_preview_and_submit(context, ki
         assert [row["row_number"] for row in errors] == [2, 3, 4]
         assert "未匹配" in errors[0]["reason"]
         assert all(row["reason"] == "商品编码不能为空" for row in errors[1:])
+    assert_no_writes(repository)
+
+
+@pytest.mark.parametrize(("doc_type", "supplier", "warehouse", "source"), [
+    ("进货单", "靓典（千百度赫锦）", "普通仓库", "往来单位名称"),
+    ("进货单", "工厂（千百度）", "千百度赫锦仙岩仓库", "仓库名称"),
+    ("同价调拨单", "千百度赫锦仙岩仓库", "临时仓", "仓库名称"),
+    ("报溢单", "", "千百度赫锦电商公司仓库", "仓库名称"),
+])
+def test_hejin_import_name_fallback_without_archives(context, doc_type, supplier, warehouse, source):
+    repository, _ = context
+    repository.get_supplier_by_name.return_value = None
+    repository.get_warehouse_by_name.return_value = None
+    assert routes._infer_inventory_template_brand(repository, supplier, warehouse, doc_type) == (
+        CBANNER_HEJIN_BRAND, source,
+    )
+
+
+def test_transfer_resolves_configured_warehouse_brand_before_supplier_or_saved_brand(context):
+    repository, _ = context
+    outbound, inbound = "千百度赫锦仙岩仓库", "千百度赫锦电商公司仓库"
+    repository.get_supplier_by_name.return_value = {"name": outbound, "brand": "cbanner_mens"}
+    repository.list_supplier_brands.return_value = [{"code": "hejin", "name": "千百度赫锦"}]
+    repository.get_warehouse_by_name.side_effect = {
+        inbound: {"brand": "千百度赫锦仓库"}, outbound: {"brand": "ni"},
+    }.get
+    assert routes._purchase_import_brand_for_supplier(
+        repository, outbound, "同价调拨单", "cbanner_mens", inbound,
+    ) == "hejin"
+    repository.get_supplier_by_name.assert_not_called()
+    repository.get_warehouse_by_name.assert_called_once_with(inbound)
+
+
+def test_transfer_uses_outbound_archive_before_inbound_name_in_template(context):
+    repository, request = context
+    repository.get_warehouse_by_name.side_effect = {
+        "NI入货仓库": {"brand": ""}, "NI仓库": {"brand": "yandou"},
+    }.get
+    content = template("transfer", codes=("OTHERBRAND",))
+    preview = routes._preview_inventory_template(request, content)
+    assert list(preview["brand_by_key"].values()) == ["yandou"]
+    assert list(preview["brand_sources"].values()) == ["仓库档案"]
+    routes._import_inventory_template(request, "调拨.xlsx", {"brand": "cbanner_mens"}, content)
+    [plan] = repository.import_template_documents.call_args.args[0]
+    assert (plan["supplier"], plan["warehouse"], plan["brand"]) == ("NI仓库", "NI入货仓库", "yandou")
+    assert plan["details"][0]["product_identity_id"] == 3
+    repository.get_supplier_by_name.assert_not_called()
+
+
+def test_transfer_detail_import_and_reimport_ignore_stale_brand(context):
+    repository, request = context
+    repository.get_supplier_by_name.return_value = None
+    form = {
+        "document_type": "同价调拨单", "supplier": "千百度中转仓", "warehouse": "NI仓库",
+        "handler": "测试", "summary": "调拨", "date": "2026-10-29",
+    }
+    content = workbook(["商品编码", "数量"], [[SKU + "39", 1]])
+    preview = routes._import_purchase_inventory(request, "明细.xlsx", {**form, "preview": "true"}, content)
+    assert preview == {"total": 1, "conflicts": []}
+    assert_no_writes(repository)
+    routes._import_purchase_inventory(request, "明细.xlsx", {**form, "brand": "cbanner_mens"}, content)
+    record = repository.create_record.call_args.args[0]
+    assert record["raw_payload"]["brand"] == "ni"
+    assert repository.create_details.call_args.args[0][0]["product_identity_id"] == 1
+
+    repository.get_record.return_value = {
+        **form, "id": 1, "raw_payload": {"brand": "cbanner_mens", "import_type": "purchase_detail"},
+    }
+    routes._reimport_inventory_details_from_excel(request, 1, "明细.xlsx", {}, content)
+    assert repository.merge_imported_details.call_args.args[1][0]["product_identity_id"] == 1
+    assert repository.update_record.call_args.args[1]["raw_payload"] == {"brand": "ni", "import_type": "purchase_detail"}
+    repository.get_supplier_by_name.assert_not_called()
+
+
+def test_transfer_without_identifiable_warehouse_brand_does_not_default_to_mens(context):
+    repository, request = context
+    repository.get_warehouse_by_name.return_value = None
+    form = {
+        "document_type": "同价调拨单", "supplier": "千百度中转仓", "warehouse": "临时仓",
+        "handler": "测试", "summary": "调拨",
+    }
+    content = workbook(["商品编码", "数量"], [[SKU, 1]])
+    with pytest.raises(HTTPException, match="仓库管理") as exc:
+        routes._import_purchase_inventory(request, "明细.xlsx", form, content)
+    assert exc.value.status_code == 400
     assert_no_writes(repository)
 
 

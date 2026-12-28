@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from sqlalchemy import Engine, text
 
-from domain.sources import TABLE_NAMES
+from domain.gj_brand import CBANNER_HEJIN_NAME
+from domain.sources import CBANNER_HEJIN_BRAND, TABLE_NAMES
 
 
 def apply_core_database_optimizations(engine: Engine) -> None:
@@ -71,14 +72,17 @@ def apply_core_database_optimizations(engine: Engine) -> None:
                       or coalesce(brand, '') like '%烟斗%' then 'yandou'
                     when upper(coalesce(brand, '')) like '%EBLAN%'
                       or coalesce(brand, '') like '%伊伴%' then 'eblan'
+                    when brand ~ :hejin_pattern then :hejin_brand
                     when coalesce(primary_supplier, '') like '%千百度品牌方%' then null
-                    when coalesce(primary_supplier, '') like '%千百度女鞋%' then 'cbanner_womens'
+                    when primary_supplier ~ :hejin_pattern then :hejin_brand
+                    when primary_supplier like '%千百度%' and primary_supplier like '%女鞋%' then 'cbanner_womens'
                     when coalesce(primary_supplier, '') like '%千百度%' then 'cbanner_mens'
                     else null
                 end
                 where fine_table_brand is null
                 """
-            )
+            ),
+            {"hejin_pattern": CBANNER_HEJIN_NAME.pattern, "hejin_brand": CBANNER_HEJIN_BRAND},
         )
         conn.execute(
             text(

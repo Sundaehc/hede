@@ -101,7 +101,7 @@ def save_allocation(request: Request, body: AllocationWrite):
     if body.sizes is not None:
         plan = evaluate_replenishment(item, None, brand_rules=rules)
         if not valid_manual_allocation(plan, body.sizes):
-            raise HTTPException(422, "请按当前尺码填写，合计须等于整款建议量，并保留各码订单欠货量")
+            raise HTTPException(422, "请按当前尺码填写，补单合计不得超过整款试算量，且各码须覆盖订单欠货量")
         if plan.get("preview_allocation") and not body.verified:
             raise HTTPException(422, "请先核实正常齐码销售日")
     try:
