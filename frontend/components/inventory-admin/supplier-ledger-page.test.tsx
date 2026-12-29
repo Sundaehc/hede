@@ -28,14 +28,14 @@ const { api, navigation, auth } = vi.hoisted(() => ({
     downloadGeneralCustomerLedger: vi.fn(),
     getPinnedPageTabs: vi.fn(),
   },
-  navigation: { pathname: "/suppliers", push: vi.fn() },
+  navigation: { pathname: "/suppliers", push: vi.fn(), replace: vi.fn() },
   auth: {
     user: { id: 1, role_code: "super_admin", department_code: "财务部" },
     hasPermission: vi.fn(),
   },
 }))
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: navigation.push }),
+  useRouter: () => ({ push: navigation.push, replace: navigation.replace }),
   usePathname: () => navigation.pathname,
 }))
 vi.mock("@/components/auth/auth-provider", () => ({ useAuth: () => auth }))
@@ -135,11 +135,11 @@ function remember(key: string, value: unknown) {
     JSON.stringify(value)
   )
 }
-function fixture(detail = false) {
+function fixture(detail = false, id = 42) {
   return (
     <SessionQueryProvider userId={1}>
       <PageTabs />
-      {detail ? <SupplierLedgerPage id={42} /> : <SuppliersPage />}
+      {detail ? <SupplierLedgerPage id={id} /> : <SuppliersPage />}
     </SessionQueryProvider>
   )
 }
@@ -347,6 +347,159 @@ test("view-only users cannot export supplier ledgers", async () => {
   ).not.toBeInTheDocument()
 })
 
+test("switches the current ledger by factory code and exports the new supplier with the same dates and sort", async () => {
+  const next = { ...supplier, id: 43, name: "另一供应商（伊伴）", factory_code: "AB09" }
+  api.listSuppliers.mockResolvedValue({ items: [supplier, next] })
+  api.getSupplier.mockImplementation(async (id) => ({ item: id === 43 ? next : supplier }))
+  const user = userEvent.setup()
+  navigation.pathname = "/suppliers/42/ledger"
+  const view = render(fixture(true))
+  await screen.findByText("小额进货")
+  expect(api.listSuppliers).not.toHaveBeenCalled()
+  await user.click(screen.getByRole("button", { name: "设定测试区间" }))
+  await user.click(screen.getByRole("button", { name: "查询" }))
+  await user.click(screen.getByRole("button", { name: "按增加金额排序" }))
+  await user.click(screen.getByRole("button", { name: /切换供应商/ }))
+  const options = within(screen.getByRole("listbox", { name: "供应商列表" }))
+  expect(await options.findByRole("option", { selected: true })).toHaveTextContent(supplier.name)
+  const search = screen.getByRole("combobox", { name: "搜索供应商" })
+  await user.type(search, "ab09")
+  expect(options.getAllByRole("option")).toHaveLength(1)
+  expect(options.getByRole("option")).toHaveTextContent(next.name)
+  await user.keyboard("{Enter}")
+  expect(navigation.replace).toHaveBeenCalledWith("/suppliers/43/ledger", { scroll: false })
+  expect(navigation.push).not.toHaveBeenCalled()
+  api.listCounterpartyLedger.mockResolvedValueOnce({
+    ...ledger, name: next.name, ending_balance: "4321", items: [{ ...ledger.items[0], summary: "新供应商进货" }],
+  })
+  navigation.pathname = "/suppliers/43/ledger"
+  view.rerender(fixture(true, 43))
+  await screen.findByText("新供应商进货")
+  expect(screen.queryByText("小额进货")).not.toBeInTheDocument()
+  expect(screen.getAllByText("4,321")).toHaveLength(2)
+  expect(screen.queryByRole("link", { name: "测试供应商 · 应付款" })).not.toBeInTheDocument()
+  expect(screen.getByRole("link", { name: `${next.name} · 应付款` })).toHaveAttribute("aria-current", "page")
+  const params = expect.objectContaining({
+    name: next.name, dateStart: "2025-01-01", dateEnd: "2026-08-31",
+    sortBy: "increase_amount", sortDirection: "desc",
+  })
+  expect(api.listCounterpartyLedger).toHaveBeenLastCalledWith(params, expect.any(AbortSignal))
+  await user.click(screen.getByRole("button", { name: "导出 Excel" }))
+  expect(api.downloadCounterpartyLedger).toHaveBeenCalledWith("supplier", params, expect.any(AbortSignal))
+})
+
+test("the ledger starts on the supplier's brand and combines brand, name and factory code filters", async ({ onTestFinished }) => {
+  const send = vi.fn().mockRejectedValue(new Error("offline"))
+  vi.stubGlobal("fetch", send)
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const womens = {
+    ...supplier, id: 43, brand: "eblan_womens", name: "测试供应商（伊伴女鞋）", factory_code: "EW7",
+  }
+  const custom = {
+    ...supplier, id: 44, brand: "supplier_brand_123", name: "温州多样（靓雅一族）", factory_code: "EW7",
+  }
+  api.listSupplierBrands.mockResolvedValue({
+    items: [
+      { code: custom.brand, name: "Lee Cooper" },
+      { code: womens.brand, name: "伊伴女鞋" },
+      { code: supplier.brand, name: "伊伴男鞋" },
+    ],
+  })
+  api.listSuppliers.mockResolvedValue({ items: [womens, supplier, custom] })
+  const user = userEvent.setup()
+  render(fixture(true))
+  await user.click(await screen.findByRole("button", { name: /切换供应商/ }))
+  const brand = await screen.findByRole("combobox", { name: "供应商品牌" })
+  const search = screen.getByRole("combobox", { name: "搜索供应商" })
+  const suppliers = () => within(screen.getByRole("listbox", { name: "供应商列表" }))
+  expect(brand).toHaveDisplayValue("伊伴男鞋")
+  expect(suppliers().getByRole("option")).toHaveTextContent(supplier.name)
+  await user.type(search, "ew7")
+  expect(screen.getByText("没有匹配的供应商")).toBeInTheDocument()
+  await user.selectOptions(brand, womens.brand)
+  expect(search).toHaveValue("ew7")
+  expect(suppliers().getByRole("option")).toHaveTextContent(womens.name)
+  await user.selectOptions(brand, "all")
+  expect(suppliers().getAllByRole("option")).toHaveLength(2)
+  expect(screen.getByText("共 2 家")).toBeInTheDocument()
+  await user.selectOptions(brand, custom.brand)
+  expect(brand).toHaveDisplayValue("Lee Cooper")
+  expect(suppliers().getByRole("option")).toHaveTextContent(custom.name)
+  expect(api.listSuppliers).toHaveBeenCalledTimes(1)
+  expect(api.listCounterpartyLedger).toHaveBeenCalledTimes(1)
+  expect(navigation.replace).not.toHaveBeenCalled()
+  await user.clear(search)
+  await user.type(search, "靓雅")
+  expect(send).not.toHaveBeenCalled()
+  await user.keyboard("{Enter}")
+  expect(send).toHaveBeenCalledOnce()
+  expect(JSON.parse(send.mock.calls[0][1].body)).toEqual({
+    event: "supplier_search", supplier_id: 44, brand: custom.brand, query: "靓雅",
+  })
+  expect(navigation.replace).toHaveBeenCalledWith("/suppliers/44/ledger", { scroll: false })
+})
+
+test("supplier search recovers from directory errors and reuses an open target without duplicating tabs", async () => {
+  const next = { ...supplier, id: 43, name: "温州多样（靓雅一族）" }
+  const other = { ...supplier, id: 44, name: "第三供应商" }
+  remember("workspace:manual-tabs", ["/suppliers", ...[42, 43, 44].map((id) => `/suppliers/${id}/ledger`)])
+  remember("workspace:supplier-ledger-tabs:v1", [supplier, next, other].map(({ id, name }) => ({
+    id, name, query: defaultLedgerQuery(),
+  })))
+  api.listSuppliers.mockRejectedValueOnce(new Error("读取失败")).mockResolvedValue({ items: [supplier, next, other] })
+  api.getSupplier.mockImplementation(async (id) => ({ item: id === 43 ? next : supplier }))
+  navigation.pathname = "/suppliers/42/ledger"
+  const user = userEvent.setup()
+  const view = render(fixture(true))
+  await user.click(await screen.findByRole("button", { name: /切换供应商/ }))
+  await user.click(await screen.findByRole("button", { name: "重试" }))
+  await user.click(await within(screen.getByRole("listbox")).findByRole("option", { selected: true }))
+  expect(navigation.replace).not.toHaveBeenCalled()
+  await user.click(screen.getByRole("button", { name: /切换供应商/ }))
+  const search = screen.getByRole("combobox", { name: "搜索供应商" })
+  await user.type(search, "不存在")
+  expect(screen.getByText("没有匹配的供应商")).toBeInTheDocument()
+  await user.clear(search)
+  await user.type(search, "靓雅")
+  await user.click(screen.getByRole("option", { name: /温州多样/ }))
+  navigation.pathname = "/suppliers/43/ledger"
+  view.rerender(fixture(true, 43))
+  await screen.findByRole("button", { name: /切换供应商.*温州多样/ })
+  expect(screen.getAllByRole("link", { name: /· 应付款/ })).toHaveLength(2)
+  expect(screen.getByRole("link", { name: "第三供应商 · 应付款" })).toBeInTheDocument()
+  expect(JSON.parse(window.sessionStorage.getItem("hede:session-query:v1:1:workspace:manual-tabs")!))
+    .toEqual(["/suppliers", "/suppliers/43/ledger", "/suppliers/44/ledger"])
+})
+
+test("the switcher respects supplier brand access and closing it leaves the current ledger intact", async ({ onTestFinished }) => {
+  const original = auth.user
+  const limitedUser = {
+    ...original,
+    role_code: "staff",
+    page_access: { "/suppliers:brand:eblan": "allow" },
+  }
+  auth.user = limitedUser
+  onTestFinished(() => { auth.user = original })
+  api.listSupplierBrands.mockResolvedValue({
+    items: [{ code: "eblan", name: "伊伴男鞋" }, { code: "smiley", name: "笑脸" }],
+  })
+  api.listSuppliers.mockResolvedValue({
+    items: [supplier, { ...supplier, id: 45, brand: "smiley", name: "不可见供应商" }],
+  })
+  const user = userEvent.setup()
+  render(fixture(true))
+  await user.click(await screen.findByRole("button", { name: /切换供应商/ }))
+  const brand = await screen.findByRole("combobox", { name: "供应商品牌" })
+  expect(within(brand).getByRole("option")).toHaveTextContent("伊伴男鞋")
+  expect(within(screen.getByRole("listbox")).getByRole("option")).toHaveTextContent(supplier.name)
+  expect(screen.queryByText("笑脸")).not.toBeInTheDocument()
+  expect(screen.queryByText("不可见供应商")).not.toBeInTheDocument()
+  await user.keyboard("{Escape}")
+  expect(screen.queryByRole("listbox")).not.toBeInTheDocument()
+  expect(navigation.replace).not.toHaveBeenCalled()
+  expect(screen.getByText("小额进货")).toBeInTheDocument()
+})
+
 test("closing ledger tabs preserves other suppliers and returns to the supplier list", async () => {
   remember("workspace:manual-tabs", [
     "/suppliers",
@@ -395,6 +548,7 @@ test("the customer ledger dialog keeps its existing export entry and finance res
   )
   const dialog = screen.getByRole("dialog")
   await within(dialog).findByText("小额进货")
+  expect(within(dialog).queryByRole("button", { name: /切换供应商/ })).not.toBeInTheDocument()
   await user.click(within(dialog).getByRole("button", { name: "导出 Excel" }))
   expect(api.downloadGeneralCustomerLedger).toHaveBeenCalledWith(
     expect.objectContaining({ name: "测试客户" }),

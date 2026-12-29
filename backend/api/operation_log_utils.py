@@ -271,7 +271,7 @@ def write_operation_log(
     repository = getattr(request.app.state, "operation_log_repository", None)
     if repository is None:
         return
-    repository.create_log(
+    saved = repository.create_log(
         module=module,
         action=action,
         entity_type=entity_type,
@@ -283,3 +283,6 @@ def write_operation_log(
         after_data=after_data,
         user=actor_from_request(request),
     )
+    ids = getattr(getattr(request, "state", None), "audit_log_ids", None)
+    if isinstance(ids, list) and len(ids) < 64 and isinstance(saved, Mapping) and isinstance(saved.get("id"), int):
+        ids.append(saved["id"])

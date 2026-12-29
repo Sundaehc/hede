@@ -75,10 +75,11 @@ class _TokenBucketLimiter:
 
 
 def _valid_ip(value: str | None) -> str | None:
-    if not value:
+    if not value or "%" in value:
         return None
     try:
-        return str(ip_address(value.strip()))
+        address = ip_address(value.strip())
+        return str(getattr(address, "ipv4_mapped", None) or address)
     except ValueError:
         return None
 
@@ -86,16 +87,24 @@ def _valid_ip(value: str | None) -> str | None:
 def _client_ip(request: Request, trusted_proxy_ips: frozenset[str]) -> str:
     peer_ip = _valid_ip(request.client.host if request.client else None)
     if peer_ip in trusted_proxy_ips:
-        # Only trust forwarding headers from explicitly configured proxy peers.
-        forwarded_for = request.headers.get("x-forwarded-for", "")
-        for candidate in forwarded_for.split(","):
-            forwarded_ip = _valid_ip(candidate)
-            if forwarded_ip:
-                return forwarded_ip
+        # Walk from the nearest proxy, stopping at the first untrusted hop.
+        forwarded_for = request.headers.getlist("x-forwarded-for")
+        if forwarded_for:
+            for candidate in reversed(",".join(forwarded_for).split(",")):
+                forwarded_ip = _valid_ip(candidate)
+                if not forwarded_ip:
+                    return peer_ip
+                if forwarded_ip not in trusted_proxy_ips:
+                    return forwarded_ip
+            return peer_ip
         real_ip = _valid_ip(request.headers.get("x-real-ip"))
         if real_ip:
             return real_ip
     return peer_ip or "unknown"
+
+
+def request_client_ip(request: Request) -> str | None:
+    return getattr(request.state, "client_ip", None) or _valid_ip(request.client.host if request.client else None)
 
 
 class RequestRateLimitMiddleware(BaseHTTPMiddleware):
@@ -126,10 +135,11 @@ class RequestRateLimitMiddleware(BaseHTTPMiddleware):
         )
 
     async def dispatch(self, request: Request, call_next) -> Response:
+        client_ip = _client_ip(request, self.trusted_proxy_ips)
+        request.state.client_ip = None if client_ip == "unknown" else client_ip
         if not self.enabled or request.method == "OPTIONS":
             return await call_next(request)
 
-        client_ip = _client_ip(request, self.trusted_proxy_ips)
         allowed, remaining, retry_after = self.limiter.check(client_ip)
         headers = {
             "X-RateLimit-Limit": str(self.requests),

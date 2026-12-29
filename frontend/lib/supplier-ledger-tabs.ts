@@ -103,6 +103,24 @@ export function useSupplierLedgerTabs() {
     },
     [setSaved, setPaths]
   )
+  const switchLedger = useCallback(
+    (fromId: number, supplier: { id: number; name: string }) => {
+      const { id, name } = supplier
+      if (id === fromId || !Number.isSafeInteger(id) || id <= 0) return
+      // Reuse the current slot and its query, even if the destination was open.
+      setSaved((current) =>
+        normalizeTabs(current)
+          .filter((tab) => tab.id !== id)
+          .map((tab) => (tab.id === fromId ? { ...tab, id, name } : tab))
+      )
+      const from = supplierLedgerPath(fromId)
+      const to = supplierLedgerPath(id)
+      setPaths((current) =>
+        current.filter((path) => path !== to).map((path) => (path === from ? to : path))
+      )
+    },
+    [setSaved, setPaths]
+  )
   const updateLedger = useCallback(
     (
       id: number,
@@ -125,5 +143,5 @@ export function useSupplierLedgerTabs() {
   const forgetLedgers = useCallback((paths: ReadonlySet<string>) => {
     setSaved((current) => normalizeTabs(current).filter((tab) => !paths.has(supplierLedgerPath(tab.id))))
   }, [setSaved])
-  return { tabs, openLedger, updateLedger, forgetLedgers }
+  return { tabs, openLedger, switchLedger, updateLedger, forgetLedgers }
 }

@@ -7495,6 +7495,10 @@ def query_inventory_details(
     unit_price_values: Annotated[str | None, Body()] = None,
     product_code: Annotated[str | None, Body()] = None,
 ):
+    request.state.audit_detail_filters = {
+        "page": page, "page_size": page_size, "product_code": product_code,
+        "product_code_values": product_code_values[:8], "product_code_count": len(product_code_values),
+    }
     return _list_inventory_details(
         request, record_id, page=page, page_size=page_size,
         unit_price_values=unit_price_values, product_code=product_code, product_code_values=product_code_values,

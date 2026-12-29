@@ -24,6 +24,7 @@ import {
   Layers3,
   SlidersHorizontal,
   Settings2,
+  ShieldCheck,
 } from "lucide-react"
 
 import { hasProductGoodsDepartmentAccess } from "@/lib/product-goods-access"
@@ -212,8 +213,12 @@ export const NAV_ITEMS = [
   },
 ]
 
+export function canViewAccessLogs(user: { role_code: string; status?: string } | null) {
+  return user?.role_code === "super_admin" && user.status === "active"
+}
+
 export function getVisibleNavigation(
-  user: Pick<AuthUser, "role_code" | "department_code" | "page_access"> | null,
+  user: (Pick<AuthUser, "role_code" | "department_code" | "page_access"> & { status?: string }) | null,
   hasPermission: (permission: string) => boolean
 ) {
   const canAccessProductGoods = hasProductGoodsDepartmentAccess(user)
@@ -259,13 +264,21 @@ export function getVisibleNavigation(
             "/general-customer-shops",
             "/account-subjects",
           ].includes(item.href))
-    }).flatMap((item) => item.href === "/stock-alerts/replenishment"
-      ? [item, { ...item, href: "/stock-alerts/brand-rules", label: "规则管理", icon: SlidersHorizontal }]
-      : [item]),
+    }).flatMap((item) => {
+      if (item.href === "/stock-alerts/replenishment")
+        return [item, { ...item, href: "/stock-alerts/brand-rules", label: "规则管理", icon: SlidersHorizontal }]
+      // This page is role-restricted and must not enter the configurable permission catalog.
+      if (item.href === "/admin" && canViewAccessLogs(user))
+        return [item, { ...item, href: "/access-logs", label: "访问审计日志", icon: ShieldCheck }]
+      return [item]
+    }),
   })).filter((group) => group.items.length > 0)
 }
 
 export function isPageAccessDenied(user: AuthUser, pathname: string) {
+  if (pathname === "/access-logs" || pathname.startsWith("/access-logs/")) {
+    return !canViewAccessLogs(user) || !user.permissions?.some(p => p === "*" || p === "system.admin")
+  }
   if (user.role_code === "super_admin") return false
   // Both screens share one page permission and the existing rules feature.
   if (pathname === "/stock-alerts/brand-rules") {

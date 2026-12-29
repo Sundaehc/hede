@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect } from "react"
+import { useEffect, useRef } from "react"
 import { usePathname, useRouter } from "next/navigation"
 
 import { SidebarNav } from "@/components/sidebar-nav"
@@ -11,6 +11,7 @@ import { SessionQueryProvider } from "@/lib/session-query-state"
 import { SessionScrollRestoration } from "@/lib/session-scroll-restoration"
 import { SessionPageStateBoundary } from "@/lib/session-page-state"
 import { getDefaultPage, isPageAccessDenied } from "@/lib/navigation"
+import { reportActivity } from "@/lib/access-audit"
 
 
 const AUTH_PATHS = new Set(["/login"])
@@ -22,6 +23,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { loading, user } = useAuth()
   const isAuthPage = AUTH_PATHS.has(pathname)
   const pageDenied = user ? isPageAccessDenied(user, pathname) : false
+  const viewed = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (loading) return
+    if (!user || isAuthPage || user.feishu_binding || pageDenied || ["/", "/jinbankuai", "/stock-alerts"].includes(pathname)) {
+      viewed.current = null
+      return
+    }
+    const key = `${user.id}:${pathname}`
+    if (viewed.current === key) return
+    viewed.current = key
+    void reportActivity({ event: "page_view", page_path: pathname })
+  }, [isAuthPage, loading, pageDenied, pathname, user])
 
   useEffect(() => {
     document.body.style.pointerEvents = ""

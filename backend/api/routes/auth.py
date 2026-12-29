@@ -4,10 +4,11 @@ import logging
 import re
 
 from collections.abc import Mapping
+from datetime import date
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -23,6 +24,7 @@ from api.operation_log_utils import (
     write_operation_log,
 )
 from api.page_access import ACCESS_LABELS, FEATURE_LABELS, PURCHASE_DOCUMENT_TYPE, feature_access, page_access, require_feature
+from api.request_rate_limit import request_client_ip
 from domain.access_policy import BRAND_PAGES, PAGE_LABELS
 from domain.color_barcode_schema import color_brand_catalog
 from storage.auth_repository import SESSION_COOKIE_NAME, SESSION_MAX_AGE_SECONDS
@@ -68,7 +70,7 @@ PageTabPath = Literal[
     "/purchase-orders", "/purchase-order-details", "/inventory", "/inventory-purchase-details", "/inventory-sales-details", "/suppliers",
     "/supplier-brands", "/warehouses", "/general-customer-shops", "/account-subjects",
     "/size-groups", "/color-barcodes", "/auxiliary-attributes", "/product-tags",
-    "/admin", "/scheduled-tasks", "/admin/mcp-tokens",
+    "/admin", "/scheduled-tasks", "/admin/mcp-tokens", "/access-logs",
     "/stock-alerts/overview", "/stock-alerts/seasonal-analysis",
     "/stock-alerts/new-products", "/stock-alerts/slow-sales", "/stock-alerts/replenishment", "/stock-alerts/brand-rules", "/stock-alerts/tasks",
     "/jinbankuai/styles", "/jinbankuai/tasks", "/jinbankuai/buyer-submissions", "/jinbankuai/picking",
@@ -100,6 +102,34 @@ class LoginRequest(BaseModel):
 
     username: str
     password: str = Field(repr=False)
+
+
+class PageView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    event: Literal["page_view"]
+    page_path: str = Field(max_length=160)
+
+    @field_validator("page_path")
+    @classmethod
+    def known_page(cls, path: str) -> str:
+        if path in PAGE_LABELS or path in {
+            "/admin/mcp-tokens", "/access-logs", "/stock-alerts/brand-rules", "/jinbankuai/stocking-requests/new",
+            "/jinbankuai/stocking-requests/view", "/jinbankuai/purchase-requests/view",
+        }:
+            return path
+        if re.fullmatch(r"/(?:purchase-orders/[1-9][0-9]{0,15}|suppliers/[1-9][0-9]{0,15}/ledger|jinbankuai/styles/[\w.-]{1,80})", path):
+            return path
+        raise ValueError("无效页面")
+
+
+class SupplierSearch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    event: Literal["supplier_search"]
+    supplier_id: int = Field(strict=True, gt=0, le=2**53 - 1)
+    brand: str = Field(max_length=80)
+    query: str = Field(max_length=128)
 
 
 class AdminUserUpdateRequest(BaseModel):
@@ -275,17 +305,19 @@ def set_session_cookie(response: Response, token: str, *, secure: bool) -> None:
 @router.post("/login")
 def login(request: Request, response: Response, body: LoginRequest):
     repository = request.app.state.auth_repository
+    request.state.audit_login_name = body.username.strip()
     user = repository.authenticate(body.username.strip(), body.password.strip())
     if user is None:
         raise HTTPException(status_code=401, detail="用户名或密码错误")
 
     session = repository.create_session(
-        int(user["id"]), ip_address=request.client.host if request.client else None,
+        int(user["id"]), ip_address=request_client_ip(request),
         user_agent=request.headers.get("user-agent"),
     )
     if session is None:
         raise HTTPException(status_code=401, detail="账号已停用")
     token, _expires_at = session
+    request.state.audit_actor = user
     set_session_cookie(response, token, secure=session_cookie_is_secure(request))
     return {"user": current_user_profile(request, user), "message": "登录成功"}
 
@@ -315,6 +347,15 @@ def me(request: Request):
     if user is None:
         raise HTTPException(status_code=401, detail="未登录")
     return {"user": current_user_profile(request, user)}
+
+
+@router.post("/me/activity", status_code=204, include_in_schema=False)
+def report_activity(request: Request, body: Annotated[PageView | SupplierSearch, Body(discriminator="event")]):
+    if not getattr(request.state, "current_user", None):
+        raise HTTPException(401, "未登录")
+    # Only the typed UI event comes from the client. Never accept an actor or IP here.
+    request.state.audit_activity = body.model_dump()
+    return Response(status_code=204)
 
 
 @router.get("/options")
@@ -368,6 +409,8 @@ def pin_my_page_tab(request: Request, body: PageTabRequest):
     user = get_current_user_from_request(request)
     if user is None:
         raise HTTPException(status_code=401, detail="未登录")
+    if body.page_path == "/access-logs":
+        _require_access_log_admin(user)
     if body.page_path.startswith(PURCHASE_TAB_PREFIX):
         if not _can_view_purchase_tabs(user):
             raise HTTPException(403, "没有采购单的访问权限")
@@ -386,6 +429,37 @@ def unpin_my_page_tab(request: Request, body: PageTabRequest):
         raise HTTPException(status_code=401, detail="未登录")
     paths = request.app.state.auth_repository.unpin_page_tab(int(user["id"]), body.page_path)
     return _page_tabs_response(request, user, paths)
+
+
+def _require_access_log_admin(user: dict[str, object]) -> None:
+    if (user.get("role_code") != "super_admin" or user.get("status") != "active"
+            or not user_has_permission(user, "system.admin")):
+        raise HTTPException(403, "仅超级管理员可以查看访问审计日志")
+
+
+@router.get("/admin/access-logs", include_in_schema=False)
+def admin_access_logs(
+    request: Request,
+    query: str = Query("", max_length=128),
+    event_type: Literal["login", "logout", "feishu_start", "feishu_login", "feishu_bind",
+                        "page_view", "view", "search", "supplier_search", "write", "export"] | None = None,
+    outcome: Literal["success", "failed", "denied", "rate_limited", "skipped"] | None = None,
+    date_start: date | None = None,
+    date_end: date | None = None,
+    page: int = Query(1, ge=1, le=10_000_000),
+    page_size: int = Query(50, ge=1, le=100),
+    snapshot_id: int | None = Query(None, ge=0, le=2**63 - 1),
+):
+    user = require_permission(request, "system.admin")
+    _require_access_log_admin(user)
+    if date_start and date_end and date_start > date_end:
+        raise HTTPException(400, "开始日期不能晚于结束日期")
+    if (date_start and date_start.year < 1970) or "\x00" in query:
+        raise HTTPException(400, "日期或搜索内容无效")
+    return request.app.state.operation_log_repository.list_access_logs(
+        query=query.strip(), event_type=event_type, outcome=outcome, date_start=date_start,
+        date_end=date_end, page=page, page_size=page_size, snapshot_id=snapshot_id,
+    )
 
 
 @router.get("/admin/users")

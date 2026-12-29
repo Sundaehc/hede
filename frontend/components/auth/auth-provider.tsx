@@ -28,25 +28,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true)
   const refreshTokenRef = useRef(0)
 
-  const refresh = useCallback(async () => {
-    const refreshToken = refreshTokenRef.current + 1
-    refreshTokenRef.current = refreshToken
-    setLoading(true)
-    try {
-      const response = await getCurrentUser()
-      if (refreshTokenRef.current === refreshToken) {
-        setUser(response.user)
-      }
-    } catch {
-      if (refreshTokenRef.current === refreshToken) {
-        setUser(null)
-      }
-    } finally {
-      if (refreshTokenRef.current === refreshToken) {
-        setLoading(false)
-      }
-    }
+  const loadUser = useCallback(() => {
+    const generation = ++refreshTokenRef.current
+    return getCurrentUser().catch(() => null).then((response) => {
+      if (refreshTokenRef.current !== generation) return
+      setUser(response?.user ?? null)
+      setLoading(false)
+    })
   }, [])
+
+  const refresh = useCallback(() => {
+    setLoading(true)
+    return loadUser()
+  }, [loadUser])
 
   const setAuthenticatedUser = useCallback((nextUser: AuthUser | null) => {
     if (!nextUser) {
@@ -60,8 +54,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   useEffect(() => {
-    void refresh()
-  }, [refresh])
+    void loadUser()
+  }, [loadUser])
 
   const userId = user?.id
   useEffect(() => {
@@ -79,8 +73,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (!controller.signal.aborted && refreshTokenRef.current === generation) {
           setUser((current) => {
             if (!current || current.id !== nextUser.id) return current
-            const currentAccess = [current.role_code, current.department_code, current.permissions, current.page_access, current.feishu_binding, current.feishu_bound, current.avatar_url]
-            const nextAccess = [nextUser.role_code, nextUser.department_code, nextUser.permissions, nextUser.page_access, nextUser.feishu_binding, nextUser.feishu_bound, nextUser.avatar_url]
+            const currentAccess = [current.status, current.role_code, current.department_code, current.permissions, current.page_access, current.feishu_binding, current.feishu_bound, current.avatar_url]
+            const nextAccess = [nextUser.status, nextUser.role_code, nextUser.department_code, nextUser.permissions, nextUser.page_access, nextUser.feishu_binding, nextUser.feishu_bound, nextUser.avatar_url]
             return JSON.stringify(currentAccess) === JSON.stringify(nextAccess) ? current : nextUser
           })
         }

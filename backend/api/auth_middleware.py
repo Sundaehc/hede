@@ -146,6 +146,8 @@ async def auth_middleware(request: Request, call_next):
             return await call_next(request)
         return JSONResponse({"detail": "未登录"}, status_code=401)
 
+    # Keep the authenticated identity even for a subsequent permission denial.
+    request.state.audit_actor = user
     if requires_feishu_binding(user) and (request.method, path) not in {("GET", "/auth/me"), ("POST", "/auth/logout")}:
         return JSONResponse(
             {"detail": "请先绑定飞书后再使用中台功能", "code": "feishu_binding_required"},

@@ -31,7 +31,33 @@ beforeEach(() => {
   auth.user = { id: 1 }
 })
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+test("reports each visible page once including cached returns, without sending identity or query strings", () => {
+  const send = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+  vi.stubGlobal("fetch", send)
+  const renderPage = () => <AppShell><p>工作台</p></AppShell>
+  const view = render(renderPage())
+  view.rerender(renderPage())
+  navigation.pathname = "/suppliers/31/ledger"
+  view.rerender(renderPage())
+  navigation.pathname = "/inventory"
+  view.rerender(renderPage())
+  auth.user = { id: 1, page_access: { "/purchase-orders": "deny" } }
+  navigation.pathname = "/purchase-orders/41"
+  view.rerender(renderPage())
+  navigation.pathname = "/login"
+  auth.user = null
+  view.rerender(renderPage())
+  expect(send.mock.calls.map(([url, init]) => [url, JSON.parse(init.body)])).toEqual(
+    ["/inventory", "/suppliers/31/ledger", "/inventory"].map(page_path =>
+      ["/api/auth/me/activity", { event: "page_view", page_path }]
+    )
+  )
+})
 
 test("applies scroll restoration to every authenticated page using its route and user", () => {
   const view = render(<AppShell><p>单据列表</p></AppShell>)

@@ -1,6 +1,6 @@
 "use client"
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react"
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react"
 import { ArrowLeft, Download, RefreshCw, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { EU_TO_MILLIMETER_SIZE, MILLIMETER_TO_EU_SIZE } from "@/lib/purchase-size"
@@ -29,6 +29,7 @@ type CounterpartyLedgerDialogProps = {
   open: boolean
   counterpartyType: "supplier" | "customer"
   name: string
+  nameControl?: ReactNode
   onOpenChange: (open: boolean) => void
   presentation?: "dialog" | "page"
   queryState?: LedgerQueryState
@@ -72,7 +73,7 @@ function getDetailSizeQuantity(values: Record<string, string> | null | undefined
   return millimeterSize ? values[millimeterSize] || "" : ""
 }
 
-export function CounterpartyLedgerDialog({ open, counterpartyType, name, onOpenChange, presentation = "dialog", queryState, onQueryChange }: CounterpartyLedgerDialogProps) {
+export function CounterpartyLedgerDialog({ open, counterpartyType, name, nameControl, onOpenChange, presentation = "dialog", queryState, onQueryChange }: CounterpartyLedgerDialogProps) {
   const { user, hasPermission } = useAuth()
   const [localQuery, setLocalQuery] = useState(defaultLedgerQuery)
   const query = queryState ?? localQuery
@@ -246,11 +247,12 @@ export function CounterpartyLedgerDialog({ open, counterpartyType, name, onOpenC
     <>
         <DialogHeader>
           <div className="flex items-center justify-between gap-3">
-            <div>
+            <div className="min-w-0">
               <Heading className={presentation === "page" ? "page-title" : undefined}>{title}</Heading>
-              <p className="mt-1 text-sm text-muted-foreground">
-                {unitLabel} <span className="font-medium text-foreground">{name || "-"}</span>
-              </p>
+              <div className="mt-1 flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
+                <span className="shrink-0">{unitLabel}</span>
+                {nameControl ?? <span className="font-medium text-foreground">{name || "-"}</span>}
+              </div>
             </div>
             <Button
               type="button"
@@ -261,7 +263,7 @@ export function CounterpartyLedgerDialog({ open, counterpartyType, name, onOpenC
               aria-label={presentation === "page" ? "返回供应商管理" : "关闭明细账本"}
               title={presentation === "page" ? "返回供应商管理" : "关闭"}
             >
-              {presentation === "page" ? <><ArrowLeft className="h-4 w-4" /><span>返回供应商管理</span></> : <X className="h-4 w-4" />}
+              {presentation === "page" ? <><ArrowLeft className="h-4 w-4" /><span className="hidden sm:inline">返回供应商管理</span></> : <X className="h-4 w-4" />}
             </Button>
           </div>
         </DialogHeader>

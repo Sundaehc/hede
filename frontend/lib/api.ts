@@ -376,6 +376,49 @@ export function getAuthOptions() {
   }>("/auth/options")
 }
 
+export type AccessLogItem = {
+  id: number
+  created_at: string
+  event_type: string
+  outcome: string
+  user_id: number | null
+  username: string | null
+  display_name: string | null
+  department_code: string | null
+  role_code: string | null
+  client_ip: string | null
+  method: string
+  route: string
+  status_code: number
+  duration_ms: number
+  details: Record<string, unknown>
+}
+
+export type AccessLogPage = {
+  items: AccessLogItem[]
+  total: number
+  page: number
+  page_size: number
+  snapshot_id: number
+}
+
+export function listAccessLogs(params: {
+  query: string
+  event_type: string
+  outcome: string
+  date_start: string
+  date_end: string
+  page: number
+  page_size: number
+  snapshot_id?: number
+}, signal: AbortSignal) {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== "") search.set(key, String(value))
+  }
+  return request<AccessLogPage>(`/auth/admin/access-logs?${search}`, { signal, cache: "no-store" })
+}
+
 export function listAdminUsers(params: {
   page: number
   pageSize: number

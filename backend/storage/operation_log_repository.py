@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 
 import orjson
 from sqlalchemy import Text, and_, cast, create_engine, func, insert, or_, select, text, true
 
 from domain.auth_schema import AUTH_USER_TABLE
-from domain.operation_log_schema import OPERATION_LOG_TABLE
+from domain.operation_log_schema import ACCESS_AUDIT_TABLE, OPERATION_LOG_TABLE
 from storage.inventory_log_documents import inventory_log_document_filter
 
 
@@ -51,6 +51,7 @@ class OperationLogRepository:
 
     def create_tables(self) -> None:
         OPERATION_LOG_TABLE.create(self.engine, checkfirst=True)
+        ACCESS_AUDIT_TABLE.create(self.engine, checkfirst=True)
         with self.engine.begin() as connection:
             connection.execute(text("ALTER TABLE operation_logs ADD COLUMN IF NOT EXISTS role_code TEXT"))
             connection.execute(text("""
@@ -59,6 +60,50 @@ class OperationLogRepository:
                 WHERE module = 'supplier'
                   AND entity_type = 'supplier_brand'
             """))
+
+    def record_access(self, event: dict[str, object]) -> None:
+        with self.engine.begin() as connection:
+            connection.execute(insert(ACCESS_AUDIT_TABLE), event)
+
+    def list_access_logs(
+        self, *, query: str, event_type: str | None, outcome: str | None,
+        date_start: date | None, date_end: date | None,
+        page: int, page_size: int, snapshot_id: int | None,
+    ) -> dict[str, object]:
+        logs = ACCESS_AUDIT_TABLE
+        columns = logs.c
+        beijing = timezone(timedelta(hours=8))
+        conditions = []
+        if date_start:
+            start = datetime.combine(date_start, time.min, tzinfo=beijing).astimezone(timezone.utc)
+            conditions.append(columns.created_at >= start)
+        if date_end:
+            end = datetime.combine(date_end, time.max, tzinfo=beijing).astimezone(timezone.utc)
+            conditions.append(columns.created_at <= end)
+        if event_type:
+            conditions.append(columns.event_type == event_type)
+        if outcome:
+            conditions.append(columns.outcome == outcome)
+        if query:
+            conditions.append(or_(*(column.icontains(query, autoescape=True) for column in (
+                columns.username, columns.display_name, columns.client_ip,
+                columns.route, cast(columns.details, Text),
+            ))))
+        with self.engine.connect() as connection:
+            # Reading this list is itself audited. Freeze the upper bound across pages.
+            if snapshot_id is None:
+                snapshot_id = connection.scalar(select(func.max(columns.id))) or 0
+            conditions.append(columns.id <= snapshot_id)
+            total = connection.scalar(select(func.count()).select_from(logs).where(*conditions)) or 0
+            rows = connection.execute(
+                select(logs).where(*conditions).order_by(columns.created_at.desc(), columns.id.desc())
+                .offset((page - 1) * page_size).limit(page_size)
+            ).mappings()
+            items = [dict(row) for row in rows]
+        for item in items:
+            if item["created_at"].tzinfo is None:
+                item["created_at"] = item["created_at"].replace(tzinfo=timezone.utc)
+        return {"items": items, "total": total, "page": page, "page_size": page_size, "snapshot_id": snapshot_id}
 
     def create_log(
         self,

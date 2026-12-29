@@ -6,8 +6,9 @@ import { useRouter } from "next/navigation"
 import { useAuth } from "@/components/auth/auth-provider"
 import { canUseFeature } from "@/lib/feature-access"
 import { CounterpartyLedgerDialog } from "@/components/inventory-admin/counterparty-ledger-dialog"
+import { SupplierLedgerSwitcher } from "./supplier-ledger-switcher"
 import { getSupplier, type SupplierItem } from "@/lib/api"
-import { SUPPLIER_LEDGER_CACHE_TTL, useSupplierLedgerTabs } from "@/lib/supplier-ledger-tabs"
+import { supplierLedgerPath, SUPPLIER_LEDGER_CACHE_TTL, useSupplierLedgerTabs } from "@/lib/supplier-ledger-tabs"
 import { getBusinessDataChangeToken } from "@/lib/business-data-sync"
 import { loadStockModuleQuery, readStockModuleQuery } from "@/lib/stock-module-cache"
 
@@ -15,7 +16,7 @@ export function SupplierLedgerPage({ id }: { id: number }) {
   const router = useRouter()
   const { user, hasPermission } = useAuth()
   const canView = canUseFeature(user, "/suppliers", "ledger", hasPermission("inventory.view") || user?.page_access?.["/suppliers"] === "allow")
-  const { tabs, openLedger, updateLedger } = useSupplierLedgerTabs()
+  const { tabs, openLedger, switchLedger, updateLedger } = useSupplierLedgerTabs()
   const tab = tabs.find((entry) => entry.id === id)
   const registeredId = useRef<number | null>(null)
   const [retry, setRetry] = useState(0)
@@ -103,6 +104,15 @@ export function SupplierLedgerPage({ id }: { id: number }) {
       open
       counterpartyType="supplier"
       name={supplier.name}
+      nameControl={
+        <SupplierLedgerSwitcher
+          supplier={supplier}
+          onSelect={(next) => {
+            switchLedger(id, next)
+            router.replace(supplierLedgerPath(next.id), { scroll: false })
+          }}
+        />
+      }
       presentation="page"
       queryState={tab.query}
       onQueryChange={(action) =>

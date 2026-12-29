@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from api.feishu_client import FeishuAPIError as FeishuOAuthError, feishu_request as _feishu_request
 from api.feishu_config import FeishuConfig, feishu_config
 from api.operation_log_utils import write_operation_log
+from api.request_rate_limit import request_client_ip
 from api.page_access import page_access, require_feature
 from api.routes.auth import (
     AuthRoute, can_bind_feishu, get_current_user_from_request, require_permission, requires_feishu_binding,
@@ -89,6 +90,7 @@ def status(request: Request):
 
 @router.post("/start")
 def start(request: Request, response: Response, body: FeishuStart):
+    request.state.audit_feishu_mode = body.mode
     config = _config(request)
     if config is None:
         raise HTTPException(503, "飞书登录尚未配置")
@@ -96,6 +98,7 @@ def start(request: Request, response: Response, body: FeishuStart):
         raise HTTPException(403, "请从已配置的中台网址使用飞书登录")
     repo = request.app.state.auth_repository
     user = get_current_user_from_request(request)
+    request.state.audit_actor = user
     session = request.cookies.get(SESSION_COOKIE_NAME)
     user_id = None
     if body.mode == "bind":
@@ -134,13 +137,19 @@ def callback(request: Request, state: str = "", code: str = "", error: str = "")
     secret = request.cookies.get(OAUTH_COOKIE)
     attempt = repo.take_feishu_attempt(state, secret, config.app_id) if secret and 1 <= len(state) <= 128 else None
     if attempt is None:
+        request.state.audit_feishu_result = "expired"
         path = "/account-settings" if get_current_user_from_request(request) else "/login"
         return RedirectResponse(f"{config.origin}{path}?feishu=expired", status_code=303, headers=OAUTH_REDIRECT_HEADERS)
 
     binding = attempt["mode"] == "bind"
+    request.state.audit_feishu_mode = "bind" if binding else "login"
+    # Redirects can indicate a failed authorization. Mark success only after the actual operation.
+    request.state.audit_feishu_result = "failed"
     path = "/account-settings" if binding else "/login"
 
     def redirect(result: str = "", *, destination: str = path):
+        if result:
+            request.state.audit_feishu_result = result
         query = f"?feishu={result}" if result else ""
         response = RedirectResponse(f"{config.origin}{destination}{query}", status_code=303, headers=OAUTH_REDIRECT_HEADERS)
         response.delete_cookie(OAUTH_COOKIE, path="/api/auth/feishu", httponly=True,
@@ -151,12 +160,14 @@ def callback(request: Request, state: str = "", code: str = "", error: str = "")
         return redirect("cancelled")
     session = request.cookies.get(SESSION_COOKIE_NAME)
     current = get_current_user_from_request(request)
+    request.state.audit_actor = current
     if binding and (not current or not session or current["id"] != attempt["user_id"]
                     or hash_session_token(session) != attempt["session_hash"]):
         return redirect("expired", destination="/account-settings" if current else "/login")
     if binding and not can_bind_feishu(current):
         return redirect("forbidden")
     if not binding and current:
+        request.state.audit_feishu_result = "already_signed_in"
         return redirect("", destination="/products")
     try:
         open_id, tenant, avatar_url = _feishu_user(config, code)
@@ -168,16 +179,22 @@ def callback(request: Request, state: str = "", code: str = "", error: str = "")
         if not repo.bind_feishu(config.app_id, tenant, open_id, current["id"], session, avatar_url=avatar_url):
             return redirect("conflict")
         request.state.current_user = current
+        request.state.audit_feishu_result = "bound"
         _log_binding_change(request, current["id"], "绑定飞书账号")
         if page_access(current, "/account-settings") == "deny":
             return redirect(destination="/products")
         return redirect("bound")
 
     session = repo.create_feishu_session(config.app_id, tenant, open_id,
-        ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent"),
+        ip_address=request_client_ip(request), user_agent=request.headers.get("user-agent"),
         avatar_url=avatar_url)
     if not session:
         return redirect("unavailable")
+    request.state.audit_feishu_result = "signed_in"
+    try:
+        request.state.audit_actor = repo.get_user_by_session(session[0])
+    except Exception:
+        logger.warning("Could not resolve Feishu audit identity")
     response = redirect(destination="/products")
     set_session_cookie(response, session[0], secure=config.secure)
     return response

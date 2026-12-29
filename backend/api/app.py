@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
+from api.access_audit import AccessAuditMiddleware
 from api.auth_middleware import auth_middleware
 from api.feishu_offboarding_check import FeishuOffboardingCheck
 from api.inventory_import_tasks import configure_inventory_import_tasks
@@ -324,5 +325,6 @@ def create_app(*, settings, repository=None, image_matchers=None, inventory_repo
     app.include_router(product_tags_router)
     app.include_router(scheduled_tasks_router)
     install_jinbankuai(app)
+    app.add_middleware(AccessAuditMiddleware)
     _add_public_docs_routes(app)
     return app
