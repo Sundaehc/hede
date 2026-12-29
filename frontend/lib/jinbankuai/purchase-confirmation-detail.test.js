@@ -51,6 +51,14 @@ test("运营详情按原申请与原行号取款号、配码和附加字段，�
   assert.deepEqual(Object.fromEntries(calls[0].searchParams), { applicant_open_id: applicant, submitted_at: submittedAt })
 })
 
+for (const [label, id] of [["缺失", undefined], ["错误", "00000000-0000-4000-8000-000000000002"]]) {
+  test(`运营申请编号已知时拒绝编号${label}的详情，即使人员、时间及原行相同`, async () => {
+    const line = selected("stocking_request")
+    mockRead(() => ({ ...sourceInfo, request_id: id, lines: [{ ...item, status: line.status }] }))
+    await assert.rejects(api.getPurchaseConfirmationDetail(line, signal()), { name: "ApiError" })
+  })
+}
+
 test("商品新增详情按需求号及原行号取回，保留字段顺序、零值与空值", async () => {
   const original = { ...selected("manual"), ...sizeDetails }
   const calls = mockRead(() => original)
@@ -58,6 +66,46 @@ test("商品新增详情按需求号及原行号取回，保留字段顺序、�
   assert.equal(calls.length, 1)
   assert.equal(calls[0].pathname, "/api/jinbankuai/purchase-requests/detail")
   assert.deepEqual(Object.fromEntries(calls[0].searchParams), { request_id: requestId, line_no: "2" })
+})
+
+const actionable = { ...selected("manual"), revision: 2, can_confirm: true }
+for (const [label, change] of [
+  ["权限已撤回", { can_confirm: false }], ["版本已更新", { revision: 3 }],
+  ["版本为零", { revision: 0 }], ["版本非整数", { revision: 1.5 }], ["版本为文本", { revision: "2" }],
+]) {
+  test(`商品新增详情${label}时仍可查阅，禁止继续办理`, async () => {
+    const original = { ...actionable, ...change, ...sizeDetails }
+    mockRead(() => original)
+    const detail = await api.getPurchaseConfirmationDetail(actionable, signal())
+    assert.deepEqual(detail, original)
+    assert.match(api.purchaseConfirmationBlockReason(actionable, detail), /\S/)
+  })
+}
+
+test("确认详情与列表授权及版本相同可办理，旧详情省略权限和版本时沿用列表授权", async () => {
+  const responses = [actionable, selected("manual")]
+  const pending = responses.values()
+  mockRead(() => pending.next().value)
+  for (const original of responses) {
+    const detail = await api.getPurchaseConfirmationDetail(actionable, signal())
+    assert.deepEqual(detail, original)
+    assert.equal(api.purchaseConfirmationBlockReason(actionable, detail), null)
+  }
+})
+
+test("同货号多批仅核对当前原行的办理权限和版本，运营旧详情未声明时仍可办理", async () => {
+  const line = { ...actionable, source: "stocking_request" }
+  const rows = [item, { ...item, can_confirm: false, revision: 2 }, { ...item, can_confirm: true, revision: 3 }]
+  const responses = rows.values()
+  const another = { ...item, line_no: 1, can_confirm: true, revision: 2 }
+  mockRead(() => ({ ...sourceInfo, lines: [another, responses.next().value] }))
+  for (const row of rows) {
+    const detail = await api.getPurchaseConfirmationDetail(line, signal())
+    assert.equal(detail.line_no, line.line_no)
+    assert.equal(detail.can_confirm, row.can_confirm)
+    assert.equal(detail.revision, row.revision)
+    assert.equal(api.purchaseConfirmationBlockReason(line, detail) === null, row === item)
+  }
 })
 
 test("已有详情可省略款号和配码，也可显式返回空字段", async () => {
@@ -68,13 +116,47 @@ test("已有详情可省略款号和配码，也可显式返回空字段", async
   for (const original of responses) assert.deepEqual(await api.getPurchaseConfirmationDetail(key, signal()), original)
 })
 
+test("采购确认按原申请量核对整数配码，保留零双、历史文本比例和未提供双数的尺码", async () => {
+  const key = { ...selected("manual"), status: "approved", approved_quantity: 30 }
+  const rows = [
+    [{ size: "36", quantity: 0, ratio: 0 }, { size: "37", quantity: 12, ratio: 1 }, { size: "38", quantity: 24, ratio: 2 }],
+    [{ size: "36", quantity: 36, ratio: "100%" }],
+    [{ size: "36", ratio: 1 }, { size: "37", ratio: 2, quantity: null }],
+  ]
+  const responses = rows.values()
+  mockRead(() => ({ ...key, size_breakdown: responses.next().value }))
+  for (const row of rows) assert.deepEqual((await api.getPurchaseConfirmationDetail(key, signal())).size_breakdown, row)
+})
+
+test("已驳回的原行可查，兼容旧详情省略状态，保留零库存和零销量", async () => {
+  const rejected = { ...selected("stocking_request"), status: "rejected" }
+  const original = { ...item, inventory_quantity: 0, sales_7d: 0, sales_30d: 0 }
+  const rows = [{ ...original, status: "rejected" }, original]
+  const responses = rows.values()
+  mockRead(() => ({ ...sourceInfo, lines: [responses.next().value] }))
+  for (const row of rows) {
+    assert.deepEqual(await api.getPurchaseConfirmationDetail(rejected, signal()),
+      { ...sourceInfo, ...row, source: "stocking_request" })
+  }
+})
+
 const inconsistent = [
   ["错行", { line_no: 1 }, 502],
   ["货号不同", { goods_no: "00012BLK" }, 409],
   ["申请数量不同", { quantity: 35 }, 409],
+  ["到货批次日期不同", { expected_arrival_date: "2026-12-25" }, 409],
+  ["确认状态已变化", { status: "approved" }, 409],
+  ["库存不是数值或文本", { inventory_quantity: { sum: 12 } }, 502],
+  ["七天销量不是数值或文本", { sales_7d: [2, 5] }, 502],
+  ["三十天销量不是数值或文本", { sales_30d: false }, 502],
   ["申请人不同", { applicant_open_id: "another-test-account" }, 409],
   ["提交时间相差一微秒", { submitted_at: "2026-12-12T04:34:56.123457Z" }, 409],
   ["逐码数量为字符串", { size_breakdown: [{ size: "37", quantity: "36" }] }, 502],
+  ["配码合计少于申请量", { size_breakdown: [{ size: "37", quantity: 35, ratio: 1 }] }, 502],
+  ["配码合计超过申请量", { size_breakdown: [{ size: "37", quantity: 37, ratio: 1 }] }, 502],
+  ["整数比未化简", { size_breakdown: [{ size: "36", quantity: 12, ratio: 2 }, { size: "37", quantity: 24, ratio: 4 }] }, 502],
+  ["尺码归一后重复", { size_breakdown: [{ size: "36", quantity: 18, ratio: 1 }, { size: "036.00", quantity: 18, ratio: 1 }] }, 502],
+  ["尺码格式错误", { size_breakdown: [{ size: "37码", quantity: 36, ratio: 1 }] }, 502],
   ["附加字段为对象", { confirmation_fields: [{ label: "颜色", value: { name: "黑" } }] }, 502],
 ]
 for (const [label, change, status] of inconsistent) {

@@ -1,4 +1,5 @@
-import type { FlowStatus } from "@/lib/jinbankuai/types"
+import type { FlowStatus, StyleWorkflowVersion } from "@/lib/jinbankuai/types"
+import type { StyleListMode } from "./style-list-view"
 import { normalizeNodeName } from "@/lib/jinbankuai/fields"
 
 export interface OverdueFilters {
@@ -9,10 +10,12 @@ export interface OverdueFilters {
 }
 
 export interface OverdueQuery extends OverdueFilters {
+  workflowVersion: StyleWorkflowVersion
   page: number
 }
 
 interface OverduePageState {
+  mode: StyleListMode
   query: OverdueQuery
   draft: OverdueFilters
   scrollY: number
@@ -26,6 +29,7 @@ export function readOverduePageState(): OverduePageState | undefined {
   return {
     query: { ...state.query, node: normalizeNodeName(state.query.node) },
     draft: { ...state.draft, node: normalizeNodeName(state.draft.node) },
+    mode: state.mode,
     scrollY: state.scrollY,
   }
 }
@@ -35,6 +39,7 @@ export function saveOverduePageState(next: OverduePageState): void {
   state = {
     query: { ...next.query },
     draft: { ...next.draft },
+    mode: next.mode,
     scrollY: next.scrollY,
   }
 }

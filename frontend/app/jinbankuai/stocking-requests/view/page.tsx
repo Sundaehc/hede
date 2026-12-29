@@ -10,10 +10,11 @@ import { DemandStatusBadge } from "@/components/jinbankuai/demand-status-badge"
 import { Button, buttonClassName } from "@/components/ui/button"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { useRememberTabQuery, useWorkspaceTabHref } from "@/components/jinbankuai/workspace-tabs"
-import { getPersonByOpenId, getStockingDetail, type StockingDetail, type StockingSubmissionKey } from "@/lib/jinbankuai/api"
+import { getPersonByOpenId, getStockingDetail, type StockingDetail, type StockingDetailKey } from "@/lib/jinbankuai/api"
 import { show } from "@/lib/jinbankuai/fields"
 import { isStockingTime } from "@/lib/jinbankuai/stocking-time"
 import { showRecordTime } from "@/lib/jinbankuai/style-detail"
+import { IDENTITY_UUID } from "@/lib/jinbankuai/style-identity"
 import { useReadResult } from "@/lib/jinbankuai/use-read-result"
 import { STOCKING_REQUESTS, VIEW_STOCKING_REQUEST } from "@/lib/jinbankuai/workspace-pages"
 import { StockingApplicationInfo } from "../stocking-application-info"
@@ -56,8 +57,8 @@ function SubmissionFooter({ application }: { application: StockingDetail }) {
 
   return (
     <footer className="border-border text-muted-foreground flex flex-col gap-3 border-t px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between md:px-5">
-      <p className="shrink-0">共 <span className="tabular">{application.lines.length}</span> 条明细</p>
-      <dl className="flex min-w-0 flex-col gap-x-4 gap-y-2 sm:flex-row sm:flex-wrap sm:justify-end">
+      {application.lines.length > 1 && <p className="shrink-0">共 <span className="tabular">{application.lines.length}</span> 条明细</p>}
+      <dl className="flex min-w-0 flex-col gap-x-4 gap-y-2 sm:ml-auto sm:flex-row sm:flex-wrap sm:justify-end">
         <div className="flex min-w-0 items-center gap-2">
           <dt className="w-14 shrink-0 text-xs sm:w-auto">提交人</dt>
           <dd className="min-w-0"><OwnerBadge name={name} avatarUrl={result.status === "success" ? result.data : sessionAvatar} /></dd>
@@ -74,14 +75,14 @@ function SubmissionFooter({ application }: { application: StockingDetail }) {
   )
 }
 
-function LineReview({ line, highlighted }: { line: StockingDetail["lines"][number]; highlighted: boolean }) {
+function LineReview({ line, highlighted, multiple }: { line: StockingDetail["lines"][number]; highlighted: boolean; multiple: boolean }) {
   if (!line.status && !line.reviewer_name && !line.reviewed_at && !line.review_note && !line.demand_no &&
       line.approved_quantity == null && !line.approved_arrival_date) return null
   return (
     <TableRow role="row" className={`max-lg:block ${highlighted ? "bg-warning/10 hover:bg-warning/10" : "bg-muted/30"}`}>
-      <TableCell role="cell" colSpan={columns.length} className="px-4 py-2.5 whitespace-normal [overflow-wrap:anywhere] max-lg:block">
-        <dl aria-label={`第 ${line.line_no} 行审核结果`} className="flex flex-wrap items-baseline gap-x-5 gap-y-2 text-sm [&_dt]:text-muted-foreground [&>div]:flex [&>div]:min-w-0 [&>div]:gap-2 [&_dt]:shrink-0">
-          <div className="items-center"><dt>审核状态</dt><dd><DemandStatusBadge status={line.status} /></dd></div>
+      <TableCell role="cell" colSpan={multiple ? columns.length : columns.length - 1} className="px-4 py-2.5 whitespace-normal [overflow-wrap:anywhere] max-lg:block">
+        <dl aria-label={multiple ? `第 ${line.line_no} 行审核结果` : "审核结果"} className="flex flex-wrap items-baseline gap-x-5 gap-y-2 text-sm [&_dt]:text-muted-foreground [&>div]:flex [&>div]:min-w-0 [&>div]:gap-2 [&_dt]:shrink-0">
+          <div className="items-center"><dt>{line.status === "pending" || line.status === "confirming" ? "当前环节" : "审核结果"}</dt><dd><DemandStatusBadge status={line.status} /></dd></div>
           {(line.reviewer_name || line.reviewed_at) && <div><dt>审核人</dt><dd>{show(line.reviewer_name)}</dd></div>}
           {line.reviewed_at && <div><dt>审核时间</dt><dd className="tabular">{showRecordTime(line.reviewed_at)}</dd></div>}
           {line.approved_quantity != null && <div><dt>核准数量</dt><dd className="tabular">{line.approved_quantity}</dd></div>}
@@ -94,9 +95,9 @@ function LineReview({ line, highlighted }: { line: StockingDetail["lines"][numbe
   )
 }
 
-function SubmittedApplication({ applicant_open_id, submitted_at, lineNo }: StockingSubmissionKey & { lineNo: number | null }) {
-  const load = useCallback((signal: AbortSignal) => getStockingDetail({ applicant_open_id, submitted_at },
-    AbortSignal.any([signal, AbortSignal.timeout(15000)])), [applicant_open_id, submitted_at])
+function SubmittedApplication({ request_id, applicant_open_id, submitted_at, lineNo }: StockingDetailKey & { lineNo: number | null }) {
+  const load = useCallback((signal: AbortSignal) => getStockingDetail({ request_id, applicant_open_id, submitted_at },
+    AbortSignal.any([signal, AbortSignal.timeout(15000)])), [request_id, applicant_open_id, submitted_at])
   const { result, refresh } = useReadResult(load)
   const targetRow = useRef<HTMLTableRowElement>(null)
   useEffect(() => {
@@ -121,6 +122,7 @@ function SubmittedApplication({ applicant_open_id, submitted_at, lineNo }: Stock
   }
 
   const application = result.data
+  const multiple = application.lines.length > 1
   const hasSelection = lineNo !== null && application.lines.some((line) => line.line_no === lineNo)
   return (
     <>
@@ -135,7 +137,7 @@ function SubmittedApplication({ applicant_open_id, submitted_at, lineNo }: Stock
         <Table aria-label="本次申请的全部明细" role="table" className="max-lg:block lg:[&_tr>:not(:last-child)]:border-r">
           <TableHeader role="rowgroup" className="bg-muted/60 max-lg:sr-only">
             <TableRow role="row" className="border-border hover:bg-transparent">
-              {columns.map((column) => (
+              {(multiple ? columns : columns.slice(1)).map((column) => (
                 <TableHead key={column} role="columnheader" scope="col" className="border-border px-2 text-center text-xs whitespace-normal">{column}</TableHead>
               ))}
             </TableRow>
@@ -150,12 +152,12 @@ function SubmittedApplication({ applicant_open_id, submitted_at, lineNo }: Stock
                     ref={highlighted ? targetRow : undefined}
                     aria-current={highlighted ? "true" : undefined}
                     tabIndex={highlighted ? -1 : undefined}
-                    className={`border-border [&>td]:border-border max-lg:grid max-lg:grid-cols-2 max-lg:[&>td:not(:last-child)]:border-b max-lg:[&>td:nth-child(odd):not(:last-child)]:border-r max-lg:[&>td:last-child]:col-span-full ${highlighted ? "bg-warning/10 hover:bg-warning/10 focus-visible:outline-ring scroll-mt-32 md:scroll-mt-24 focus-visible:outline-2 focus-visible:-outline-offset-2" : ""}`}
+                    className={`border-border [&>td]:border-border max-lg:grid max-lg:grid-cols-2 max-lg:[&>td:not(:last-child)]:border-b max-lg:[&>td:nth-child(odd):not(:last-child)]:border-r ${multiple ? "max-lg:[&>td:last-child]:col-span-full" : ""} ${highlighted ? "bg-warning/10 hover:bg-warning/10 focus-visible:outline-ring scroll-mt-32 md:scroll-mt-24 focus-visible:outline-2 focus-visible:-outline-offset-2" : ""}`}
                   >
-                    <DetailCell label="序号">
+                    {multiple && <DetailCell label="序号">
                       {line.line_no}
                       {highlighted && <span className="text-warning-text block text-xs font-medium">当前明细</span>}
-                    </DetailCell>
+                    </DetailCell>}
                     <DetailCell label="图片"><StockingGoodsImage goodsNo={line.goods_no} /></DetailCell>
                     <DetailCell label="货号"><span className="font-mono">{line.goods_no}</span></DetailCell>
                     <DetailCell label="申请数量"><span className="tabular block lg:text-right">{line.quantity}</span></DetailCell>
@@ -164,7 +166,7 @@ function SubmittedApplication({ applicant_open_id, submitted_at, lineNo }: Stock
                       <DetailCell key={field} label={label}><span className="tabular block lg:text-right">{line[field] ?? "—"}</span></DetailCell>
                     ))}
                   </TableRow>
-                  <LineReview line={line} highlighted={highlighted} />
+                  <LineReview line={line} highlighted={highlighted} multiple={multiple} />
                 </Fragment>
               )
             })}
@@ -179,13 +181,15 @@ function SubmittedApplication({ applicant_open_id, submitted_at, lineNo }: Stock
 function ApplicationFromUrl() {
   const params = useSearchParams()
   useRememberTabQuery(VIEW_STOCKING_REQUEST, params.toString())
+  const requestId = params.get("request_id") ?? undefined
   const applicant = params.get("applicant_open_id")
   const submittedAt = params.get("submitted_at")
   const fromPurchase = params.get("from") === "purchase"
   const purchaseHref = useWorkspaceTabHref("/jinbankuai/purchase-requests")
   const rawLine = params.get("line_no")
   const lineNo = rawLine === null ? null : /^[1-9]\d*$/.test(rawLine) && Number.isSafeInteger(Number(rawLine)) ? Number(rawLine) : 0
-  const valid = applicant?.trim() && applicant.length <= 64 && isStockingTime(submittedAt)
+  const valid = ["request_id", "applicant_open_id", "submitted_at", "line_no"].every(name => params.getAll(name).length <= 1) &&
+    (requestId === undefined || IDENTITY_UUID.test(requestId)) && applicant?.trim() && applicant.length <= 64 && isStockingTime(submittedAt)
   return (
     <div className="app-content-wide min-w-0">
       <header className="page-header">
@@ -197,9 +201,10 @@ function ApplicationFromUrl() {
       </header>
       <div className="min-w-0 space-y-5">
         {valid && applicant && submittedAt ? (
-          <SubmittedApplication key={`${applicant}:${submittedAt}`} applicant_open_id={applicant} submitted_at={submittedAt} lineNo={lineNo} />
+          <SubmittedApplication key={`${requestId ?? ""}:${applicant}:${submittedAt}`} request_id={requestId}
+            applicant_open_id={applicant} submitted_at={submittedAt} lineNo={lineNo} />
         ) : (
-          <p role="alert" className="surface-panel text-muted-foreground p-4 text-sm">申请链接不完整，请返回清单重新选择。</p>
+          <p role="alert" className="surface-panel text-muted-foreground p-4 text-sm">申请链接无效，请返回清单重新选择。</p>
         )}
       </div>
     </div>

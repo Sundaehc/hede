@@ -33,16 +33,16 @@ function ApprovalRecord({ step, showResult }: { step: ApprovalStep; showResult: 
 function ApprovalStage({ phase }: { phase: ApprovalPhase }) {
   const { stage, status, records } = phase
   const waiting = status === "pending" || status === "confirming"
-  const mixed = status === "mixed" || status === "partial"
+  const showResults = records.length > 1 || status === "partial"
   return (
     <li aria-current={waiting ? "step" : undefined} className="flex min-w-0 flex-col gap-2 py-4 last:pb-0 sm:flex-row sm:items-start sm:gap-5">
       <div className="flex min-h-7 items-center justify-between gap-2 sm:w-48 sm:shrink-0">
         <strong className="font-medium">{stages[stage]}</strong>
-        <DemandStatusBadge status={status} confirmation={stage === "confirmation"} />
+        <DemandStatusBadge status={status} stockingSummary={!waiting} confirmation={waiting && stage === "confirmation"} />
       </div>
       {records.length > 0 && (
         <ol className="min-w-0 flex-1 space-y-2">
-          {records.map(step => <ApprovalRecord key={step.line_no ?? "request"} step={step} showResult={mixed} />)}
+          {records.map(step => <ApprovalRecord key={step.line_no ?? "request"} step={step} showResult={showResults} />)}
         </ol>
       )}
     </li>

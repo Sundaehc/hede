@@ -91,7 +91,8 @@ export function SizePreview({ rows }: { rows: {
   return (
     <ol aria-label="逐行配码核对" className="border-border divide-border max-h-[34dvh] divide-y overflow-y-auto rounded-lg border px-3 text-sm [overflow-wrap:anywhere]">
       {rows.map(row => <li key={row.line_no} className="space-y-1 py-2">
-        <p className="font-medium">第 {row.line_no} 行{row.goods_no && ` · ${row.goods_no}`}{row.quantity != null && ` · ${row.quantity} 双`}</p>
+        <p className="font-medium">{[rows.length > 1 || !row.goods_no ? `第 ${row.line_no} 行` : null,
+          row.goods_no, row.quantity != null ? `${row.quantity} 双` : null].filter(Boolean).join(" · ")}</p>
         {"style_no" in row && <p className="text-muted-foreground text-xs">款号 {row.style_no ?? "—"}</p>}
         <p className="tabular text-muted-foreground">{row.size_breakdown?.map(entry => `${entry.size} 码 ${entry.quantity} 双`).join("、")}</p>
       </li>)}

@@ -47,6 +47,24 @@ test("keeps a single loading message and switches placeholders with the view", a
   expect(container.querySelector("[data-slot='skeleton']")).toBeNull()
 })
 
+test("商品进度默认新流程，切换历史时取消旧请求并从第一页查询", async () => {
+  vi.spyOn(window, "scrollTo").mockImplementation(() => {})
+  HTMLElement.prototype.scrollTo ??= () => {}
+  const pending = Promise.withResolvers<PageData<StyleItem>>()
+  const listing = vi.mocked(listStyles)
+  listing.mockClear()
+  listing.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 20 })
+  render(<StylesPage />)
+  await waitFor(() => expect(listing).toHaveBeenCalledTimes(1))
+  expect(listing.mock.calls[0][0]).toMatchObject({ workflow_version: 2, page: 1 })
+  fireEvent.click(screen.getByRole("button", { name: "历史查询" }))
+  await waitFor(() => expect(listing).toHaveBeenCalledTimes(2))
+  expect(listing.mock.calls[0][1]?.signal?.aborted).toBe(true)
+  expect(listing.mock.calls[1][0]).toMatchObject({ workflow_version: 1, page: 1 })
+  expect(screen.getByRole("button", { name: "历史查询" })).toHaveAttribute("aria-pressed", "true")
+  pending.resolve({ items: [], total: 0, page: 1, page_size: 20 })
+})
+
 test("keeps a wide shoe thumbnail in the progress list and opens the original on click", async () => {
   vi.spyOn(window, "scrollTo").mockImplementation(() => {})
   // jsdom does not implement native dialog actions or element scrolling.

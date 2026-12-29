@@ -1,6 +1,6 @@
 "use client"
 
-import { Suspense, useCallback, useMemo, useState, type KeyboardEvent } from "react"
+import { Suspense, useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react"
 import { useSearchParams } from "next/navigation"
 import { ClipboardCheck, ClipboardList, FileText, History, Inbox, Plus, RefreshCw, X } from "lucide-react"
 import { useRememberTabQuery } from "@/components/jinbankuai/workspace-tabs"
@@ -14,7 +14,7 @@ import { newPickingRequestId } from "@/lib/jinbankuai/picking-pending"
 import type { SizeDrafts } from "@/lib/jinbankuai/purchase-sizes"
 import { useReadResult } from "@/lib/jinbankuai/use-read-result"
 import type { CurrentUser, PageData } from "@/lib/jinbankuai/types"
-import { DemandSearch, DemandTable, demandKey, type Demand, type View } from "./demand-list"
+import { DemandSearch, DemandTable, demandKey, showLineNumber, type Demand, type View } from "./demand-list"
 import { ConfirmPurchaseDialog, useReviewSubmission } from "./review-queue"
 import { ReviewDrawer, type UploadDraft } from "./review-drawer"
 import { NewDemandDialog } from "./new-demand-dialog"
@@ -39,12 +39,12 @@ function parseQuery(raw: string, access: CurrentUser["purchase_access"]): Query 
   const view = tab === "orders" && access?.can_read_orders === true ? "orders"
     : tab === "reviews" && access?.can_read_reviews === true ? "reviews"
     : (tab === "confirmations" || tab === "review") && access?.can_read_confirmations === true ? "confirmations" : "pending"
-  const page = Number(params.get("page"))
+  const page = view === "pending" && params.get("source") === "manual" ? 1 : Number(params.get("page"))
   const filters: DemandFilters = {}
   if (access?.can_filter === true) {
     const source = params.get("source")
     const status = params.get("status")
-    if (source === "stocking_request" || source === "manual") filters.source = source
+    if (view !== "pending" && (source === "stocking_request" || source === "manual")) filters.source = source
     if ((view === "reviews" || view === "confirmations") && (status === "approved" || status === "rejected")) filters.status = status
     if (view === "confirmations" && status === "confirming") filters.status = status
     if (view === "orders") filters.demand_no = params.get("demand_no")?.trim().slice(0, 64) || undefined
@@ -68,8 +68,11 @@ function PurchaseWorkspace({ user }: { user: CurrentUser }) {
   const access = user.purchase_access
   const search = params.toString()
   useRememberTabQuery("/jinbankuai/purchase-requests", search)
-  const query = parseQuery(search, access)
+  const query = useMemo(() => parseQuery(search, access), [search, access])
   const { view, page, filters } = query
+  useEffect(() => {
+    if (query.view === "pending" && params.has("source")) changeQuery(query)
+  }, [params, query])
   const active = section(view)
   const [creating, setCreating] = useState(false)
   const [drawer, setDrawer] = useState<string | null>(null)
@@ -77,7 +80,6 @@ function PurchaseWorkspace({ user }: { user: CurrentUser }) {
   const [uploads, setUploads] = useState<Record<string, UploadDraft>>({})
   const [sizeDrafts, setSizeDrafts] = useState<Record<string, SizeDrafts>>({})
   const [notice, setNotice] = useState<Notice | null>(null)
-  const [version, setVersion] = useState(0)
   const filterKey = JSON.stringify(filters)
   const paging = useMemo(() => JSON.parse(filterKey) as DemandFilters, [filterKey])
   const load = useCallback((signal: AbortSignal): Promise<PageData<Demand>> => {
@@ -85,7 +87,7 @@ function PurchaseWorkspace({ user }: { user: CurrentUser }) {
     if (view === "pending") return listPendingDemands(page, PAGE_SIZE, abort, paging)
     if (view === "confirmations") return listPurchaseConfirmations(page, PAGE_SIZE, abort, paging)
     return listReviewedDemands(view, page, PAGE_SIZE, abort, paging)
-  }, [view, page, paging, version])
+  }, [view, page, paging])
   const { result, refresh } = useReadResult(load)
   const data = result.status === "success" ? result.data : null
   const personAvatar = usePurchaseAvatars(view, data?.items, user)
@@ -131,7 +133,7 @@ function PurchaseWorkspace({ user }: { user: CurrentUser }) {
     const whole = "scope" in outcome
     const item = whole ? outcome.items[0] : outcome
     if (whole) clearSizeDrafts(item.request_id)
-    const label = whole ? `本次申请的 ${outcome.items.length} 条待审明细` : `${item.goods_no} · 第 ${item.line_no} 行`
+    const label = whole && outcome.items.length > 1 ? `本次申请的 ${outcome.items.length} 条待审明细` : item.goods_no
     if (item.status === "confirming") {
       setNotice({ text: `${label} 已提交至采购确认。`, forwarded: true })
     } else {
@@ -147,7 +149,7 @@ function PurchaseWorkspace({ user }: { user: CurrentUser }) {
     if (removed && page > 1 && data?.items.length === 1 && demandKey(data.items[0]) === completedKey) {
       changeQuery({ view, filters, page: page - 1 })
     }
-    setVersion(n => n + 1)
+    refresh()
     window.scrollTo({ top: 0 })
   }
   function refreshConflict(body: { source_request_id: string }) {
@@ -230,7 +232,7 @@ function PurchaseWorkspace({ user }: { user: CurrentUser }) {
               onChange={values => {
                 setNotice(null)
                 changeQuery({view, filters: values, page: 1})
-                setVersion(n => n + 1)
+                refresh()
               }} />}
             <div className="border-border flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2.5 text-sm">
               <p className="text-muted-foreground" aria-live="polite">
@@ -256,7 +258,7 @@ function PurchaseWorkspace({ user }: { user: CurrentUser }) {
               {data && !data.items.length && <div className="border-border text-muted-foreground space-y-3 border-t px-4 py-10 text-center text-sm">
                 <Inbox aria-hidden="true" className="mx-auto size-6" />
                 <p>{page > 1 ? "这一页暂无明细，请返回上一页。" : hasFilters ? "没有符合查询条件的记录" : emptyMessage[view]}</p>
-                {view === "confirmations" && !hasFilters && page === 1 && <p className="text-xs">这里显示经商品组初审送交的运营备货申请和商品组直接新增的采购需求。</p>}
+                {view === "confirmations" && !hasFilters && page === 1 && <p className="text-xs">这里显示初审提交的运营备货申请和免初审的商品新增需求。</p>}
                 {hasFilters && <Button variant="outline" onClick={() => changeQuery({view, filters:{}, page:1})}>清空筛选</Button>}
               </div>}
               {data && data.items.length > 0 && <DemandTable view={view} rows={data.items} personAvatar={personAvatar} onReview={choose}
@@ -275,17 +277,19 @@ function PurchaseWorkspace({ user }: { user: CurrentUser }) {
           </>}
         </section>)}
       </div>
-      {drawerLine && <ReviewDrawer key={uploadKey} line={drawerLine} account={user.open_id}
+      {drawerLine && <ReviewDrawer key={uploadKey} line={drawerLine} account={user.open_id} applicantAvatar={personAvatar(drawerLine)}
         draft={uploads[uploadKey]} onDraft={keepDraft} draftSizes={sizeDrafts[uploadKey]} onClose={closeReview} onDecision={decide}
         locked={submission.locked} submitting={submission.busy} feedback={submission.notice} />}
       {confirmLine && confirmation && <ConfirmPurchaseDialog key={`${confirmation.key}:${confirmLine.revision}`} line={confirmLine}
+        showLine={showLineNumber(confirmLine, data?.items ?? [])} submitterAvatar={personAvatar(confirmLine) ?? null}
         action={confirmation.action} account={user.open_id} submission={submission} onClose={closeActions} />}
       {showCreate && <NewDemandDialog open={creating} canReadConfirmations={canConfirm} onClose={() => setCreating(false)} onCreated={receipt => {
         setCreating(false)
         const created = receipt.status === "created"
-        setNotice({ text: created ? `商品组新增的 ${receipt.line_count} 条采购需求已免初审，进入采购确认。` : `已查到原申请，共 ${receipt.line_count} 条明细。` })
+        setNotice({ text: created ? `商品新增${receipt.line_count > 1 ? `的 ${receipt.line_count} 条` : ""}采购需求已免初审，进入采购确认。`
+          : receipt.line_count > 1 ? `已查到原申请，共 ${receipt.line_count} 条明细。` : "已查到原申请。" })
         if (created && canConfirm) changeQuery({ view: "confirmations", filters: { source: "manual" }, page: 1 })
-        setVersion(n => n + 1)
+        refresh()
         window.scrollTo({top: 0})
       }} />}
     </div>

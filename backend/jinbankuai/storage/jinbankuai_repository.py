@@ -163,6 +163,7 @@ def list_styles(
     include_canceled: bool = False,
     permanent_style_id: str | None = None,
     archived: bool | None = None,
+    workflow_version: int | None = None,
     exclude_picking: bool = False,
     overdue_only: bool = False,
     page: int = 1,
@@ -215,6 +216,9 @@ def list_styles(
         .outerjoin(nd, nd.c.node_name == current_node)
         .outerjoin(node_contacts, node_contacts.c.node == current_node)
     )
+    # 列表由接口指定版本，单款详情按身份读取，保留历史流程记录。
+    if workflow_version is not None:
+        stmt = stmt.where(JbkStyle.workflow_version == workflow_version)
     if not include_canceled:
         stmt = stmt.where(JbkStyle.flow_status != "已取消")
     if node:
@@ -264,14 +268,14 @@ def list_styles(
     single_style = exact_style_no and bool(style_no) and page == 1
     total = None if single_style else db.execute(select(func.count()).select_from(outer.subquery())).scalar_one()
 
-    # 排序：在跑的（进行中/阻塞）排前面，已完成的沉底；同为在跑按停留天数倒序
+    # 进行中和阻塞的款优先，再按停留小时倒序。时长相同或缺失时按主键稳定分页。
     # 注意外层 FROM 是子查询，这里必须引用 sub.c 而不是 JbkStyle
     status_rank = case(
         (sub.c.flow_status.in_(("进行中", "阻塞")), 0),
         else_=1,
     )
     outer = (
-        outer.order_by(status_rank, sub.c.stay_hours.desc().nullslast())
+        outer.order_by(status_rank, sub.c.stay_hours.desc().nullslast(), sub.c.id)
         .offset((page - 1) * page_size)
         .limit(page_size)
     )

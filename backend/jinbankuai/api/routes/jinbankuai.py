@@ -175,6 +175,7 @@ def list_styles(
     archived: bool | None = Query(
         None, description="true=只看已建档，false=只看建档前（占位款），不传就全部"
     ),
+    workflow_version: Literal["1", "2"] = Query("2", description="流程版本：2 新流程（默认），1 历史流程"),
     exclude_picking: bool = Query(False, description="排除当前处于买手选款或商品组选款的款"),
     overdue: bool = Query(False, description="只看超期"),
     page: int = Query(1, ge=1),
@@ -185,7 +186,7 @@ def list_styles(
         # 旧节点名归一：前端、书签、飞书同步可能还在传「正式建档」
         db, node=normalize_node(node), status=status, owner=owner, style_no=style_no,
         permanent_style_id=permanent_style_id, archived=archived, exclude_picking=exclude_picking,
-        overdue_only=overdue, page=page, page_size=page_size,
+        workflow_version=int(workflow_version), overdue_only=overdue, page=page, page_size=page_size,
     )
     return _page(items, total, page, page_size)
 

@@ -5,6 +5,7 @@ import "../mobile-records.css"
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import Link from "next/link"
 import { RefreshCw } from "lucide-react"
+import { StyleWorkflowToggle } from "@/components/jinbankuai/style-workflow-toggle"
 import { OwnerBadges } from "@/components/jinbankuai/owner-badges"
 import { ProductCardImage, ProductCardStatus, StyleCardGrid, StyleListCard, StyleViewToggle, type StyleListMode } from "@/components/jinbankuai/style-list-view"
 import { ImagePreviewDialog } from "@/components/jinbankuai/ui/image-preview-dialog"
@@ -43,7 +44,7 @@ export default function OverduePage() {
     () => readOverduePageState()?.draft ?? { ...EMPTY_FILTERS },
   )
   const [query, setQuery] = useState<OverdueQuery>(
-    () => readOverduePageState()?.query ?? { ...EMPTY_FILTERS, page: 1 },
+    () => readOverduePageState()?.query ?? { ...EMPTY_FILTERS, workflowVersion: 2, page: 1 },
   )
   const restoreScroll = useRef(readOverduePageState()?.scrollY ?? 0)
   const restored = useRef(false)
@@ -52,18 +53,16 @@ export default function OverduePage() {
   const [data, setData] = useState<PageData<StyleItem> | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [mode, setMode] = useState<StyleListMode>("table")
+  const [mode, setMode] = useState<StyleListMode>(() => readOverduePageState()?.mode ?? "table")
   const [photo, setPhoto] = useState<{ styleNo: string; url: string } | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
     const current = ++sequence.current
-    setLoading(true)
-    setError(null)
-    setData(null)
 
     void listStyles(
       {
+        workflow_version: query.workflowVersion,
         overdue: true,
         style_no: query.styleNo || undefined,
         node: query.node || undefined,
@@ -78,6 +77,7 @@ export default function OverduePage() {
         if (controller.signal.aborted || current !== sequence.current) return
         const lastPage = Math.max(1, Math.ceil(result.total / PAGE_SIZE))
         if (query.page > lastPage) {
+          sequence.current += 1
           setQuery((current) => ({ ...current, page: lastPage }))
           return
         }
@@ -105,16 +105,17 @@ export default function OverduePage() {
   useEffect(() => {
     function save() {
       if (!restored.current) return
-      saveOverduePageState({ query, draft, scrollY: window.scrollY })
+      saveOverduePageState({ query, draft, mode, scrollY: window.scrollY })
     }
     saveOverduePageState({
       query,
       draft,
+      mode,
       scrollY: restored.current ? window.scrollY : restoreScroll.current,
     })
     window.addEventListener("scroll", save, { passive: true })
     return () => window.removeEventListener("scroll", save)
-  }, [query, draft])
+  }, [query, draft, mode])
 
   useEffect(() => {
     if (!loading && !error && data && !restored.current) {
@@ -137,6 +138,11 @@ export default function OverduePage() {
     setQuery(next)
   }
 
+  function switchWorkflow(workflowVersion: OverdueQuery["workflowVersion"]) {
+    setPhoto(null)
+    changeQuery({ ...query, workflowVersion, page: 1 })
+  }
+
   function refresh() {
     invalidate()
     setAttempt((value) => value + 1)
@@ -146,6 +152,7 @@ export default function OverduePage() {
     event.preventDefault()
     changeQuery({
       ...draft,
+      workflowVersion: query.workflowVersion,
       styleNo: draft.styleNo.trim(),
       owner: draft.owner.trim(),
       page: 1,
@@ -154,7 +161,7 @@ export default function OverduePage() {
 
   function reset() {
     setDraft({ ...EMPTY_FILTERS })
-    changeQuery({ ...EMPTY_FILTERS, page: 1 })
+    changeQuery({ ...EMPTY_FILTERS, workflowVersion: query.workflowVersion, page: 1 })
   }
 
   const items = loading || error ? [] : (data?.items ?? [])
@@ -168,13 +175,16 @@ export default function OverduePage() {
         <div className="min-w-0">
           <h1 className="page-title">超期清单</h1>
           <p className="page-subtitle">
-            查看后端已判定超期的款，定位当前节点和负责人
+            查看超期款式、当前环节和负责人
           </p>
         </div>
-        <Button variant="outline" onClick={refresh} disabled={loading}>
-          <RefreshCw aria-hidden="true" className="size-4" />
-          刷新
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <StyleWorkflowToggle value={query.workflowVersion} onChange={switchWorkflow} />
+          <Button variant="outline" onClick={refresh} disabled={loading}>
+            <RefreshCw aria-hidden="true" className="size-4" />
+            刷新
+          </Button>
+        </div>
       </header>
 
       <section className="surface-panel p-4" aria-label="超期清单查询条件">
@@ -265,7 +275,7 @@ export default function OverduePage() {
           <span className="text-danger">超期清单加载失败</span>
         ) : (
           <span>
-            共 <strong className="tabular">{total}</strong> 个超期款
+            {query.workflowVersion === 1 ? "历史查询" : "新流程"} · 共 <strong className="tabular">{total}</strong> 个超期款
           </span>
         )}
         <StyleViewToggle mode={mode} onChange={setMode} />
@@ -281,14 +291,14 @@ export default function OverduePage() {
                 onPreview={(url) => setPhoto({ styleNo: title, url })} />}
               subtitle={showNodeName(item.current_node)} status={<ProductCardStatus>{show(item.flow_status)}</ProductCardStatus>}
               fields={[
-                ["负责人", <OwnerBadges owner={item.owner} owners={item.owners} align="start" />],
+                ["负责人", <OwnerBadges key="owner" owner={item.owner} owners={item.owners} align="start" />],
                 ["节点时间", showDate(item.node_enter_time)],
                 ["已停留", showHours(styleTiming(item).stay)],
                 ["标准时长", showHours(styleTiming(item).standard)],
-                ["超期时长", <OverdueHours hours={styleTiming(item).overdue} />],
+                ["超期时长", <OverdueHours key="overdue" hours={styleTiming(item).overdue} />],
               ]} actions={<Link className={`${buttonClassName} border-border hover:bg-muted border`}
                 href={`/jinbankuai/styles/${encodeURIComponent(key)}`}
-                onClick={() => saveOverduePageState({ query, draft, scrollY: window.scrollY })}>款详情</Link>} />
+                onClick={() => saveOverduePageState({ query, draft, mode, scrollY: window.scrollY })}>款详情</Link>} />
           })}
         </StyleCardGrid>
       ) : <section
@@ -381,8 +391,13 @@ export default function OverduePage() {
                       <>
                         <p className="font-medium">当前条件下暂无超期款</p>
                         <p className="text-muted-foreground mt-2">
-                          可调整查询条件；未设标准时长的环节不参与超期判定
+                          未设标准时长的环节不参与超期判定。
                         </p>
+                        {query.workflowVersion === 2 && (
+                          <Button variant="outline" className="mt-3" onClick={() => switchWorkflow(1)}>
+                            前往历史查询
+                          </Button>
+                        )}
                       </>
                     )}
                   </div>
@@ -402,6 +417,7 @@ export default function OverduePage() {
                       saveOverduePageState({
                         query,
                         draft,
+                        mode,
                         scrollY: window.scrollY,
                       })
                     }

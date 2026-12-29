@@ -1,21 +1,27 @@
 "use client"
 
 import { useEffect, useRef, useState, type FormEvent } from "react"
+import { useAuthSession } from "@/components/jinbankuai/auth-session"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ConfirmationDialog } from "@/components/jinbankuai/ui/confirmation-dialog"
+import { OwnerBadge } from "@/components/jinbankuai/owner-badges"
 import {
-  ApiError, canStartPurchaseReview, isDirectConfirmation, getReviewPanel, matchesPurchaseAction, matchesSubmission, readPurchaseRequest, submitPurchaseAction, validSubmissionTargets,
+  ApiError, canStartPurchaseReview, getPurchaseConfirmationDetail, getReviewPanel, matchesPurchaseAction, matchesSubmission,
+  lookupPurchaseReceipt, purchaseConfirmationBlockReason, submitPurchaseAction, validSubmissionTargets,
   type AwaitingConfirmation, type PendingStockingRequest, type PurchaseAction, type PurchaseReview, type RequestReceipt, type ReviewedDemand,
 } from "@/lib/jinbankuai/api"
 import { newPickingRequestId } from "@/lib/jinbankuai/picking-pending"
 import { IDENTITY_UUID } from "@/lib/jinbankuai/style-identity"
 import { MAX_QUANTITY, readArrivalDate } from "../stocking-requests/new/stocking-session"
+import { ConfirmationProductDetails, useConfirmationProductDetails } from "./confirmation-product-details"
 import { DemandSummary, demandKey } from "./demand-list"
 import { SizePreview } from "./review-sizes"
+import { useDemandApplicant } from "./use-purchase-avatars"
 
 type ReviewBody = PurchaseReview | PurchaseAction
 type Actionable = PendingStockingRequest | AwaitingConfirmation
+type ReviewMode = "send" | "check" | "retry" | "end"
 type ReviewDraft = { qty: string; arrival: string; approvalNote: string; rejectionReason: string }
 const draftKey = (line: Actionable) => `${demandKey(line)}:${line.revision}`
 
@@ -24,7 +30,8 @@ function canActOn(line: Actionable, body: PurchaseAction) {
   if ("scope" in body || "scope" in line) {
     return "scope" in body && "scope" in line && canStartPurchaseReview(line) && matchesSubmission(line, body)
   }
-  return "approved_quantity" in body && line.line_no === body.line_no && line.status === "confirming" && line.can_confirm === true
+  return "approved_quantity" in body && body.approved_quantity > 0 && body.approved_quantity <= line.quantity &&
+    line.line_no === body.line_no && line.status === "confirming" && line.can_confirm === true
 }
 
 function reviewResultMatches(item: ReviewedDemand, body: PurchaseReview) {
@@ -33,10 +40,22 @@ function reviewResultMatches(item: ReviewedDemand, body: PurchaseReview) {
     typeof item.review_note === "string" && item.review_note.trim() === body.review_note.trim()
 }
 
+async function checkRetryTarget(line: Actionable, body: PurchaseAction) {
+  const signal = AbortSignal.timeout(15000)
+  if ("can_confirm" in line) {
+    const detail = await getPurchaseConfirmationDetail(line, signal)
+    return purchaseConfirmationBlockReason(line, detail)
+  }
+  const panel = await getReviewPanel(line, signal)
+  if (panel.can_submit !== true) return "当前需求未开放提交和驳回。"
+  if (body.action === "submit" && panel.size_breakdown_required !== true) return "当前服务尚未启用逐行配码。"
+  return null
+}
+
 // Only the confirmed write is persisted. An uncertain response survives navigation and refresh.
 function readUnverified(key: string, account: string) {
   const raw = sessionStorage.getItem(key)
-  if (!raw) return null
+  if (raw === null) return null
   const body = JSON.parse(raw) as ReviewBody
   const invalid = new Error("审核回执记录不完整")
   if (!body || body.expected_reviewer_open_id !== account || !IDENTITY_UUID.test(body.request_id) ||
@@ -60,6 +79,11 @@ function readUnverified(key: string, account: string) {
   return body
 }
 
+function RetryApplicant({ line }: { line: Actionable }) {
+  const avatar = useDemandApplicant(line)
+  return <OwnerBadge name={line.applicant_name} avatarUrl={avatar} />
+}
+
 function OriginalReview({ body }: { body: ReviewBody }) {
   const stage = "scope" in body ? "运营备货申请" : "action" in body ? "approved_quantity" in body ? "采购确认" : "待审明细" : "历史审核"
   const reject = "action" in body ? body.action === "reject" : body.decision === "rejected"
@@ -77,6 +101,7 @@ function OriginalReview({ body }: { body: ReviewBody }) {
 
 export function useReviewSubmission(account: string, onComplete: (item: ReviewedDemand | AwaitingConfirmation | RequestReceipt) => void,
   onConflict: (body: ReviewBody) => void, selected?: Actionable | Actionable[]) {
+  const { recheck } = useAuthSession()
   const env = process.env.BUYER_DRAFT_SCOPE
   const key = account && env ? `jinbankuai:review-demand:v1:${env}:${account}` : null
   // Unsent edits stay in this account's mounted workspace, scoped to one exact revision.
@@ -97,13 +122,15 @@ export function useReviewSubmission(account: string, onComplete: (item: Reviewed
     return { readyKey: null, initialPending: null }
   })
   const [pending, setPending] = useState<ReviewBody | null>(initialPending)
-  const [action, setAction] = useState<"send" | "check" | "retry" | null>(null)
-  const [canRetry, setCanRetry] = useState(false)
+  const [action, setAction] = useState<ReviewMode | null>(null)
+  const [missing, setMissing] = useState(false)
   const [confirmRetry, setConfirmRetry] = useState(false)
   const [confirmEnd, setConfirmEnd] = useState(false)
+  // 详情已撤权或版本变化时，旧分页中的同一对象不再提供重试，刷新列表后重新判定。
+  const [unavailable, setUnavailable] = useState<Actionable | null>(null)
   const candidates = Array.isArray(selected) ? selected : selected ? [selected] : []
-  const retryHere = pending && "action" in pending && canRetry ? candidates.find(line => canActOn(line, pending)) : undefined
-  const canEndCheck = canRetry && !retryHere && pending && "action" in pending
+  const retryHere = pending && "action" in pending && missing ? candidates.find(line => line !== unavailable && canActOn(line, pending)) : undefined
+  const canEndCheck = missing && !retryHere && pending !== null
   const [error, setError] = useState(readyKey ? "" : "无法读取本次会话的审核记录，暂不能提交。请先核对浏览器会话存储。")
   const active = useRef<string | null>(null)
   const writing = useRef(false)
@@ -113,105 +140,113 @@ export function useReviewSubmission(account: string, onComplete: (item: Reviewed
     return () => { active.current = null }
   }, [key, account])
 
-  // The original target may already be locked or completed on another client.
-  function endCheck() {
-    if (!key || key !== active.current || key !== readyKey || !canEndCheck || !confirmEnd || writing.current) return
-    setConfirmEnd(false)
-    try {
-      const saved = readUnverified(key, account)
-      if (saved?.request_id !== pending.request_id) {
-        setPending(saved)
-        setCanRetry(false)
-        setError("待核对记录已变化，请重新核对。")
-        return
-      }
-      sessionStorage.removeItem(key)
-      setPending(null)
-      setCanRetry(false)
-      setError("已结束本次核对，未重新提交审核。")
-    } catch { setError("未能结束核对，请检查浏览器会话存储。") }
-  }
-
-  async function submit(body: ReviewBody, mode: "send" | "check" | "retry") {
+  async function submit(body: ReviewBody, mode: ReviewMode) {
     if (!key || writing.current || active.current !== key || readyKey !== key || body.expected_reviewer_open_id !== account ||
-        (mode === "send" ? !!pending : body !== pending || (mode === "retry" && (!retryHere || !confirmRetry)))) return
-    // A previous one-step decision is only eligible for receipt lookup.
-    if (mode !== "check" && (!("action" in body) || !candidates.some(line => canActOn(line, body)))) return
-    writing.current = true
-    setAction(mode)
+        (mode === "send" ? !!pending : body !== pending)) return
+    if (mode === "end" && (!canEndCheck || !confirmEnd)) return
+    if (mode === "retry" && (!retryHere || !confirmRetry)) return
+    if (mode === "send" && (!("action" in body) || !candidates.some(line => canActOn(line, body)))) return
+    const serialized = JSON.stringify(body)
+    const stillCurrent = () => {
+      if (active.current !== key) return false
+      if (sessionStorage.getItem(key) === serialized) return true
+      setPending(readUnverified(key, account))
+      setMissing(false)
+      setError("待核对记录已变化，请重新核对。")
+      return false
+    }
     setConfirmRetry(false)
     setConfirmEnd(false)
-    setCanRetry(false)
+    setMissing(false)
     setError("")
     try {
       if (mode === "send") {
         const existing = readUnverified(key, account)
         if (existing) {
           setPending(existing)
-          setAction(null)
-          writing.current = false
           return
         }
-        sessionStorage.setItem(key, JSON.stringify(body))
-      }
+        sessionStorage.setItem(key, serialized)
+      } else if (!stillCurrent()) return
     } catch {
       setError("无法保存待核对记录，尚未提交。请检查浏览器会话存储。")
-      setAction(null)
-      writing.current = false
       return
     }
+    writing.current = true
+    setAction(mode)
     setPending(body)
     try {
-      if (mode === "retry" && retryHere?.status === "pending") {
-        const panel = await getReviewPanel(retryHere, AbortSignal.timeout(15000))
-        if (key !== active.current) return
-        if (!panel.can_submit) throw new ApiError("当前需求未开放提交和驳回。", 403)
-        if ("scope" in body && body.action === "submit" && panel.size_breakdown_required !== true) {
-          setCanRetry(true)
-          setError("当前服务尚未启用逐行配码，未重发审核。请刷新后重新核对。")
-          return
-        }
+      // 第一次回读可能早于写入事务提交。结束或重试时再查本人回执，优先使用迟到的结果。
+      const user = mode === "send" ? null : await recheck()
+      if (mode !== "send" && user?.open_id !== account) {
+        if (active.current === key) setError("无法确认原审核账号，请使用办理时的飞书账号继续核对。")
+        return
       }
-      const result = mode !== "check" && "action" in body
-        ? await submitPurchaseAction(body, AbortSignal.timeout(20000))
-        : await readPurchaseRequest(body.request_id, AbortSignal.timeout(15000))
-      if (key !== active.current) return
+      if (mode !== "send" && !stillCurrent()) return
+      let result = mode === "send" ? null : await lookupPurchaseReceipt(body.request_id)
+      if (mode !== "send" && !stillCurrent()) return
+      if (!result && mode === "check") {
+        setMissing(true)
+        const legacy = !("action" in body) || ("scope" in body ? !validSubmissionTargets(body) : !("approved_quantity" in body))
+        const tab = "approved_quantity" in body ? "采购确认" : "待审核采购需求"
+        setError(legacy ? "暂未查到旧版审核记录，请核对原申请。旧版操作不能重发。"
+          : `暂未查到审核记录。请在「${tab}」核对原需求，仍可办理时可按原编号重试。`)
+        return
+      }
+      if (!result && mode === "end") {
+        sessionStorage.removeItem(key)
+        setPending(null)
+        setError("仍未查到回执，已结束本机核对。请刷新列表确认办理状态。")
+        return
+      }
+      if (!result && "action" in body) {
+        if (mode === "retry") {
+          if (!retryHere) return
+          const access = user?.purchase_access
+          if (("scope" in body ? access?.can_read_reviews : access?.can_read_confirmations) !== true) {
+            setUnavailable(retryHere)
+            setError("当前账号的办理权限已变化，未重发审核。请刷新列表后核对原结果。")
+            return
+          }
+          const reason = await checkRetryTarget(retryHere, body)
+          if (!stillCurrent()) return
+          if (reason) {
+            setUnavailable(retryHere)
+            setError(`${reason}未重发审核，请刷新列表后核对原结果。`)
+            return
+          }
+        }
+        result = await submitPurchaseAction(body, AbortSignal.timeout(20000))
+        if (!stillCurrent()) return
+      }
+      if (!result) return
       if (result.kind === "create" || result.request_id !== body.request_id || (result.kind === "review"
         ? !("decision" in body) || !reviewResultMatches(result.item, body)
         : !("action" in body) || !matchesPurchaseAction(result, body))) throw new Error("返回的审核结果与确认内容不一致")
-      if (readUnverified(key, account)?.request_id === body.request_id) sessionStorage.removeItem(key)
+      sessionStorage.removeItem(key)
       setPending(null)
       discardDraft(body)
       onComplete("scope" in result ? result : result.item)
     } catch (reason) {
       if (active.current !== key) return
       const failure = reason instanceof ApiError ? reason : null
-      const missing = mode === "check" && failure?.status === 404 &&
-        (failure.payload as { code?: string } | undefined)?.code === "purchase_request_not_found"
-      // 旧逐行审核及整单未配码的提交仅回读，明确未找到时改用新版办理。
-      const unsized = missing && "scope" in body && !validSubmissionTargets(body)
-      const migrated = missing && "action" in body && !("scope" in body) && !("approved_quantity" in body) &&
-        candidates.some(line => "scope" in line && line.request_id === body.source_request_id)
-      if (missing && "action" in body && !migrated && !unsized) {
-        setCanRetry(true)
-        const tab = "approved_quantity" in body ? "采购确认" : "待审核采购需求"
-        setError(candidates.some(line => canActOn(line, body))
-          ? `未查到原审核记录。请在「${tab}」核对原需求后按原编号重试。`
-          : `未查到原审核记录。请在「${tab}」核对原需求。已锁定或办结的需求可结束核对。`)
-      } else if (failure && (missing || (mode !== "check" && [400, 401, 403, 404, 405, 409, 422].includes(failure.status)))) {
+      // 面板、商品资料或重试失败都不能证明首次操作失败，保留原记录继续核对。
+      if (mode === "send" && failure && [400, 401, 403, 405, 409, 422].includes(failure.status)) {
         try {
-          if (readUnverified(key, account)?.request_id === body.request_id) sessionStorage.removeItem(key)
+          if (!stillCurrent()) return
+          sessionStorage.removeItem(key)
           setPending(null)
-          setError(unsized ? "未查到原审核记录，请重新打开申请，逐行配码后提交。"
-            : migrated ? "未查到原单行审核记录，请重新核对整份申请的待审明细后办理。"
-            : missing ? "未查到旧版审核记录，请在待审核采购需求中核对原明细，按新流程办理。" : failure.message)
+          setError(failure.message)
           if (failure.status === 409) {
             discardDraft(body)
             onConflict(body)
           }
         } catch { setError("未能清理待核对记录，请保留当前页面并核对。") }
+      } else if (mode === "retry" && failure) {
+        if (retryHere && [403, 409].includes(failure.status)) setUnavailable(retryHere)
+        setError(`${failure.message} 请刷新列表后核对原结果。`)
       } else {
-        setError(mode === "check" ? "暂时无法核实原审核结果，请稍后再查。" : "提交结果暂未确认，请先查询原审核记录。")
+        setError(mode === "check" || mode === "end" ? "暂时无法核实原审核结果，请稍后再查。" : "提交结果暂未确认，请先查询原审核记录。")
       }
     } finally {
       writing.current = false
@@ -238,14 +273,17 @@ export function useReviewSubmission(account: string, onComplete: (item: Reviewed
         {canEndCheck && <Button disabled={!!action} variant="outline" onClick={() => setConfirmEnd(true)}>结束核对</Button>}
         {canEndCheck && confirmEnd && <ConfirmationDialog open title="结束这笔审核的核对？" onClose={() => setConfirmEnd(false)}>
           <OriginalReview body={pending} />
-          <p className="mt-3">请核对原申请的当前状态。确认后将清除本机这笔待核对记录。</p>
+          <p className="mt-3">将再查一次原审核结果。仍未查到时只清除本机记录，原审核可能还在处理中，结束核对不会撤销审核。</p>
           <div className="mt-4 flex justify-end gap-2">
             <Button variant="outline" onClick={() => setConfirmEnd(false)}>取消</Button>
-            <Button onClick={endCheck}>确认结束核对</Button>
+            <Button onClick={() => void submit(pending, "end")}>确认结束核对</Button>
           </div>
         </ConfirmationDialog>}
         {pending && retryHere && confirmRetry && <ConfirmationDialog open title="确认重试原审核" onClose={() => setConfirmRetry(false)}>
-          <p className="mb-2 font-semibold">{"scope" in retryHere ? "运营备货申请" : retryHere.goods_no} · {retryHere.applicant_name}</p>
+          <div className="mb-2 flex flex-wrap items-center gap-2 font-semibold">
+            {"scope" in retryHere ? "运营备货申请" : retryHere.goods_no}
+            <RetryApplicant line={retryHere} />
+          </div>
           <OriginalReview body={pending} />
           <div className="mt-4 flex justify-end gap-2">
             <Button variant="outline" onClick={() => setConfirmRetry(false)}>取消</Button>
@@ -260,10 +298,14 @@ export function useReviewSubmission(account: string, onComplete: (item: Reviewed
 
 type Submission = ReturnType<typeof useReviewSubmission>
 
-export function ConfirmPurchaseDialog({ line, action, account, submission, onClose }: {
+export function ConfirmPurchaseDialog({ line, showLine, submitterAvatar, action, account, submission, onClose }: {
   line: AwaitingConfirmation; action: PurchaseAction["action"]; account: string; submission: Submission; onClose: () => void
+  showLine?: boolean; submitterAvatar?: string | null
 }) {
   const [error, setError] = useState("")
+  const details = useConfirmationProductDetails(line)
+  const reason = details.result.status === "success" ? purchaseConfirmationBlockReason(line, details.result.data) : null
+  const blocked = submission.locked || details.result.status !== "success" || !!reason
   const reject = action === "reject"
   const draft = submission.drafts[draftKey(line)] ?? {
     qty: String(line.quantity), arrival: line.expected_arrival_date, approvalNote: "", rejectionReason: "",
@@ -275,7 +317,7 @@ export function ConfirmPurchaseDialog({ line, action, account, submission, onClo
   }
   function confirm(event: FormEvent) {
     event.preventDefault()
-    if (submission.locked || !line.can_confirm) return
+    if (blocked) return
     if (reject && !note.trim()) { setError("请填写驳回原因。"); return }
     if (!/^\d+$/.test(draft.qty) || Number(draft.qty) < 1 || Number(draft.qty) > line.quantity || !readArrivalDate(draft.arrival)) {
       setError("请检查拟确认数量和到货日期。")
@@ -289,15 +331,10 @@ export function ConfirmPurchaseDialog({ line, action, account, submission, onClo
   return (
     <ConfirmationDialog open title={reject ? "采购确认 · 驳回" : "采购确认 · 提交"} onClose={onClose} busy={submission.busy} stickyHeader>
       <form className="space-y-4 text-sm" onSubmit={confirm}>
-        <DemandSummary line={line} />
-        <div className="border-border bg-muted/40 grid grid-cols-3 gap-3 rounded-lg border px-4 py-3">
-          {([["总库存", line.inventory_quantity], ["近 7 天销量", line.sales_7d], ["近 30 天销量", line.sales_30d]] as const).map(([label, value]) => (
-            <dl key={label} className="min-w-0"><dt className="text-muted-foreground text-xs">{label}</dt><dd className="tabular mt-1 font-semibold">{value ?? "—"}</dd></dl>
-          ))}
-        </div>
-        {isDirectConfirmation(line) && <p className="text-muted-foreground">商品组新增，免初审，直接进入采购确认</p>}
-        {line.forward_note && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]"><span className="text-muted-foreground mr-3">审核意见</span>{line.forward_note}</p>}
-        <fieldset className="border-border grid min-w-0 gap-4 border-t pt-4 sm:grid-cols-2" disabled={submission.locked}>
+        <DemandSummary line={line} showLine={showLine} submitterAvatar={submitterAvatar} />
+        <ConfirmationProductDetails {...details} />
+        {reason && <p role="alert" className="text-danger-text">{reason}</p>}
+        <fieldset className="border-border grid min-w-0 gap-4 border-t pt-4 sm:grid-cols-2" disabled={blocked}>
           <label className="grid min-w-0 gap-1.5">拟确认数量（双）
             <Input required type="number" min={1} max={line.quantity} step={1} inputMode="numeric" value={draft.qty}
               className={`${control} tabular`} onChange={event => edit({ qty: event.target.value })} />
@@ -318,7 +355,7 @@ export function ConfirmPurchaseDialog({ line, action, account, submission, onClo
         {submission.notice}
         <div className="flex justify-end gap-2">
           <Button variant="outline" className={control} disabled={submission.busy} onClick={onClose}>取消</Button>
-          <Button type="submit" className={control} disabled={submission.locked}>{submission.busy ? "处理中…" : reject ? "确认驳回" : "确认提交"}</Button>
+          <Button type="submit" className={control} disabled={blocked}>{submission.busy ? "处理中…" : reject ? "确认驳回" : "确认提交"}</Button>
         </div>
       </form>
     </ConfirmationDialog>

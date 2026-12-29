@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { useCallback, useState, type FormEvent, type ReactNode } from "react"
+import { useCallback, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { Plus } from "lucide-react"
 import { useAuthSession } from "@/components/jinbankuai/auth-session"
 import { DemandStatusBadge } from "@/components/jinbankuai/demand-status-badge"
@@ -19,6 +19,7 @@ import { useReadResult } from "@/lib/jinbankuai/use-read-result"
 import { NEW_STOCKING_REQUEST, VIEW_STOCKING_REQUEST } from "@/lib/jinbankuai/workspace-pages"
 import { StockingApprovalProgress } from "./stocking-approval-progress"
 import { StockingGoodsImage } from "./stocking-goods-image"
+import { forgetStockingList, readStockingList, rememberStockingList } from "./stocking-list-state"
 import { categoryOptions, channelOptions } from "./stocking-request-options"
 
 const PAGE_SIZE = 20
@@ -38,8 +39,12 @@ function RequestCell({ label, children }: { label: string; children: ReactNode }
 export default function StockingRequestsPage() {
   const { state: session } = useAuthSession()
   const signedInUser = session.status === "authenticated" ? session.user : null
-  const [page, setPage] = useState(1)
-  const [filters, setFilters] = useState<StockingRequestFilters>({})
+  const [saved] = useState(() => readStockingList(signedInUser?.open_id ?? ""))
+  const [page, setPage] = useState(saved?.page ?? 1)
+  const [filters, setFilters] = useState<StockingRequestFilters>(saved?.filters ?? {})
+  const [draft, setDraft] = useState<StockingRequestFilters>(saved?.draft ?? {})
+  const restore = useRef(saved)
+  const tableContainer = useRef<HTMLDivElement>(null)
   const [progressRequest, setProgressRequest] = useState<StockingSummary | null>(null)
   const load = useCallback((signal: AbortSignal) => listStockingRequests(page, PAGE_SIZE, filters,
     AbortSignal.any([signal, AbortSignal.timeout(15000)])), [page, filters])
@@ -47,19 +52,33 @@ export default function StockingRequestsPage() {
   const data = result.status === "success" ? result.data : null
   const applicantAvatar = useApplicantAvatars(data?.items, signedInUser)
 
+  useLayoutEffect(() => { forgetStockingList() }, [])
+  useLayoutEffect(() => {
+    if (!data || !restore.current) return
+    if (tableContainer.current) tableContainer.current.scrollLeft = restore.current.scrollLeft
+    window.scrollTo(0, restore.current.scrollY)
+    restore.current = undefined
+  }, [data])
+
+  function rememberList() {
+    if (signedInUser) rememberStockingList(signedInUser.open_id, {
+      filters, draft, page, scrollY: window.scrollY, scrollLeft: tableContainer.current?.scrollLeft ?? 0,
+    })
+  }
+
   function applyFilters(next: StockingRequestFilters) {
+    restore.current = undefined
     setPage(1)
     setFilters(next)
   }
 
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const draft = new FormData(event.currentTarget)
     applyFilters({
-      goods_no: String(draft.get("goods_no") ?? "").trim() || undefined,
-      channel: String(draft.get("channel") ?? "") || undefined,
-      category: String(draft.get("category") ?? "") || undefined,
-      applicant_name: String(draft.get("applicant_name") ?? "").trim() || undefined,
+      goods_no: draft.goods_no?.trim() || undefined,
+      channel: draft.channel || undefined,
+      category: draft.category || undefined,
+      applicant_name: draft.applicant_name?.trim() || undefined,
     })
   }
 
@@ -67,7 +86,7 @@ export default function StockingRequestsPage() {
     <div className="app-content-wide min-w-0">
       <header className="page-header">
         <h1 className="page-title">运营备货申请</h1>
-        {signedInUser?.can_create_stocking_request === true && <Link href={NEW_STOCKING_REQUEST} className={`${buttonClassName} bg-primary text-primary-foreground min-h-11 self-start hover:opacity-90 md:min-h-9`}>
+        {signedInUser?.can_create_stocking_request === true && <Link href={NEW_STOCKING_REQUEST} onNavigate={rememberList} className={`${buttonClassName} bg-primary text-primary-foreground min-h-11 self-start hover:opacity-90 md:min-h-9`}>
           <Plus aria-hidden="true" className="size-4" />
           新增申请
         </Link>}
@@ -78,29 +97,33 @@ export default function StockingRequestsPage() {
         role="search"
         className="surface-panel grid grid-cols-2 items-end gap-x-3 gap-y-4 p-4 lg:grid-cols-[repeat(4,minmax(0,1fr))_auto] [&_[data-slot=native-select-wrapper]]:w-full"
         onSubmit={search}
-        onReset={() => applyFilters({})}
+        onReset={(event) => { event.preventDefault(); setDraft({}); applyFilters({}) }}
       >
         <label className={filterFieldClass}>
           货号
-          <Input name="goods_no" placeholder="输入货号" autoComplete="off" maxLength={64} className="h-11 md:h-9" />
+          <Input name="goods_no" placeholder="输入货号" autoComplete="off" maxLength={64} className="h-11 md:h-9"
+            value={draft.goods_no ?? ""} onChange={(event) => setDraft({ ...draft, goods_no: event.target.value })} />
         </label>
         <label className={filterFieldClass}>
           售卖渠道
-          <NativeSelect name="channel" className={filterSelectClass} defaultValue="">
+          <NativeSelect name="channel" className={filterSelectClass} value={draft.channel ?? ""}
+            onChange={(event) => setDraft({ ...draft, channel: event.target.value })}>
             <NativeSelectOption value="">全部</NativeSelectOption>
             {channelOptions.map((option) => <NativeSelectOption key={option}>{option}</NativeSelectOption>)}
           </NativeSelect>
         </label>
         <label className={filterFieldClass}>
           申请类别
-          <NativeSelect name="category" className={filterSelectClass} defaultValue="">
+          <NativeSelect name="category" className={filterSelectClass} value={draft.category ?? ""}
+            onChange={(event) => setDraft({ ...draft, category: event.target.value })}>
             <NativeSelectOption value="">全部</NativeSelectOption>
             {categoryOptions.map((option) => <NativeSelectOption key={option}>{option}</NativeSelectOption>)}
           </NativeSelect>
         </label>
         <label className={filterFieldClass}>
           申请人
-          <Input name="applicant_name" placeholder="输入申请人姓名" autoComplete="off" maxLength={128} className="h-11 md:h-9" />
+          <Input name="applicant_name" placeholder="输入申请人姓名" autoComplete="off" maxLength={128} className="h-11 md:h-9"
+            value={draft.applicant_name ?? ""} onChange={(event) => setDraft({ ...draft, applicant_name: event.target.value })} />
         </label>
         <div className="flex gap-2 max-lg:col-span-full">
           <Button type="submit" className="min-h-11 md:min-h-9">查询</Button>
@@ -109,7 +132,7 @@ export default function StockingRequestsPage() {
       </form>
 
       <section className="surface-panel overflow-hidden" aria-label="运营备货申请列表" aria-busy={result.status === "loading"}>
-        <Table aria-label="运营备货申请记录" role="table" className="max-lg:block lg:[&_tr>:not(:last-child)]:border-r">
+        <Table aria-label="运营备货申请记录" role="table" containerProps={{ ref: tableContainer }} className="max-lg:block lg:[&_tr>:not(:last-child)]:border-r">
           <TableHeader role="rowgroup" className="bg-muted/60 max-lg:sr-only">
             <TableRow role="row" className="border-border hover:bg-transparent">
               {columns.map((column) => <TableHead key={column} scope="col" className="border-border px-2 text-center text-xs whitespace-normal">{column}</TableHead>)}
@@ -142,7 +165,11 @@ export default function StockingRequestsPage() {
                 <RequestCell label="操作">
                   <div className="flex flex-wrap gap-1.5 lg:justify-center">
                     <Link
-                      href={{ pathname: VIEW_STOCKING_REQUEST, query: { submitted_at: item.submitted_at, applicant_open_id: item.applicant_open_id } }}
+                      href={{ pathname: VIEW_STOCKING_REQUEST, query: {
+                        ...(item.request_id === undefined ? {} : { request_id: item.request_id }),
+                        applicant_open_id: item.applicant_open_id, submitted_at: item.submitted_at,
+                      } }}
+                      onNavigate={rememberList}
                       prefetch={false}
                       className={`${buttonClassName} border-border bg-card hover:bg-muted min-h-11 whitespace-nowrap border lg:min-h-9 lg:px-2`}
                     >查看</Link>

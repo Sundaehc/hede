@@ -630,6 +630,17 @@ export async function readPurchaseRequest(requestId: string, signal: AbortSignal
   return result
 }
 
+// 只有本人回执查询明确返回业务 404 才表示暂未找到，网关和其他接口的 404 不能解锁。
+export async function lookupPurchaseReceipt(requestId: string) {
+  try {
+    return await readPurchaseRequest(requestId, AbortSignal.timeout(15000))
+  } catch (reason) {
+    if (reason instanceof ApiError && reason.status === 404 &&
+        (reason.payload as { code?: string } | undefined)?.code === "purchase_request_not_found") return null
+    throw reason
+  }
+}
+
 export type StockingRequestBody = {
   request_id: string
   expected_applicant_open_id: string
@@ -757,9 +768,19 @@ export async function listStockingRequests(page: number, pageSize: number, filte
   return result
 }
 
-export async function getStockingDetail(key: StockingSubmissionKey, signal: AbortSignal) {
+export type StockingDetailKey = StockingSubmissionKey & { request_id?: string }
+
+export async function getStockingDetail(key: StockingDetailKey, signal: AbortSignal) {
+  // 旧链接仅有申请人和完整提交时间。新链接额外核对编号，不改变后端的查询参数。
+  if (key.request_id !== undefined && (typeof key.request_id !== "string" || !IDENTITY_UUID.test(key.request_id))) {
+    throw new ApiError("申请编号无效，请返回清单重新选择。", 400)
+  }
   const detail = await request<StockingDetail>(`/stocking-requests/detail${stockingQuery(key)}`, { signal })
+  if (key.request_id !== undefined && detail?.request_id !== key.request_id) {
+    throw new ApiError("申请编号与所选记录不一致，请返回清单重新选择。", 409)
+  }
   if (detail?.applicant_open_id !== key.applicant_open_id || !sameStockingTime(detail.submitted_at, key.submitted_at) ||
+      (detail.request_id != null && (typeof detail.request_id !== "string" || !IDENTITY_UUID.test(detail.request_id))) ||
       !Array.isArray(detail.lines) || !detail.lines.length ||
       detail.lines.some(line => !Number.isSafeInteger(line?.line_no) || line.line_no < 1) ||
       new Set(detail.lines.map(line => line.line_no)).size !== detail.lines.length) {
@@ -778,7 +799,7 @@ export async function getStockingTrace(summary: StockingSummary, signal: AbortSi
 export type PurchaseDetailKey = Pick<PendingPurchaseRequest, "request_id" | "line_no" | "source"> & Partial<StockingSubmissionKey>
 export type PurchaseDetail = Pick<PendingPurchaseRequest, "request_id" | "source"> &
   Pick<StockingDetail, "channel" | "category" | "description" | "applicant_name" | "applicant_open_id" | "submitted_at"> &
-  StockingDetail["lines"][number]
+  StockingDetail["lines"][number] & { can_confirm?: boolean; revision?: number }
 
 type PurchaseIdentity = Pick<PurchaseDetailKey, "request_id" | "line_no">
 function purchaseLineQuery({ request_id, line_no }: PurchaseIdentity) {
@@ -793,9 +814,9 @@ export async function getPurchaseDetail(key: PurchaseDetailKey, signal: AbortSig
   let detail: PurchaseDetail
   if (key.source === "stocking_request" && key.applicant_open_id && key.submitted_at) {
     // Existing stocking detail is session-protected and keyed by the original timestamp, including microseconds.
-    const data = await getStockingDetail({ applicant_open_id: key.applicant_open_id, submitted_at: key.submitted_at }, signal)
+    const data = await getStockingDetail({ request_id: key.request_id, applicant_open_id: key.applicant_open_id, submitted_at: key.submitted_at }, signal)
     const line = data.lines.find(row => row.line_no === key.line_no)
-    if (!line || (data.request_id != null && data.request_id !== key.request_id)) {
+    if (!line) {
       throw new ApiError("原申请与采购需求明细不匹配，请返回列表重新选择。", 409)
     }
     detail = { ...line, request_id: key.request_id, source: key.source,
@@ -817,19 +838,41 @@ export async function getPurchaseDetail(key: PurchaseDetailKey, signal: AbortSig
   return detail
 }
 
-export async function getPurchaseConfirmationDetail(line: ConfirmationLine, signal: AbortSignal) {
+export async function getPurchaseConfirmationDetail(line: ConfirmationLine | ReviewedDemand, signal: AbortSignal) {
   const detail = await getPurchaseDetail(line, signal)
   if (detail.applicant_open_id !== line.applicant_open_id || !sameStockingTime(detail.submitted_at, line.submitted_at) ||
-      detail.goods_no !== line.goods_no || detail.quantity !== line.quantity) {
+      detail.goods_no !== line.goods_no || detail.quantity !== line.quantity ||
+      detail.expected_arrival_date !== line.expected_arrival_date || (detail.status != null && detail.status !== line.status)) {
     throw new ApiError("商品资料与所选采购确认明细不一致，请刷新列表后重新查看。", 409)
   }
   const { style_no, size_breakdown, confirmation_fields } = detail
+  if ([detail.inventory_quantity, detail.sales_7d, detail.sales_30d].some(value =>
+    value != null && typeof value !== "string" && !Number.isFinite(value))) {
+    throw new ApiError("库存或销量格式异常，请重新读取。", 502)
+  }
   if ((style_no != null && typeof style_no !== "string") ||
       (size_breakdown != null && (!Array.isArray(size_breakdown) || !size_breakdown.every(validPurchaseSize))) ||
       (confirmation_fields != null && !validPurchaseFields(confirmation_fields))) {
     throw new ApiError("款号或配码资料格式异常，请重新读取。", 502)
   }
+  // 旧资料可能只有文字比例或缺少双数。完整配码按原申请量核对，终审调减不改变申请配码。
+  if (size_breakdown?.length && size_breakdown.every((row): row is SizeDetail["size_breakdown"][number] =>
+    typeof row.quantity === "number" && typeof row.ratio === "number") && !validBreakdown(size_breakdown, line.quantity, true)) {
+    throw new ApiError("配码与原申请的数量或比例不一致，请核对后重新读取。", 502)
+  }
   return detail
+}
+
+// 商品新增详情会重新计算办理权限。详情可以收紧列表授权，不能代替列表授权。
+export function purchaseConfirmationBlockReason(line: AwaitingConfirmation, detail: PurchaseDetail): string | null {
+  if (line.can_confirm !== true || (detail.can_confirm !== undefined && detail.can_confirm !== true)) {
+    return "当前账号已无法办理这条采购确认，请刷新列表后重新查看。"
+  }
+  if (!Number.isSafeInteger(line.revision) || line.revision < 1 ||
+      (detail.revision !== undefined && detail.revision !== line.revision)) {
+    return "这条采购需求的版本已变化，请刷新列表后重新查看。"
+  }
+  return null
 }
 
 function validPurchaseSize(row: PurchaseSizeRow) {
@@ -1183,14 +1226,25 @@ function qs(params: Record<string, unknown>): string {
   return s ? `?${s}` : ""
 }
 
-export function listStyles(
+export async function listStyles(
   q: StyleListQuery = {},
   options?: { signal?: AbortSignal },
 ) {
-  return request<PageData<StyleItem>>(
-    `/styles${qs(q as Record<string, unknown>)}`,
+  const workflow = q.workflow_version ?? 2
+  const pageSize = q.page_size ?? 20
+  const result = await request<PageData<StyleItem>>(
+    `/styles${qs({ ...q, workflow_version: workflow })}`,
     options,
   )
+  // 旧服务可能忽略流程参数，不能把混合结果和总数当作当前流程展示。
+  const page = q.page ?? 1
+  if (!Array.isArray(result?.items) || result.page !== page || result.page_size !== pageSize ||
+      !Number.isSafeInteger(result.total) || result.total < 0 ||
+      result.items.length !== Math.max(0, Math.min(pageSize, result.total - (page - 1) * pageSize)) ||
+      result.items.some(item => item?.workflow_version !== workflow)) {
+    throw new ApiError("款式清单与当前流程或分页不一致，请刷新重试。", 502)
+  }
+  return result
 }
 
 export function getStyle(styleNo: string, options?: { signal?: AbortSignal }) {

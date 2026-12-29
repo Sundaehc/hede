@@ -1,6 +1,24 @@
 # 进板块升级与验收
 
-本次从 `E:\jinbankuai` 本地已有的 `origin/codex/procurement-8137-20261215` 同步至 `1dac7d4`。保留赫德的登录、页面授权、飞书身份映射、US3 图片读取和单独的进板块数据库配置。前端仍经 `/api/jinbankuai` 代理到后端 `/jinbankuai`。
+上游为 [Gitee 进板块仓库](https://gitee.com/wei-jijian/jinbankuai)。当前已接入的提交号见 [upstream-revision.txt](upstream-revision.txt)。保留赫德的登录、页面授权、飞书身份映射、US3 图片读取和单独的进板块数据库配置。前端仍经 `/api/jinbankuai` 代理到后端 `/jinbankuai`。
+
+## 代码自动同步
+
+Windows 计划任务 `HedeSyncJinbankuaiCode` 在注册账号登录期间每小时检查一次。首次从 `1dac7d4` 升至 `27a9d3c`，包含商品进度和超期清单的新流程与历史查询、单货号分批备货、采购确认和异常回执核对。此次没有新增数据库迁移。
+
+- 同时检查 `codex/procurement-8137-20261215` 和 `main`。仅沿包含当前版本和两个分支最新提交的历史向前更新。分支分叉、缺少可延续的版本或本地主项目不在 `main` 时暂停应用。其他试验分支不参与合并。
+- 从独立的 Git 缓存读取上次接入版本与新版本的差异。后端的 `api`、`domain`、`storage` 映射到 `backend/jinbankuai/`，前端保留 `app/jinbankuai` 和 `components/jinbankuai`，独立项目的 `lib` 映射到 `frontend/lib/jinbankuai`。先转换导入路径，再与本地代码做三方合并。上游文档和独立测试目录不自动复制。
+- 脚本检查 Python 语法和前端候选文件的 TypeScript 类型。遇到授权入口等受保护文件、依赖或迁移变动、删除、冲突、待更新文件有其他未提交编辑或检查失败时，保留原版本并记录原因。处理时先核对日志和上游差异。仅在完整人工合入并验证后才能手工更新提交号。
+- 自动同步只写入本项目工作区。发布时将版本文件和对应业务代码一起提交，按原方式手动加载前后端。脚本不会推送、迁移数据库、修改 `E:\jinbankuai` 或重启服务。业务数据定时同步仍由原有任务控制。
+- 在项目根目录执行以下命令查看状态或立即试跑。日志、备份、同步文件摘要和独立仓库保存在 Git 已忽略的 `outputs/jinbankuai-sync/`。未提交同步结果前保留该目录，避免丢失用于区分本地编辑的文件摘要。
+
+```powershell
+Get-ScheduledTaskInfo -TaskName HedeSyncJinbankuaiCode
+Get-Content -LiteralPath outputs\jinbankuai-sync\sync.log -Encoding utf8 -Tail 10
+Start-ScheduledTask -TaskName HedeSyncJinbankuaiCode
+```
+
+迁移开发机时，在拥有 Gitee 读取权限的 Windows 账号下按 `backend/scripts/configure_jinbankuai_sync.ps1` 注册。需要可用的 Git、Python 3.11 以上、Node.js 和已安装的前端依赖。计划任务使用无窗口解释器，手动运行 `python -I -X utf8 backend/scripts/sync_jinbankuai.py` 仅检查，加 `--apply` 才会写入。
 
 ## 升级数据库
 

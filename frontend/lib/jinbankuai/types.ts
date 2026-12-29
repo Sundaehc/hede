@@ -210,7 +210,10 @@ export interface StyleImage {
   fallback_urls?: string[]
 }
 
+export type StyleWorkflowVersion = 1 | 2
+
 export interface StyleItem {
+  workflow_version: StyleWorkflowVersion
   style_no: string
   is_archived?: boolean
   image?: StyleImage | null
@@ -737,6 +740,7 @@ export interface ApiResponse<T> {
 }
 
 export interface StyleListQuery {
+  workflow_version?: StyleWorkflowVersion
   node?: string
   status?: FlowStatus
   owner?: string

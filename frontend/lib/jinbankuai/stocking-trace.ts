@@ -8,7 +8,7 @@ export type ApprovalStep = StockingProgressEvent & {
   result: DemandDecision
 }
 export type TrackedLine = DetailLine & { steps: ApprovalStep[] }
-export type ApprovalPhase = { stage: ApprovalStep["stage"]; status: DemandStatus; records: ApprovalStep[] }
+export type ApprovalPhase = { stage: ApprovalStep["stage"]; status: Exclude<DemandStatus, "mixed">; records: ApprovalStep[] }
 export type StockingTrace = StockingProgress & { lines: TrackedLine[]; phases: ApprovalPhase[] }
 
 const hasText = (value: unknown): value is string => typeof value === "string" && !!value.trim()
@@ -83,9 +83,9 @@ function approvalPhases(lines: TrackedLine[], initial: ApprovalStep[], confirmat
   const phases: ApprovalPhase[] = []
   function add(stage: ApprovalPhase["stage"], records: ApprovalStep[], waiting: boolean) {
     if (!records.length && !waiting) return
-    const first = records[0]?.result
-    const status = !first ? (stage === "confirmation" ? "confirming" : "pending")
-      : waiting ? "partial" : records.every(record => record.result === first) ? first : "mixed"
+    const status = !records.length ? (stage === "confirmation" ? "confirming" : "pending")
+      : records.some(record => record.result === "rejected") ? "rejected"
+      : waiting ? "partial" : "approved"
     phases.push({ stage, status, records })
   }
   // 旧版详情可能没有逐行状态。无办理凭据的行不能计入已通过的阶段。
@@ -95,7 +95,7 @@ function approvalPhases(lines: TrackedLine[], initial: ApprovalStep[], confirmat
     line.status == null && (batch === "confirming" || batch === "partial" || batch === "rejected") &&
     line.steps.length === 1 && line.steps[0].stage === "submission" && line.steps[0].result === "approved"
   ))
-  const historical = !pending && initial.every(record => record.stage === "review")
+  const historical = initial.length > 0 && initial.every(record => record.stage === "review")
   add(historical ? "review" : "submission", initial, pending)
   add("confirmation", confirmations, confirming)
   return phases
@@ -118,12 +118,20 @@ export function assembleStockingTrace(summary: StockingSummary, detail: Stocking
     if (time == null || previous == null || time < previous) return null
     previous = time
     if (event.scope === "request") {
-      // 旧申请可能已有逐行审核结果。整单初审必须恰好覆盖当时尚未办理的所有行。
       const step = readStep(event, false)
-      const pending = lines.filter(line => !line.steps.length)
-      const targets = new Set(event.line_nos)
-      if (!step || !pending.length || pending.length !== targets.size || pending.some(line => !targets.has(line.line_no))) return null
-      for (const line of pending) line.steps.push(step)
+      const numbers = event.line_nos
+      if (!step || !numbers?.length || initial.some(record => record.scope === "request")) return null
+      let targets = lines.filter(line => !line.steps.length)
+      if (numbers.length < targets.length) {
+        // 历史拆分申请保留已锁定的待审行。仅在原单、整单状态与实际办理凭据均可核对时跳过这些行。
+        const status = lines.some(line => line.status === "rejected") ? "rejected" : "partial"
+        if (ids.length !== 3 || detail.status !== status || progress.status !== status) return null
+        targets = targets.filter(line => line.status !== "pending")
+        if (targets.some(line => !line.status || (step.result === "approved"
+          ? !line.forwarded_by || !line.forwarded_at : !line.reviewer_name || !line.reviewed_at))) return null
+      }
+      if (numbers.length !== targets.length || targets.some((line, i) => line.line_no !== numbers[i])) return null
+      for (const line of targets) line.steps.push(step)
       initial.push(step)
       continue
     }

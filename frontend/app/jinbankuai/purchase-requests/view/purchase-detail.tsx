@@ -9,12 +9,13 @@ import { DemandStatusBadge } from "@/components/jinbankuai/demand-status-badge"
 import { Button, buttonClassName } from "@/components/ui/button"
 import { useRememberTabQuery, useWorkspaceTabHref } from "@/components/jinbankuai/workspace-tabs"
 import {
-  ApiError, getPersonByOpenId, getPurchaseDetail, getStockingDetail, type PurchaseDetailKey, type StockingDetail, type StockingSubmissionKey,
+  ApiError, getPurchaseDetail, getStockingDetail, type PurchaseDetailKey, type StockingDetail, type StockingDetailKey,
 } from "@/lib/jinbankuai/api"
 import { show } from "@/lib/jinbankuai/fields"
 import { isStockingTime } from "@/lib/jinbankuai/stocking-time"
 import { showRecordTime } from "@/lib/jinbankuai/style-detail"
 import { IDENTITY_UUID } from "@/lib/jinbankuai/style-identity"
+import { useApplicantAvatars } from "@/lib/jinbankuai/use-applicant-avatars"
 import { useReadResult } from "@/lib/jinbankuai/use-read-result"
 import { PURCHASE_REQUESTS, VIEW_PURCHASE_REQUEST } from "@/lib/jinbankuai/workspace-pages"
 import { StockingGoodsImage } from "../../stocking-requests/stocking-goods-image"
@@ -33,7 +34,7 @@ const loadingPanel = <p role="status" className="surface-panel text-muted-foregr
 const headingClass = "border-border flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3.5 md:px-5"
 const fieldClass = "min-w-0 text-sm [overflow-wrap:anywhere] [&_dt]:text-muted-foreground [&_dt]:mb-1 [&_dt]:text-xs"
 
-type PurchaseSelection = PurchaseDetailKey | (StockingSubmissionKey & { source: "stocking_request"; request_id?: string })
+type PurchaseSelection = PurchaseDetailKey | (StockingDetailKey & { source: "stocking_request" })
 type PurchaseView = StockingDetail & { source: PurchaseDetailKey["source"] }
 type DisplayPurchaseLine = PurchaseView["lines"][number] & { last_arrival_date: string }
 
@@ -78,11 +79,8 @@ async function loadPurchase(selection: PurchaseSelection, signal: AbortSignal): 
     const line = await getPurchaseDetail(selection, signal)
     return { ...line, lines: [line] }
   }
-  // 旧详情没有编号时，getStockingDetail 仍会核对申请人和完整提交时间。
+  // 旧链接可能没有编号。详情接口统一核对链接中已有的申请标识。
   const request = await getStockingDetail(selection, signal)
-  if (request.request_id != null && request.request_id !== selection.request_id) {
-    throw new ApiError("原申请与采购需求不匹配，请返回列表重新选择。", 409)
-  }
   const lines = [...request.lines].sort((a, b) => a.line_no - b.line_no)
   if (lines.length > 200 || lines.some((line, index) => line.line_no !== index + 1 ||
       typeof line.goods_no !== "string" || !line.goods_no.trim() || !Number.isSafeInteger(line.quantity) || line.quantity < 1 ||
@@ -96,15 +94,8 @@ async function loadPurchase(selection: PurchaseSelection, signal: AbortSignal): 
 function PurchaseLines({ detail }: { detail: PurchaseView }) {
   const displayLines = useMemo(() => summarizePurchaseLines(detail.lines), [detail.lines])
   const { state: session } = useAuthSession()
-  const sessionAvatar = session.status === "authenticated" && session.user.open_id === detail.applicant_open_id
-    ? session.user.avatar_url : null
-  const loadAvatar = useCallback(async (signal: AbortSignal) => {
-    if (sessionAvatar) return sessionAvatar
-    const person = await getPersonByOpenId(detail.applicant_open_id, AbortSignal.any([signal, AbortSignal.timeout(6000)]))
-    return person?.avatar_url ?? null
-  }, [detail.applicant_open_id, sessionAvatar])
-  const { result: avatarResult } = useReadResult(loadAvatar)
-  const avatarUrl = avatarResult.status === "success" ? avatarResult.data : sessionAvatar
+  const applicants = useMemo(() => [detail], [detail])
+  const avatarFor = useApplicantAvatars(applicants, session.status === "authenticated" ? session.user : null)
   return (
     <>
       <section className="surface-panel min-w-0" aria-labelledby="purchase-info-title">
@@ -112,10 +103,10 @@ function PurchaseLines({ detail }: { detail: PurchaseView }) {
           <h2 id="purchase-info-title" className="text-base font-semibold">申请信息</h2>
         </header>
         <dl className={`${fieldClass} grid grid-cols-2 gap-4 p-4 sm:grid-cols-3 md:p-5 lg:grid-cols-[repeat(4,minmax(0,1fr))_minmax(10rem,1.3fr)]`}>
-          <div><dt>需求来源</dt><dd>{detail.source === "manual" ? "商品组新增" : "运营备货申请"}</dd></div>
+          <div><dt>需求来源</dt><dd>{detail.source === "manual" ? "商品新增" : "运营备货申请"}</dd></div>
           <div><dt>申请渠道</dt><dd>{show(detail.channel)}</dd></div>
           <div><dt>申请类别</dt><dd>{show(detail.category)}</dd></div>
-          <div><dt>申请人</dt><dd><OwnerBadge name={detail.applicant_name} avatarUrl={avatarUrl} /></dd></div>
+          <div><dt>申请人</dt><dd><OwnerBadge name={detail.applicant_name} avatarUrl={avatarFor(detail)} /></dd></div>
           <div className="max-lg:col-span-2"><dt>申请时间</dt><dd className="tabular"><time dateTime={detail.submitted_at}>{showRecordTime(detail.submitted_at)}</time></dd></div>
           <div className="border-border col-span-full border-t pt-4"><dt>申请说明</dt><dd className="whitespace-pre-wrap select-text">{show(detail.description)}</dd></div>
         </dl>
@@ -124,7 +115,7 @@ function PurchaseLines({ detail }: { detail: PurchaseView }) {
         <header className={headingClass}>
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <h2 id="purchase-line-title" className="text-base font-semibold">需求明细</h2>
-            <span className="text-muted-foreground text-sm">共 {displayLines.length} 项</span>
+            {displayLines.length > 1 && <span className="text-muted-foreground text-sm">共 {displayLines.length} 个货号</span>}
           </div>
           {detail.status && <DemandStatusBadge status={detail.status} purchase />}
         </header>

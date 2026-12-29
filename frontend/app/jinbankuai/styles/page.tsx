@@ -12,6 +12,7 @@ import "../mobile-records.css"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ArrowUpRight, LoaderCircle, RefreshCw } from "lucide-react"
 import Link from "next/link"
+import { StyleWorkflowToggle } from "@/components/jinbankuai/style-workflow-toggle"
 import { StyleProgressPreview } from "@/components/jinbankuai/style-progress-preview"
 import { OwnerBadges } from "@/components/jinbankuai/owner-badges"
 import { OverdueHours } from "@/components/jinbankuai/overdue-hours"
@@ -34,8 +35,9 @@ import {
   readStylesPageState,
   saveStylesPageState,
 } from "@/lib/jinbankuai/styles-page-state"
+import { useRefreshOnVisibility } from "@/lib/jinbankuai/use-refresh-on-visibility"
 import { showDate } from "@/lib/jinbankuai/style-detail"
-import type { PageData, StyleItem, StyleListQuery } from "@/lib/jinbankuai/types"
+import type { PageData, StyleItem, StyleListQuery, StyleWorkflowVersion } from "@/lib/jinbankuai/types"
 import { StylesCardsLoading, StylesTableLoading } from "./styles-loading"
 
 const columns = [
@@ -48,13 +50,15 @@ const columns = [
 
 export default function StylesPage() {
   // 已提交的条件：表格、合计、分页都看这个
-  const [query, setQuery] = useState<StyleListQuery>(
+  const [query, commitQuery] = useState<StyleListQuery>(
     () =>
       readStylesPageState()?.query ?? {
+        workflow_version: 2,
         page: 1,
         page_size: 20,
       },
   )
+  const workflowVersion = query.workflow_version ?? 2
   // 正在编辑的条件：输入框绑这个，点查询才写进 query
   const [draft, setDraft] = useState<StyleListQuery>(
     () => readStylesPageState()?.draft ?? { page: 1, page_size: 20 },
@@ -80,13 +84,20 @@ export default function StylesPage() {
     url: string
   } | null>(null)
 
+  const setQuery = useCallback((next: StyleListQuery) => {
+    activeLoad.current?.abort()
+    setPageTarget(String(next.page ?? 1))
+    setPageTargetError(null)
+    setLoading(true)
+    setError(null)
+    setSelectedStyleNo(null)
+    commitQuery(next)
+  }, [])
+
   const load = useCallback(async (q: StyleListQuery) => {
     activeLoad.current?.abort()
     const controller = new AbortController()
     activeLoad.current = controller
-    setLoading(true)
-    setError(null)
-    setSelectedStyleNo(null)
     if (restored.current) {
       tablePosition.current = { top: 0, left: 0 }
       tableRef.current?.scrollTo(0, 0)
@@ -111,19 +122,30 @@ export default function StylesPage() {
         if (!controller.signal.aborted) setLoading(false)
       }
     }
-  }, [])
+  }, [setQuery])
+
+  function refresh() {
+    setLoading(true)
+    setError(null)
+    setSelectedStyleNo(null)
+    void load(query)
+  }
+
+  useRefreshOnVisibility(() => {
+    if (!selectedStyleNo) refresh()
+  })
 
   useEffect(() => {
-    void load(query)
+    // Skip a stale query if the user switches workflows before the request starts.
+    let active = true
+    queueMicrotask(() => {
+      if (active) void load(query)
+    })
     return () => {
+      active = false
       activeLoad.current?.abort()
     }
   }, [query, load])
-
-  useEffect(() => {
-    setPageTarget(String(query.page ?? 1))
-    setPageTargetError(null)
-  }, [query])
 
   useEffect(() => {
     saveStylesPageState({
@@ -147,19 +169,27 @@ export default function StylesPage() {
     }
   }, [loading, error, data])
 
+  function switchWorkflow(version: StyleWorkflowVersion) {
+    setData(null)
+    setImagePreview(null)
+    restored.current = true
+    restoreScroll.current = 0
+    setQuery({ ...query, workflow_version: version, page: 1 })
+  }
+
   function submit() {
-    setQuery({ ...draft, page: 1 })
+    setQuery({ ...draft, workflow_version: workflowVersion, page: 1 })
   }
 
   function reset() {
     const empty: StyleListQuery = { page: 1, page_size: 20 }
     setDraft(empty)
-    setQuery(empty)
+    setQuery({ ...empty, workflow_version: workflowVersion })
   }
 
   function filterNode(node: string | undefined) {
     setDraft((value) => ({ ...value, node }))
-    setQuery((value) => ({ ...value, node, page: 1 }))
+    setQuery({ ...query, node, page: 1 })
   }
 
   function openFlow(styleNo: string) {
@@ -202,7 +232,7 @@ export default function StylesPage() {
     setPageTargetError(null)
     setPageTarget(String(page))
     if (page !== (query.page ?? 1)) {
-      setQuery((value) => ({ ...value, page }))
+      setQuery({ ...query, page })
     }
   }
 
@@ -228,10 +258,11 @@ export default function StylesPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <StyleWorkflowToggle value={workflowVersion} onChange={switchWorkflow} />
           <Button
             variant="outline"
             disabled={loading}
-            onClick={() => void load(query)}
+            onClick={refresh}
           >
             <RefreshCw aria-hidden="true" className="size-4" />
             刷新
@@ -327,6 +358,7 @@ export default function StylesPage() {
       </form>
 
       <StyleProgressPreview
+        key={workflowVersion}
         styleNo={selectedStyleNo}
         listLoading={loading}
         onOpenDetail={rememberList}
@@ -353,7 +385,7 @@ export default function StylesPage() {
                   ? <><LoaderCircle aria-hidden="true" className="size-3 motion-safe:animate-spin" />正在加载商品进度…</>
                   : error
                     ? "加载失败"
-                    : `共 ${total} 个款`}
+                    : `${workflowVersion === 1 ? "历史查询" : "新流程"} · 共 ${total} 个款`}
                 {!loading && !error && query.node
                   ? ` · ${showNodeName(query.node)}`
                   : ""}
@@ -383,10 +415,10 @@ export default function StylesPage() {
                   status={<ProductCardStatus tone={s.flow_status === "已完成" ? "success" : s.flow_status === "阻塞" ? "danger" : "neutral"}>{show(s.flow_status)}</ProductCardStatus>}
                   subtitle={<>{show(s.brand_name)} · {showNodeName(s.current_node)}{s.current_node_status && ` · ${s.current_node_status}`}<PermanentStyleIdentity value={s.permanent_style_id} compact /></>}
                   fields={[
-                    ["负责人", <OwnerBadges owner={s.owner} owners={s.owners} align="start" />],
+                    ["负责人", <OwnerBadges key="owner" owner={s.owner} owners={s.owners} align="start" />],
                     ["节点时间", showDate(s.node_enter_time)],
                     ["停留时长", showHours(styleTiming(s).stay)],
-                    ["超期 / 剩余", <OverdueHours hours={styleTiming(s).overdue} />],
+                    ["超期 / 剩余", <OverdueHours key="overdue" hours={styleTiming(s).overdue} />],
                   ]}
                   actions={<Link href={`/jinbankuai/styles/${encodeURIComponent(s.is_archived === false && s.permanent_style_id ? s.permanent_style_id : s.style_no)}`} prefetch={false}
                     onClick={rememberList} className={`${buttonClassName} border-border hover:bg-muted border`}>款详情 <ArrowUpRight aria-hidden="true" className="size-3.5" /></Link>} />
@@ -423,7 +455,7 @@ export default function StylesPage() {
                       <p className="text-danger">{error}</p>
                       <Button
                         variant="outline"
-                        onClick={() => void load(query)}
+                        onClick={refresh}
                       >
                         重新加载
                       </Button>
@@ -435,9 +467,18 @@ export default function StylesPage() {
                 <tr>
                   <td
                     colSpan={columns.length}
-                    className="text-muted-foreground px-5 py-12"
+                    className="text-muted-foreground"
                   >
-                    该条件下暂无款，可以调整条件再查
+                    <div className="py-6 text-center whitespace-normal">
+                      {workflowVersion === 2 ? (
+                        <>
+                          <p>当前条件下暂无新流程款式</p>
+                          <Button variant="outline" className="text-foreground mt-3" onClick={() => switchWorkflow(1)}>
+                            前往历史查询
+                          </Button>
+                        </>
+                      ) : "当前条件下暂无历史款式，请调整查询条件。"}
+                    </div>
                   </td>
                 </tr>
               )}
@@ -557,11 +598,11 @@ export default function StylesPage() {
                 onChange={(event) => {
                   const pageSize = Number(event.target.value)
                   setDraft((value) => ({ ...value, page_size: pageSize }))
-                  setQuery((value) => ({
-                    ...value,
+                  setQuery({
+                    ...query,
                     page_size: pageSize,
                     page: 1,
-                  }))
+                  })
                 }}
               >
                 {[20, 50, 100].map((size) => (
