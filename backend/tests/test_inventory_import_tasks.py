@@ -70,15 +70,20 @@ def test_submission_returns_while_work_continues_and_same_batch_never_runs_twice
         again = submit_inventory_import(request, task_id, "test.xlsx", {}, b"data", run)
         assert again["task_id"] == task_id
         assert calls == [task_id]
+        # A duplicate keeps its existing slot. Fill the second slot before checking the limit.
+        other_id = "b" * 32
+        other = submit_inventory_import(request, other_id, "other.xlsx", {}, b"other", run)
+        assert other["status"] in {"queued", "running"}
         with pytest.raises(HTTPException) as error:
-            submit_inventory_import(request, "b" * 32, "other.xlsx", {}, b"other", run)
+            submit_inventory_import(request, "c" * 32, "third.xlsx", {}, b"third", run)
         assert error.value.status_code == 429
     finally:
         release.set()
     assert wait_terminal(tasks, task_id)["status"] == "succeeded"
+    assert wait_terminal(tasks, other_id)["status"] == "succeeded"
     again = submit_inventory_import(request, task_id, "test.xlsx", {}, b"data", run)
     assert again["result"]["created"] == 1
-    assert calls == [task_id]
+    assert calls == [task_id, other_id]
 
 
 def test_batch_identity_and_owner_are_checked(setup_tasks):
@@ -163,7 +168,10 @@ def test_document_write_and_success_result_share_a_transaction(setup_tasks):
 def test_operation_log_failure_does_not_turn_committed_import_into_http_500(monkeypatch):
     document = TemplateDocument("one", "2026-10-16", "应付款增加", "供应商", "", "测试", "费用", [{"product_name": "包装费", "amount": "10"}])
     repository = SimpleNamespace(preview_template_documents=lambda _documents: {"conflicts": []}, import_template_documents=lambda _plans: {"created": 1, "replaced": 0, "skipped": 0, "details": 1})
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(inventory_repository=repository)))
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(inventory_repository=repository)),
+        state=SimpleNamespace(current_user={"id": 1, "permissions": ["inventory.view", "inventory.manage"]}),
+    )
     monkeypatch.setattr(routes, "read_template_documents", lambda _content: ("accounting", "data", [document]))
     monkeypatch.setattr(routes, "_validate_inventory_template_master_data", Mock())
     monkeypatch.setattr(routes, "write_operation_log", Mock(side_effect=RuntimeError("logging failed")))

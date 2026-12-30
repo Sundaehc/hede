@@ -24,6 +24,7 @@ from openpyxl.worksheet.datavalidation import DataValidation
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, desc, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from starlette.concurrency import run_in_threadpool
 
 from api.brand_access import require_brand
 from api.excel_export import DEFAULT_WIDTH_BY_HEADER, style_excel_worksheet
@@ -1759,15 +1760,21 @@ async def import_products(
     file: UploadFile = None,
 ):
     require_brand(request, "/products", brand)
+    # Keep workbook parsing, network image discovery and the transaction off the event loop.
+    return await run_in_threadpool(_import_products, request, background_tasks, brand, file)
+
+
+def _import_products(
+    request: Request, background_tasks: BackgroundTasks, brand: str, file: UploadFile | None,
+):
     repository = request.app.state.repository
     if not repository.is_product_archive_brand(brand):
         raise HTTPException(status_code=400, detail="无效品牌")
     if file is None:
         raise HTTPException(status_code=400, detail="No file uploaded")
 
-    content = await file.read()
     try:
-        wb = load_workbook(io.BytesIO(content), data_only=True, read_only=True)
+        wb = load_workbook(file.file, data_only=True, read_only=True)
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid Excel file")
 
@@ -1797,7 +1804,6 @@ async def import_products(
     # A fresh read-only iterator avoids buffering the entire workbook in memory.
     iterator = ws.iter_rows(min_row=2, values_only=True)
 
-    repository = request.app.state.repository
     image_matcher = get_image_matcher(request, brand)
     created = 0
     updated = 0

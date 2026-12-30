@@ -1,15 +1,59 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 
 import orjson
 from sqlalchemy import Text, and_, cast, create_engine, func, insert, or_, select, text, true
+from sqlalchemy.exc import SQLAlchemyError
 
 from domain.auth_schema import AUTH_USER_TABLE
 from domain.operation_log_schema import ACCESS_AUDIT_TABLE, OPERATION_LOG_TABLE
 from storage.inventory_log_documents import inventory_log_document_filter
+
+
+_BEIJING = timezone(timedelta(hours=8))
+
+
+def _audit_today() -> date:
+    return datetime.now(_BEIJING).date()
+
+
+def _audit_boundary(day: date, clock: time) -> datetime:
+    return datetime.combine(day, clock, tzinfo=_BEIJING).astimezone(timezone.utc)
+
+
+def _audit_daily_counts(connection, start: date, today: date, snapshot_id: int) -> list[dict]:
+    columns = ACCESS_AUDIT_TABLE.c
+    # Keep the timestamp unmodified in WHERE so the time index can bound the scan.
+    if connection.dialect.name == "sqlite":
+        # SQLite rounds fractional seconds and can roll 23:59:59.999999 into tomorrow.
+        day = func.date(func.substr(columns.created_at, 1, 19), "+8 hours")
+    else:
+        day = func.date(func.timezone("Asia/Shanghai", columns.created_at))
+    rows = connection.execute(
+        select(day, func.count()).where(
+            columns.created_at >= _audit_boundary(start, time.min),
+            columns.created_at <= _audit_boundary(today, time.max),
+            columns.id <= snapshot_id,
+        ).group_by(day)
+    )
+    counts = {str(key): count for key, count in rows}
+    days = [(start + timedelta(days=index)).isoformat() for index in range((today - start).days + 1)]
+    return [{"date": key, "count": counts.get(key, 0)} for key in days]
+
+
+def _audit_storage_bytes(connection) -> int | None:
+    if connection.dialect.name != "postgresql":
+        return None
+    try:
+        # Includes indexes and TOAST. Run last so a missing privilege cannot abort the list query.
+        return connection.scalar(text("SELECT pg_total_relation_size('access_audit_logs'::regclass)"))
+    except SQLAlchemyError:
+        logging.getLogger(__name__).warning("Unable to read access audit table size")
+        return None
 
 
 def _time_order(columns, direction: str):
@@ -69,17 +113,19 @@ class OperationLogRepository:
         self, *, query: str, event_type: str | None, outcome: str | None,
         date_start: date | None, date_end: date | None,
         page: int, page_size: int, snapshot_id: int | None,
+        all_dates: bool = False, include_summary: bool = True,
     ) -> dict[str, object]:
         logs = ACCESS_AUDIT_TABLE
         columns = logs.c
-        beijing = timezone(timedelta(hours=8))
+        today = _audit_today()
+        week_start = today - timedelta(days=6)
+        if not date_start and not date_end and not all_dates:
+            date_start, date_end = week_start, today
         conditions = []
         if date_start:
-            start = datetime.combine(date_start, time.min, tzinfo=beijing).astimezone(timezone.utc)
-            conditions.append(columns.created_at >= start)
+            conditions.append(columns.created_at >= _audit_boundary(date_start, time.min))
         if date_end:
-            end = datetime.combine(date_end, time.max, tzinfo=beijing).astimezone(timezone.utc)
-            conditions.append(columns.created_at <= end)
+            conditions.append(columns.created_at <= _audit_boundary(date_end, time.max))
         if event_type:
             conditions.append(columns.event_type == event_type)
         if outcome:
@@ -94,16 +140,25 @@ class OperationLogRepository:
             if snapshot_id is None:
                 snapshot_id = connection.scalar(select(func.max(columns.id))) or 0
             conditions.append(columns.id <= snapshot_id)
-            total = connection.scalar(select(func.count()).select_from(logs).where(*conditions)) or 0
+            summary = {}
+            if include_summary:
+                daily = _audit_daily_counts(connection, week_start, today, snapshot_id)
+                if (date_start, date_end) == (week_start, today) and not (query or event_type or outcome):
+                    total = sum(day["count"] for day in daily)
+                else:
+                    total = connection.scalar(select(func.count()).select_from(logs).where(*conditions)) or 0
+                summary = {"total": total, "daily_counts": daily}
             rows = connection.execute(
                 select(logs).where(*conditions).order_by(columns.created_at.desc(), columns.id.desc())
                 .offset((page - 1) * page_size).limit(page_size)
             ).mappings()
             items = [dict(row) for row in rows]
+            if include_summary:
+                summary["storage_bytes"] = _audit_storage_bytes(connection)
         for item in items:
             if item["created_at"].tzinfo is None:
                 item["created_at"] = item["created_at"].replace(tzinfo=timezone.utc)
-        return {"items": items, "total": total, "page": page, "page_size": page_size, "snapshot_id": snapshot_id}
+        return {"items": items, **summary, "page": page, "page_size": page_size, "snapshot_id": snapshot_id}
 
     def create_log(
         self,

@@ -388,7 +388,7 @@ test("switches the current ledger by factory code and exports the new supplier w
   expect(api.downloadCounterpartyLedger).toHaveBeenCalledWith("supplier", params, expect.any(AbortSignal))
 })
 
-test("the ledger starts on the supplier's brand and combines brand, name and factory code filters", async ({ onTestFinished }) => {
+test("the ledger searches all visible brands by name or factory code without a brand filter", async ({ onTestFinished }) => {
   const send = vi.fn().mockRejectedValue(new Error("offline"))
   vi.stubGlobal("fetch", send)
   onTestFinished(() => { vi.unstubAllGlobals() })
@@ -398,38 +398,29 @@ test("the ledger starts on the supplier's brand and combines brand, name and fac
   const custom = {
     ...supplier, id: 44, brand: "supplier_brand_123", name: "温州多样（靓雅一族）", factory_code: "EW7",
   }
-  api.listSupplierBrands.mockResolvedValue({
-    items: [
-      { code: custom.brand, name: "Lee Cooper" },
-      { code: womens.brand, name: "伊伴女鞋" },
-      { code: supplier.brand, name: "伊伴男鞋" },
-    ],
-  })
   api.listSuppliers.mockResolvedValue({ items: [womens, supplier, custom] })
   const user = userEvent.setup()
   render(fixture(true))
   await user.click(await screen.findByRole("button", { name: /切换供应商/ }))
-  const brand = await screen.findByRole("combobox", { name: "供应商品牌" })
+  const options = within(await screen.findByRole("listbox", { name: "供应商列表" }))
+  expect(await options.findAllByRole("option")).toHaveLength(3)
+  expect(screen.queryByLabelText("供应商品牌")).not.toBeInTheDocument()
+  expect(api.listSupplierBrands).not.toHaveBeenCalled()
+  expect(api.listSuppliers).toHaveBeenCalledWith()
   const search = screen.getByRole("combobox", { name: "搜索供应商" })
-  const suppliers = () => within(screen.getByRole("listbox", { name: "供应商列表" }))
-  expect(brand).toHaveDisplayValue("伊伴男鞋")
-  expect(suppliers().getByRole("option")).toHaveTextContent(supplier.name)
+  expect(options.getByRole("option", { selected: true })).toHaveTextContent(supplier.name)
   await user.type(search, "ew7")
-  expect(screen.getByText("没有匹配的供应商")).toBeInTheDocument()
-  await user.selectOptions(brand, womens.brand)
-  expect(search).toHaveValue("ew7")
-  expect(suppliers().getByRole("option")).toHaveTextContent(womens.name)
-  await user.selectOptions(brand, "all")
-  expect(suppliers().getAllByRole("option")).toHaveLength(2)
+  expect(options.getAllByRole("option")).toHaveLength(2)
+  expect(options.getByText(womens.name)).toBeInTheDocument()
+  expect(options.getByText(custom.name)).toBeInTheDocument()
   expect(screen.getByText("共 2 家")).toBeInTheDocument()
-  await user.selectOptions(brand, custom.brand)
-  expect(brand).toHaveDisplayValue("Lee Cooper")
-  expect(suppliers().getByRole("option")).toHaveTextContent(custom.name)
+  await user.clear(search)
+  expect(options.getAllByRole("option")).toHaveLength(3)
+  await user.type(search, "靓雅")
+  expect(options.getByRole("option")).toHaveTextContent(custom.name)
   expect(api.listSuppliers).toHaveBeenCalledTimes(1)
   expect(api.listCounterpartyLedger).toHaveBeenCalledTimes(1)
   expect(navigation.replace).not.toHaveBeenCalled()
-  await user.clear(search)
-  await user.type(search, "靓雅")
   expect(send).not.toHaveBeenCalled()
   await user.keyboard("{Enter}")
   expect(send).toHaveBeenCalledOnce()
@@ -476,24 +467,29 @@ test("the switcher respects supplier brand access and closing it leaves the curr
   const limitedUser = {
     ...original,
     role_code: "staff",
-    page_access: { "/suppliers:brand:eblan": "allow" },
+    page_access: {
+      "/suppliers:brand:eblan": "allow",
+      "/suppliers:brand:eblan_womens": "allow",
+    },
   }
   auth.user = limitedUser
   onTestFinished(() => { auth.user = original })
-  api.listSupplierBrands.mockResolvedValue({
-    items: [{ code: "eblan", name: "伊伴男鞋" }, { code: "smiley", name: "笑脸" }],
-  })
+  const womens = {
+    ...supplier, id: 43, brand: "eblan_womens", name: "另一供应商（伊伴女鞋）", factory_code: "EW7",
+  }
   api.listSuppliers.mockResolvedValue({
-    items: [supplier, { ...supplier, id: 45, brand: "smiley", name: "不可见供应商" }],
+    items: [supplier, womens, { ...supplier, id: 45, brand: "smiley", name: "不可见供应商", factory_code: "EW7" }],
   })
   const user = userEvent.setup()
   render(fixture(true))
   await user.click(await screen.findByRole("button", { name: /切换供应商/ }))
-  const brand = await screen.findByRole("combobox", { name: "供应商品牌" })
-  expect(within(brand).getByRole("option")).toHaveTextContent("伊伴男鞋")
-  expect(within(screen.getByRole("listbox")).getByRole("option")).toHaveTextContent(supplier.name)
-  expect(screen.queryByText("笑脸")).not.toBeInTheDocument()
+  const options = within(await screen.findByRole("listbox", { name: "供应商列表" }))
+  expect(await options.findAllByRole("option")).toHaveLength(2)
+  expect(options.getByText(supplier.name)).toBeInTheDocument()
   expect(screen.queryByText("不可见供应商")).not.toBeInTheDocument()
+  await user.type(screen.getByRole("combobox", { name: "搜索供应商" }), "EW7")
+  expect(options.getByRole("option")).toHaveTextContent(womens.name)
+  expect(screen.getByText("共 1 家")).toBeInTheDocument()
   await user.keyboard("{Escape}")
   expect(screen.queryByRole("listbox")).not.toBeInTheDocument()
   expect(navigation.replace).not.toHaveBeenCalled()

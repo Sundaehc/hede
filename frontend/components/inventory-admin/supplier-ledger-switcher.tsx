@@ -5,10 +5,9 @@ import { Check, ChevronDown, Search } from "lucide-react"
 import { Popover } from "radix-ui"
 import { useAuth } from "@/components/auth/auth-provider"
 import { Button } from "@/components/ui/button"
-import { Select } from "@/components/ui/select"
 import { canViewBrand } from "@/lib/access-groups"
 import { reportActivity } from "@/lib/access-audit"
-import { listSupplierBrands, listSuppliers, type SupplierItem } from "@/lib/api"
+import { listSuppliers, type SupplierItem } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
 type SwitcherProps = {
@@ -56,8 +55,6 @@ export function SupplierLedgerSwitcher({ supplier, onSelect }: SwitcherProps) {
 function SupplierOptions({ supplier, onSelect }: SwitcherProps) {
   const { user } = useAuth()
   const [items, setItems] = useState<SupplierItem[] | null>(null)
-  const [brands, setBrands] = useState(() => new Map<string, string>())
-  const [brand, setBrand] = useState(supplier.brand)
   const [failed, setFailed] = useState(false)
   const [retry, setRetry] = useState(0)
   const [query, setQuery] = useState("")
@@ -68,14 +65,9 @@ function SupplierOptions({ supplier, onSelect }: SwitcherProps) {
   useEffect(() => {
     let cancelled = false
     // The unpaginated directory applies brand permissions and omits balances.
-    Promise.all([
-      listSuppliers(),
-      listSupplierBrands().catch(() => ({ items: [] })),
-    ])
-      .then(([directory, labels]) => {
-        if (cancelled) return
-        setItems(directory.items)
-        setBrands(new Map(labels.items.map(({ code, name }) => [code, name])))
+    listSuppliers()
+      .then((directory) => {
+        if (!cancelled) setItems(directory.items)
       })
       .catch(() => {
         if (!cancelled) setFailed(true)
@@ -96,32 +88,19 @@ function SupplierOptions({ supplier, onSelect }: SwitcherProps) {
         ),
     [items, user, supplier.brand]
   )
-  const brandCodes = useMemo(() => {
-    const codes = new Set(visible.map((item) => item.brand))
-    // Keep management's display order and include suppliers missing from the brand directory.
-    return [...new Set([...brands.keys(), ...codes])].filter((code) =>
-      codes.has(code)
-    )
-  }, [brands, visible])
-  const canViewAll = canViewBrand(user, "/suppliers", "all")
-  const selectedBrand =
-    brandCodes.includes(brand) || (brand === "all" && canViewAll)
-      ? brand
-      : brandCodes[0]
   const term = query.trim().toLowerCase()
-  const matches = visible.filter(
-    (item) =>
-      (selectedBrand === "all" || item.brand === selectedBrand) &&
-      (!term ||
-        `${item.name} ${item.factory_code ?? ""}`.toLowerCase().includes(term))
-  )
+  const matches = term
+    ? visible.filter((item) =>
+        `${item.name} ${item.factory_code ?? ""}`.toLowerCase().includes(term)
+      )
+    : visible
   const highlight = matches[active] ? active : term && matches.length ? 0 : -1
   function choose(item: SupplierItem) {
-    if (term || selectedBrand !== supplier.brand) {
+    if (term || item.brand !== supplier.brand) {
       void reportActivity({
         event: "supplier_search",
         supplier_id: item.id,
-        brand: selectedBrand,
+        brand: item.brand,
         query: query.trim().slice(0, 128),
       })
     }
@@ -133,7 +112,7 @@ function SupplierOptions({ supplier, onSelect }: SwitcherProps) {
       document
         .getElementById(`${listId}-${highlight}`)
         ?.scrollIntoView({ block: "nearest" })
-  }, [highlight, listId, term, selectedBrand])
+  }, [highlight, listId, term])
 
   return (
     <>
@@ -173,42 +152,16 @@ function SupplierOptions({ supplier, onSelect }: SwitcherProps) {
             }
           }}
         />
-      </div>
-      {brandCodes.length > 0 && (
-        <div className="flex shrink-0 items-center gap-2 border-b bg-muted/25 px-3 py-2">
-          <label
-            htmlFor={`${listId}-brand`}
-            className="shrink-0 text-xs text-muted-foreground"
-          >
-            品牌
-          </label>
-          <Select
-            id={`${listId}-brand`}
-            aria-label="供应商品牌"
-            className="h-8 min-w-0 flex-1 truncate px-2 py-0"
-            value={selectedBrand}
-            onChange={(event) => {
-              setBrand(event.target.value)
-              setActive(-1)
-            }}
-          >
-            {canViewAll && <option value="all">全部品牌</option>}
-            {brandCodes.map((code) => (
-              <option key={code} value={code}>
-                {brands.get(code) || code}
-              </option>
-            ))}
-          </Select>
+        {visible.length > 0 && (
           <span
             className="shrink-0 text-xs text-muted-foreground tabular-nums"
             aria-live="polite"
           >
             共 {matches.length} 家
           </span>
-        </div>
-      )}
+        )}
+      </div>
       <div
-        key={selectedBrand}
         id={listId}
         role="listbox"
         aria-label="供应商列表"

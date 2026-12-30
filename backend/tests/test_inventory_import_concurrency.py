@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import threading
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
+from openpyxl import Workbook
 
 from api.auth_middleware import auth_middleware
 from api.routes import auth as auth_routes
+from api.routes import import_export as product_routes
 from api.routes import inventory as inventory_routes
 
 
@@ -31,9 +34,11 @@ def _app(repository=None):
     app = FastAPI()
     app.state.auth_repository = AuthRepository()
     app.state.inventory_repository = repository or SimpleNamespace()
+    app.state.repository = SimpleNamespace(is_product_archive_brand=lambda brand: brand == "cbanner_mens")
     app.middleware("http")(auth_middleware)
     app.include_router(auth_routes.router)
     app.include_router(inventory_routes.router)
+    app.include_router(product_routes.router)
 
     @app.get("/public/docs")
     async def public_probe():
@@ -48,8 +53,9 @@ def _app(repository=None):
     ("/inventory/import-purchase", "_read_purchase_import_rows"),
     ("/inventory/import", "load_workbook"),
     ("/inventory/1/details/import-replace", "get_record"),
+    ("/import?brand=cbanner_mens", "get_image_matcher"),
 ])
-def test_login_validation_remains_responsive_during_inventory_import(monkeypatch, path, target):
+def test_login_validation_remains_responsive_during_import(monkeypatch, path, target):
     started = threading.Event()
     release = threading.Event()
     worker_threads = []
@@ -62,8 +68,18 @@ def test_login_validation_remains_responsive_during_inventory_import(monkeypatch
         raise HTTPException(status_code=400, detail="Controlled import error")
 
     repository = SimpleNamespace()
+    content = b"test"
     if target == "get_record":
         repository.get_record = slow_import
+    elif target == "get_image_matcher":
+        workbook = Workbook()
+        workbook.active.append(["货号", "颜色", "颜色代码"])
+        workbook.active.append(["QA123", "黑色", "01"])
+        buffer = io.BytesIO()
+        workbook.save(buffer)
+        workbook.close()
+        content = buffer.getvalue()
+        monkeypatch.setattr(product_routes, target, slow_import)
     else:
         monkeypatch.setattr(inventory_routes, target, slow_import)
     app = _app(repository)
@@ -76,7 +92,7 @@ def test_login_validation_remains_responsive_during_inventory_import(monkeypatch
         ) as client:
             pending_import = asyncio.create_task(client.post(
                 path, data={"document_type": "进货单"},
-                files={"file": ("import.xlsx", b"test", "application/octet-stream")},
+                files={"file": ("import.xlsx", content, "application/octet-stream")},
             ))
             try:
                 assert await asyncio.to_thread(started.wait, 2)

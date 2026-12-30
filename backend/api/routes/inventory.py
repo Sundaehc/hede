@@ -5208,6 +5208,7 @@ def submit_inventory_export_job(request: Request, selection: InventoryExportRequ
 @router.get("/inventory/export/jobs/{job_id}", include_in_schema=False)
 def get_inventory_export_job(request: Request, job_id: UUID):
     result = request.app.state.inventory_export_jobs.status(_export_owner(request), job_id)
+    request.state.audit_task_status = result.get("status")
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
@@ -5626,6 +5627,7 @@ def get_inventory_template_task(request: Request, task_id: str):
     row = tasks.get(task_id, task_user_id(request))
     if row is None:
         raise HTTPException(status_code=404, detail="未找到该导入批次")
+    request.state.audit_task_status = row["status"]
     return JSONResponse(task_response(row), headers={"Cache-Control": "no-store"})
 
 

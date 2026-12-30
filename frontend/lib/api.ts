@@ -394,12 +394,18 @@ export type AccessLogItem = {
   details: Record<string, unknown>
 }
 
-export type AccessLogPage = {
-  items: AccessLogItem[]
+export type AccessLogSnapshot = {
+  snapshot_id: number
+  brand_labels: Record<string, string>
   total: number
+  daily_counts: { date: string; count: number }[]
+  storage_bytes: number | null
+}
+
+export type AccessLogPage = AccessLogSnapshot & {
+  items: AccessLogItem[]
   page: number
   page_size: number
-  snapshot_id: number
 }
 
 export function listAccessLogs(params: {
@@ -410,11 +416,20 @@ export function listAccessLogs(params: {
   date_end: string
   page: number
   page_size: number
-  snapshot_id?: number
+  snapshot?: AccessLogSnapshot
 }, signal: AbortSignal) {
+  const { snapshot, ...filters } = params
   const search = new URLSearchParams()
-  for (const [key, value] of Object.entries(params)) {
+  for (const [key, value] of Object.entries(filters)) {
     if (value !== undefined && value !== "") search.set(key, String(value))
+  }
+  if (!filters.date_start && !filters.date_end) search.set("all_dates", "true")
+  if (snapshot) {
+    search.set("snapshot_id", String(snapshot.snapshot_id))
+    search.set("include_summary", "false")
+    return request<Pick<AccessLogPage, "items" | "page" | "page_size" | "snapshot_id">>(
+      `/auth/admin/access-logs?${search}`, { signal, cache: "no-store" }
+    ).then((page) => ({ ...snapshot, ...page }))
   }
   return request<AccessLogPage>(`/auth/admin/access-logs?${search}`, { signal, cache: "no-store" })
 }

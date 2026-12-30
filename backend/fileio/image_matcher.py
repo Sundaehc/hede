@@ -19,19 +19,27 @@ class ImageMatcher:
 
     def _build_index(self, root: Path) -> dict[str, str]:
         index: dict[str, str] = {}
-        try:
-            if not root.exists():
-                return index
-
-            for path in root.rglob("*"):
-                try:
-                    if not path.is_file() or path.suffix.lower() not in IMAGE_EXTENSIONS:
-                        continue
-                    index.setdefault(path.stem.strip(), str(path))
-                except Exception:
-                    continue
-        except Exception:
-            return index
+        pending = [os.fspath(root)]
+        while pending:
+            directory = pending.pop()
+            children = []
+            try:
+                # Reuse the directory listing's metadata instead of a network stat per file.
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        try:
+                            if entry.is_dir(follow_symlinks=False):
+                                if not entry.is_junction():
+                                    children.append(entry.path)
+                                continue
+                            stem, suffix = os.path.splitext(entry.name)
+                            if suffix.lower() in IMAGE_EXTENSIONS and entry.is_file():
+                                index.setdefault(stem.strip(), entry.path)
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+            pending.extend(reversed(children))
 
         return index
 

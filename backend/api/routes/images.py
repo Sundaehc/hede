@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import mimetypes
 from pathlib import Path
+from threading import Lock
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
@@ -23,6 +24,7 @@ from storage.us3_image_storage import CBANNER_HEJIN_US3_DIRECTORY, synced_us3_ob
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+_MATCHER_LOCKS = {brand: Lock() for brand in IMAGE_BRAND_KEYS}
 
 IMAGE_URL_BRANDS = {
     CBANNER_HEJIN_BRAND: CBANNER_HEJIN_US3_DIRECTORY,
@@ -89,13 +91,17 @@ def get_image_matcher(request: Request, brand: str) -> ImageMatcher | None:
     root = settings.image_roots.get(image_brand)
     if root is None:
         return None
-    try:
-        matcher = ImageMatcher(root)
-    except Exception:
-        logger.exception("Failed to build image matcher for brand %s", brand)
-        return None
-    matchers[brand] = matcher
-    return matcher
+    # Concurrent imports and lookups should only scan a cold brand once.
+    with _MATCHER_LOCKS[brand]:
+        matcher = matchers.get(brand)
+        if matcher is None:
+            try:
+                matcher = ImageMatcher(root)
+            except Exception:
+                logger.exception("Failed to build image matcher for brand %s", brand)
+                return None
+            matchers[brand] = matcher
+        return matcher
 
 
 def find_image_safely(matcher: ImageMatcher, sku: object, *, refresh_on_missing: bool = False) -> str | None:

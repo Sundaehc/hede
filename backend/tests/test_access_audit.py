@@ -1,11 +1,12 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, inspect, select
+from sqlalchemy import create_engine, event, inspect, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import StaticPool
 
 from api.access_audit import AccessAuditMiddleware
@@ -15,6 +16,7 @@ from api.operation_log_utils import write_operation_log
 from api.request_rate_limit import RequestRateLimitMiddleware, _client_ip
 from api.routes import auth, auth_feishu, inventory, operation_logs
 from domain.operation_log_schema import ACCESS_AUDIT_TABLE
+from storage import operation_log_repository as audit_storage
 from storage.auth_repository import SESSION_COOKIE_NAME
 from storage.operation_log_repository import OperationLogRepository
 
@@ -63,6 +65,7 @@ def audit():
     app.state.settings = SimpleNamespace(frontend_origin="https://example.test")
     app.state.auth_repository = sessions
     app.state.operation_log_repository = repo
+    app.state.inventory_repository = SimpleNamespace(list_supplier_brands=Mock(return_value=[]))
     app.middleware("http")(auth_middleware)
     app.add_middleware(RequestRateLimitMiddleware, enabled=False, trusted_proxy_ips=("127.0.0.1", "::1"))
     app.add_middleware(AccessAuditMiddleware)
@@ -71,6 +74,14 @@ def audit():
     app.include_router(operation_logs.router)
     app.add_api_route("/inventory/{record_id}/details/query", inventory.query_inventory_details, methods=["POST"])
     app.add_api_route("/products", lambda: {"items": []})
+    app.add_api_route("/products/brands", lambda: {"items": []})
+    app.add_api_route("/products/{brand}/search-options", lambda: {})
+    app.add_api_route("/inventory/import-template/tasks/{task_id}", inventory.get_inventory_template_task)
+    app.add_api_route("/inventory/import-purchase/tasks/{task_id}", inventory.get_purchase_import_task)
+    app.add_api_route("/inventory/export/jobs/{job_id}", inventory.get_inventory_export_job)
+    app.add_api_route("/inventory/export/jobs/{job_id}/download", lambda: {})
+    app.add_api_route("/inventory/export/jobs/{job_id}", lambda: {}, methods=["DELETE"])
+    app.add_api_route("/inventory/import-template/tasks/{task_id}", lambda: {}, methods=["POST"])
     app.add_api_route("/product-goods", lambda: {"items": []})
     app.add_api_route("/suppliers/{supplier_id}", lambda supplier_id: {"id": supplier_id})
     app.add_api_route("/inventory/counterparty-ledger", lambda: {})
@@ -163,6 +174,53 @@ def test_read_write_and_search_capture_only_bounded_business_fields(audit, monke
     assert rows[5].details["filters"]["product_code_values"] == codes[:8]
     assert rows[5].details["filters"]["product_code_count"] == 10
     assert "private-" not in str(rows)
+
+
+def test_suppress_only_successful_background_options_not_search_or_denials(audit):
+    client = audit.client
+    assert client.get("/products/brands").status_code == 200
+    assert client.get("/products/smiley/search-options").status_code == 200
+    assert audit.events() == []
+    client.get("/products/brands?query=ABC")
+    client.get("/products?brand=smiley")
+    client.get("/products?brand=smiley")
+    client.cookies.clear()
+    assert client.get("/products/brands").status_code == 401
+    assert [(r.event_type, r.status_code) for r in audit.events()] == [
+        ("search", 200), ("view", 200), ("view", 200), ("view", 401),
+    ]
+
+
+def test_task_polls_keep_final_outcomes_errors_and_real_operations(audit):
+    audit.actor.update(role_code="super_admin", permissions=["*"])
+    client = audit.client
+    imports, exports = Mock(), Mock()
+    audit.app.state.inventory_import_tasks = imports
+    audit.app.state.inventory_export_jobs = exports
+    template = "/inventory/import-template/tasks/abc"
+    purchase = "/inventory/import-purchase/tasks/abc"
+    export = "/inventory/export/jobs/ffffffff-ffff-ffff-ffff-ffffffffffff"
+    for status in ("queued", "running", "running"):
+        imports.get.return_value = {"id": "abc", "filename": "private-file", "status": status}
+        exports.status.return_value = {"status": status}
+        for path in (template, purchase, export):
+            assert client.get(path).json()["status"] == status
+    assert audit.events() == []
+    imports.get.return_value = {"id": "abc", "filename": "private-file", "status": "failed"}
+    assert client.get(purchase).status_code == 200
+    imports.get.return_value = None
+    assert client.get(template).status_code == 404
+    for status in ("failed", "ready", "cancelled"):
+        exports.status.return_value = {"status": status}
+        assert client.get(export).status_code == 200
+    assert client.post(template).status_code == 200
+    assert client.get(export + "/download").status_code == 200
+    assert client.delete(export).status_code == 200
+    rows = audit.events()
+    assert [r.outcome for r in rows[:5]] == ["failed", "failed", "failed", "success", "success"]
+    assert [r.details.get("task_status") for r in rows[:5]] == ["failed", None, "failed", "ready", "cancelled"]
+    assert [r.event_type for r in rows] == ["view"] * 5 + ["write", "export", "export"]
+    assert "private-file" not in str(rows)
 
 
 def test_ui_activity_is_authenticated_and_private(audit):
@@ -267,6 +325,27 @@ def test_access_logs_require_an_active_super_admin_even_with_admin_and_page_gran
     assert audit.client.get(endpoint).status_code == 401
     assert endpoint not in audit.app.openapi()["paths"]
     assert audit.client.get("/operation-logs?module=access_audit_logs").status_code != 200
+    audit.app.state.inventory_repository.list_supplier_brands.assert_not_called()
+
+
+def test_access_log_brand_labels_use_current_catalog_without_rewriting_history(audit):
+    audit.actor.update(status="active", role_code="super_admin", permissions=["*"])
+    load = audit.app.state.inventory_repository.list_supplier_brands
+    code = "supplier_brand_5e9a195c253d"
+    audit.client.get("/products", params={"brand": code, "query": "LCQBCA7271002"})
+    audit.client.get("/products", params={"brand": "all"})
+    endpoint = "/auth/admin/access-logs"
+    first = audit.client.get(endpoint).json()
+    assert first["brand_labels"][code] == "Lee Cooper"
+    assert first["brand_labels"]["all"] == "全部品牌"
+    assert first["brand_labels"]["cbanner_womens"] == "千百度女鞋"
+    assert [row["details"]["filters"]["brand"] for row in first["items"]] == ["all", code]
+    load.assert_called_once_with()
+    load.return_value = [{"code": code, "name": "更新后的名称"}, {"code": "supplier_brand_new", "name": "新品牌"}]
+    second = audit.client.get(endpoint, params={"snapshot_id": first["snapshot_id"]}).json()
+    assert second["brand_labels"][code] == "更新后的名称"
+    assert second["brand_labels"]["supplier_brand_new"] == "新品牌"
+    assert second["items"] == first["items"]
 
 
 def test_super_admin_log_filters_beijing_dates_and_snapshot_pagination(audit):
@@ -280,7 +359,7 @@ def test_super_admin_log_filters_beijing_dates_and_snapshot_pagination(audit):
             "client_ip": "198.51.100.5", "status_code": 401, "duration_ms": 8,
             "details": {"attempted_username": "test_100%"},
         })
-    params = {"page_size": 2}
+    params = {"page_size": 2, "all_dates": True}
     response = client.get(endpoint, params=params)
     assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
     first = response.json()
@@ -292,9 +371,52 @@ def test_super_admin_log_filters_beijing_dates_and_snapshot_pagination(audit):
         result = client.get(endpoint, params={**filters, "query": query}).json()
         assert [item["id"] for item in result["items"]] == [3, 2]
     assert client.get(endpoint, params={"query": "test_2%"}).json()["total"] == 0
-    assert client.get(endpoint, params={"query": "%"}).json()["total"] == 4
+    assert client.get(endpoint, params={"query": "%", "all_dates": True}).json()["total"] == 4
     assert client.get(endpoint, params={"query": "测试", "outcome": "success"}).json()["total"] > 0
     assert client.get(endpoint, params={"date_start": "2026-12-23", "date_end": "2026-12-21"}).status_code == 400
     assert client.get(endpoint, params={"page_size": 101}).status_code == 422
     assert client.get(endpoint, params={"query": "private-filter"}).status_code == 200
     assert audit.events()[-1].route == endpoint and "private-filter" not in str(audit.events())
+
+
+def test_default_week_daily_counts_and_lightweight_page_turns(audit, monkeypatch):
+    audit.actor.update(status="active", role_code="super_admin", permissions=["*"])
+    monkeypatch.setattr(audit_storage, "_audit_today", lambda: date(2027, 1, 2))
+    endpoint = "/auth/admin/access-logs"
+    for instant in ["2026-12-26T15:59:59Z", "2026-12-26T16:00:00Z", "2026-12-31T16:00:00Z",
+                    "2027-01-01T15:59:59.999999Z", "2027-01-02T15:59:59.999999Z", "2027-01-02T16:00:00Z"]:
+        audit.repo.record_access({
+            "created_at": datetime.fromisoformat(instant), "event_type": "login", "outcome": "success",
+            "method": "POST", "route": "/auth/login", "status_code": 200, "duration_ms": 2, "details": {},
+        })
+    statements = []
+    event.listen(audit.repo.engine, "before_cursor_execute", lambda conn, cur, sql, *args: statements.append(sql.lower()))
+    first = audit.client.get(endpoint, params={"page_size": 2}).json()
+    assert first["total"] == 4 and [row["id"] for row in first["items"]] == [5, 4]
+    assert first["daily_counts"][0]["date"] == "2026-12-27"
+    assert first["daily_counts"][-1]["date"] == "2027-01-02"
+    assert [day["count"] for day in first["daily_counts"]] == [1, 0, 0, 0, 0, 2, 1]
+    assert first["storage_bytes"] is None
+    assert sum("count(" in sql for sql in statements) == 1
+    snapshot = {"snapshot_id": first["snapshot_id"]}
+    statements.clear()
+    second = audit.client.get(endpoint, params={**snapshot, "include_summary": False, "page": 2, "page_size": 2}).json()
+    assert [row["id"] for row in second["items"]] == [3, 2]
+    assert not {"daily_counts", "total", "storage_bytes", "brand_labels"}.intersection(second)
+    assert not any("count(" in sql for sql in statements)
+    audit.app.state.inventory_repository.list_supplier_brands.assert_called_once_with()
+    filtered = audit.client.get(endpoint, params={**snapshot, "outcome": "failed"}).json()
+    assert filtered["total"] == 0 and filtered["daily_counts"] == first["daily_counts"]
+    assert audit.client.get(endpoint, params={**snapshot, "all_dates": True}).json()["total"] == 6
+    assert audit.client.get(endpoint, params={"include_summary": False}).status_code == 400
+    assert audit.client.get(endpoint, params={"all_dates": True, "date_end": "2026-12-20"}).status_code == 400
+
+
+def test_storage_size_is_for_the_audit_relation_and_optional_on_error():
+    connection = Mock()
+    connection.dialect.name = "postgresql"
+    connection.scalar.return_value = 40960
+    assert audit_storage._audit_storage_bytes(connection) == 40960
+    assert "pg_total_relation_size('access_audit_logs'::regclass)" in str(connection.scalar.call_args.args[0])
+    connection.scalar.side_effect = SQLAlchemyError("unavailable")
+    assert audit_storage._audit_storage_bytes(connection) is None

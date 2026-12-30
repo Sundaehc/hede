@@ -27,6 +27,12 @@ _SKIP = {
     "/images/lookup", "/images/match-sku", "/images/refresh-product-images/status",
     "/health", "/docs", "/redoc", "/openapi.json", "/favicon.ico",
 }
+_PRODUCT_OPTIONS = {"/products/brands", "/products/{brand}/search-options"}
+_TASK_PROGRESS = {
+    "/inventory/import-template/tasks/{task_id}",
+    "/inventory/import-purchase/tasks/{task_id}",
+    "/inventory/export/jobs/{job_id}",
+}
 _SEARCH_KEYS = {
     "query", "q", "keyword", "search", "sku", "sku_prefix", "original_sku", "style_no",
     "product_code", "product_name", "supplier_name", "supplier", "suppliers", "document_number",
@@ -116,6 +122,16 @@ def _event(request: Request, status: int, elapsed: int) -> dict | None:
 
     outcome = "success" if status < 400 else "failed"
     details = {}
+    # Only skip normal background reads. Never infer task success from HTTP 200.
+    if method == "GET" and actor and 200 <= status < 300:
+        progress = getattr(state, "audit_task_status", None) if route in _TASK_PROGRESS else None
+        if not request.scope.get("query_string") and not getattr(state, "audit_log_ids", None):
+            if route in _PRODUCT_OPTIONS or progress in {"queued", "running"}:
+                return None
+        if progress in {"succeeded", "ready", "cancelled", "failed"}:
+            details["task_status"] = progress
+            if progress == "failed":
+                outcome = "failed"
     if event_type == "login":
         if not actor and (name := getattr(state, "audit_login_name", None)):
             details["attempted_username"] = _text(name)
@@ -145,7 +161,9 @@ def _event(request: Request, status: int, elapsed: int) -> dict | None:
                         details[key] = _text(value)
                 if fields := _filters(request, route):
                     details["filters"] = fields
-            if "export" in route or request.query_params.get("purpose") == "export":
+            if method == "GET" and route in _TASK_PROGRESS:
+                event_type = "view"
+            elif "export" in route or request.query_params.get("purpose") == "export":
                 event_type = "export"
             elif method in {"GET", "HEAD"} or route.endswith("/query"):
                 filters = details.get("filters", {})

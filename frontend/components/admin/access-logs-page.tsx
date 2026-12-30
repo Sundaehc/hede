@@ -18,8 +18,11 @@ import {
   listAccessLogs,
   type AccessLogItem,
   type AccessLogPage,
+  type AccessLogSnapshot,
 } from "@/lib/api"
+import { getProductArchiveBrandLabel } from "@/lib/brands"
 import { canViewAccessLogs, NAV_ITEMS } from "@/lib/navigation"
+import { beijingDate } from "@/lib/stock-alert-tasks"
 import { cn } from "@/lib/utils"
 
 const events: Record<string, string> = {
@@ -41,6 +44,12 @@ const outcomes: Record<string, string> = {
   denied: "权限拒绝",
   rate_limited: "请求限流",
   skipped: "已跳过",
+}
+const taskStates: Record<string, string> = {
+  succeeded: "已完成",
+  ready: "可下载",
+  cancelled: "已取消",
+  failed: "失败",
 }
 const feishuResults: Record<string, string> = {
   signed_in: "飞书登录成功",
@@ -115,6 +124,7 @@ const labels: Record<string, string> = {
   platform: "平台",
   kind: "类型",
   status: "状态",
+  task_status: "任务状态",
   view: "视图",
   module: "模块",
 }
@@ -129,6 +139,11 @@ pages.set("/auth/admin/users", "用户管理")
 pages.set("/account-settings", "个人设置")
 pages.set("/admin/mcp-tokens", "MCP 令牌管理")
 pages.set("/stock-alerts/brand-rules", "规则管理")
+pages.set("/inventory/import-template/tasks/{task_id}", "经营历程导入")
+pages.set("/inventory/import-purchase/tasks/{task_id}", "采购单导入")
+pages.set("/inventory/export/jobs/{job_id}", "库存导出任务")
+pages.set("/inventory/export/jobs/{job_id}/download", "下载库存导出文件")
+pages.set("/export", "商品信息档案导出")
 
 const beijing = new Intl.DateTimeFormat("zh-CN", {
   timeZone: "Asia/Shanghai",
@@ -141,17 +156,33 @@ const beijing = new Intl.DateTimeFormat("zh-CN", {
   hourCycle: "h23",
 })
 
-function describe(value: unknown): string {
+type BrandLabel = (code: string) => string
+
+function describe(value: unknown, brandLabel?: BrandLabel, field = ""): string {
   if (value == null || value === "") return "—"
   if (value === "[redacted]") return "已脱敏"
-  if (Array.isArray(value)) return value.map(describe).join("、")
+  if (field === "task_status" && typeof value === "string")
+    return taskStates[value] ?? value
+  if (Array.isArray(value))
+    return value.map((item) => describe(item, brandLabel, field)).join("、")
+  if (field === "brand_scope" && value === "other") return "其他品牌"
+  if (
+    brandLabel &&
+    typeof value === "string" &&
+    ["brand", "brands", "brand_scope"].includes(field)
+  )
+    return brandLabel(value)
   if (typeof value !== "object") return String(value)
   return Object.entries(value)
-    .map(([field, item]) => `${labels[field] ?? field} ${describe(item)}`)
+    .map(([key, item]) => {
+      const text = describe(item, brandLabel, key)
+      if ((key === "brand" || key === "brands") && item === "all") return text
+      return `${labels[key] ?? key} ${text}`
+    })
     .join(" · ")
 }
 
-function summary(row: AccessLogItem) {
+function summary(row: AccessLogItem, brandLabel: BrandLabel) {
   const { details, route } = row
   const path = String(details.page_path ?? route)
   const page = pages.get(path)
@@ -187,10 +218,16 @@ function summary(row: AccessLogItem) {
   )
   const target =
     row.event_type === "supplier_search" ? "应付款明细账本" : (page ?? route)
-  return [target, describe(important)].filter(Boolean).join(" · ")
+  return [target, describe(important, brandLabel)].filter(Boolean).join(" · ")
 }
 
-function LogRow({ row }: { row: AccessLogItem }) {
+function LogRow({
+  row,
+  brands,
+}: {
+  row: AccessLogItem
+  brands: AccessLogPage["brand_labels"]
+}) {
   const [expanded, setExpanded] = useState(false)
   const attempted = row.details.attempted_username
   const identity =
@@ -202,7 +239,18 @@ function LogRow({ row }: { row: AccessLogItem }) {
     : row.display_name
       ? row.username
       : null
-  const description = summary(row)
+  function brandLabel(code: string) {
+    if (code === "all") return "全部品牌"
+    const name = Object.hasOwn(brands, code)
+      ? brands[code]
+      : code.startsWith("supplier_brand_")
+        ? "未识别品牌"
+        : code
+    return row.route === "/products" || row.route.startsWith("/products/")
+      ? getProductArchiveBrandLabel(code, name)
+      : name
+  }
+  const description = summary(row, brandLabel)
   const time = beijing.format(new Date(row.created_at)).replaceAll("/", "-")
   return (
     <Fragment>
@@ -297,7 +345,7 @@ function LogRow({ row }: { row: AccessLogItem }) {
                   <dd className="break-all">
                     {field === "result"
                       ? (feishuResults[String(value)] ?? describe(value))
-                      : describe(value)}
+                      : describe(value, brandLabel, field)}
                   </dd>
                 </div>
               ))}
@@ -309,19 +357,96 @@ function LogRow({ row }: { row: AccessLogItem }) {
   )
 }
 
-const initialFilters = {
-  query: "",
-  event_type: "",
-  outcome: "",
-  date_start: "",
-  date_end: "",
+function recentWeek() {
+  return { date_start: beijingDate(-6), date_end: beijingDate() }
+}
+
+function initialFilters() {
+  return { query: "", event_type: "", outcome: "", ...recentWeek() }
+}
+
+function storageSize(bytes: number | null) {
+  if (bytes == null) return "暂不可用"
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"]
+  const index = Math.min(
+    units.length - 1,
+    Math.floor(Math.log(Math.max(1, bytes)) / Math.log(1024))
+  )
+  return `${(bytes / 1024 ** index).toLocaleString("zh-CN", { maximumFractionDigits: 1 })} ${units[index]}`
+}
+
+function AuditGrowth({ snapshot }: { snapshot: AccessLogSnapshot }) {
+  const days = snapshot.daily_counts
+  if (!days?.length) return null
+  const sum = days.reduce((total, day) => total + day.count, 0)
+  const max = Math.max(1, ...days.map((day) => day.count))
+  return (
+    <details
+      className="group/growth border-b bg-muted/20 text-xs"
+      aria-label="日志增长统计"
+    >
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-5 gap-y-2 px-3 py-2.5 text-muted-foreground select-none sm:px-4 [&::-webkit-details-marker]:hidden">
+        <span className="inline-flex items-center gap-1 font-medium text-foreground">
+          <ChevronDown className="size-3.5 transition-transform group-open/growth:rotate-180" />
+          全系统日志
+        </span>
+        <span>
+          今日新增{" "}
+          <strong className="text-foreground tabular-nums">
+            {days[days.length - 1].count.toLocaleString("zh-CN")}
+          </strong>{" "}
+          条
+        </span>
+        <span>
+          近 7 天{" "}
+          <strong className="text-foreground tabular-nums">
+            {sum.toLocaleString("zh-CN")}
+          </strong>{" "}
+          条
+        </span>
+        <span>
+          全表占用（含索引）{" "}
+          <strong className="text-foreground tabular-nums">
+            {storageSize(snapshot.storage_bytes)}
+          </strong>
+        </span>
+      </summary>
+      <div className="px-3 pt-1 pb-3 sm:px-4">
+        <div className="grid gap-x-6 gap-y-2 sm:grid-cols-2 xl:grid-cols-4">
+          {days.map((day) => (
+            <div
+              key={day.date}
+              className="flex items-center gap-2 tabular-nums"
+            >
+              <time dateTime={day.date} className="text-muted-foreground">
+                {day.date.slice(5)}
+              </time>
+              <div
+                aria-hidden="true"
+                className="h-1.5 grow overflow-hidden rounded-full bg-muted"
+              >
+                <div
+                  className="h-full rounded-full bg-primary/65"
+                  style={{ width: `${(day.count / max) * 100}%` }}
+                />
+              </div>
+              <span>{day.count.toLocaleString("zh-CN")} 条</span>
+            </div>
+          ))}
+        </div>
+        <p className="mt-3 text-muted-foreground">
+          按北京时间统计每日新增，包含今天，不受列表筛选影响。全表占用包含全部历史日志及索引。
+        </p>
+      </div>
+    </details>
+  )
 }
 type Params = Parameters<typeof listAccessLogs>[0]
 
 function AccessLogList() {
   const [draft, setDraft] = useState(initialFilters)
   const [params, setParams] = useState<Params>({
-    ...initialFilters,
+    ...draft,
     page: 1,
     page_size: 50,
   })
@@ -331,8 +456,10 @@ function AccessLogList() {
     error?: string
   }>()
   const [validation, setValidation] = useState("")
+  const [rollingWeek, setRollingWeek] = useState(true)
   const current = result?.params === params ? result : undefined
   const data = current?.data
+  const snapshot = result?.data
   const totalPages = Math.max(
     1,
     Math.ceil((data?.total ?? 0) / params.page_size)
@@ -354,7 +481,7 @@ function AccessLogList() {
     return () => controller.abort()
   }, [params])
 
-  function apply(filters: typeof initialFilters) {
+  function apply(filters: ReturnType<typeof initialFilters>) {
     if (
       filters.date_start &&
       filters.date_end &&
@@ -364,6 +491,11 @@ function AccessLogList() {
       return
     }
     setValidation("")
+    const week = recentWeek()
+    setRollingWeek(
+      filters.date_start === week.date_start &&
+        filters.date_end === week.date_end
+    )
     setParams({
       ...filters,
       query: filters.query.trim(),
@@ -373,12 +505,32 @@ function AccessLogList() {
   }
 
   function navigate(page: number, pageSize = params.page_size) {
+    if (!data) return
+    const { snapshot_id, total, daily_counts, storage_bytes, brand_labels } =
+      data
     setParams({
       ...params,
       page,
       page_size: pageSize,
-      snapshot_id: data?.snapshot_id,
+      snapshot: {
+        snapshot_id,
+        total,
+        daily_counts,
+        storage_bytes,
+        brand_labels,
+      },
     })
+  }
+
+  function refresh() {
+    const dates = rollingWeek ? recentWeek() : {}
+    if (
+      draft.date_start === params.date_start &&
+      draft.date_end === params.date_end
+    ) {
+      setDraft({ ...draft, ...dates })
+    }
+    setParams({ ...params, ...dates, snapshot: undefined, page: 1 })
   }
 
   return (
@@ -396,15 +548,14 @@ function AccessLogList() {
             variant="outline"
             type="button"
             disabled={!current}
-            onClick={() =>
-              setParams({ ...params, snapshot_id: undefined, page: 1 })
-            }
+            onClick={refresh}
           >
             <RefreshCw className={cn(!current && "animate-spin")} />
             刷新
           </Button>
         </header>
-        <section className="surface-panel min-w-0">
+        <section className="surface-panel min-w-0 overflow-hidden">
+          {snapshot && <AuditGrowth snapshot={snapshot} />}
           <form
             className="grid grid-cols-2 items-end gap-3 border-b p-3 sm:grid-cols-[minmax(0,1fr)_minmax(8rem,0.5fr)_minmax(9rem,0.5fr)] sm:p-4 xl:grid-cols-[minmax(13rem,2fr)_minmax(8rem,1fr)_minmax(7rem,1fr)_minmax(20rem,2fr)_auto]"
             onSubmit={(event) => {
@@ -457,7 +608,33 @@ function AccessLogList() {
               </Select>
             </label>
             <div className="col-span-2 grid min-w-0 gap-1.5 text-xs font-medium xl:col-span-1">
-              日期范围（北京时间）
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                日期范围（北京时间）
+                <div className="flex gap-2 text-muted-foreground">
+                  <button
+                    type="button"
+                    className="cursor-pointer hover:text-foreground hover:underline"
+                    onClick={() => {
+                      const filters = { ...draft, ...recentWeek() }
+                      setDraft(filters)
+                      apply(filters)
+                    }}
+                  >
+                    近 7 天
+                  </button>
+                  <button
+                    type="button"
+                    className="cursor-pointer hover:text-foreground hover:underline"
+                    onClick={() => {
+                      const filters = { ...draft, date_start: "", date_end: "" }
+                      setDraft(filters)
+                      apply(filters)
+                    }}
+                  >
+                    全部日期
+                  </button>
+                </div>
+              </div>
               <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5 max-[370px]:grid-cols-1">
                 <DatePicker
                   className="pl-2 text-xs"
@@ -490,8 +667,9 @@ function AccessLogList() {
                 type="button"
                 variant="outline"
                 onClick={() => {
-                  setDraft(initialFilters)
-                  apply(initialFilters)
+                  const filters = initialFilters()
+                  setDraft(filters)
+                  apply(filters)
                 }}
               >
                 重置
@@ -525,7 +703,7 @@ function AccessLogList() {
             </div>
           ) : (
             <>
-              <div className="max-h-[max(22rem,calc(100dvh-20rem))] overflow-auto">
+              <div className="max-h-[max(22rem,calc(100dvh-22rem))] overflow-auto">
                 <table
                   className="w-full table-fixed text-left text-sm max-xl:block"
                   aria-label="访问审计日志列表"
@@ -545,7 +723,11 @@ function AccessLogList() {
                   </thead>
                   <tbody className="max-xl:block">
                     {data.items.map((row) => (
-                      <LogRow key={row.id} row={row} />
+                      <LogRow
+                        key={row.id}
+                        row={row}
+                        brands={data.brand_labels ?? {}}
+                      />
                     ))}
                     {!data.items.length && (
                       <tr className="max-xl:block">

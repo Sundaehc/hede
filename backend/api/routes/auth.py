@@ -27,6 +27,8 @@ from api.page_access import ACCESS_LABELS, FEATURE_LABELS, PURCHASE_DOCUMENT_TYP
 from api.request_rate_limit import request_client_ip
 from domain.access_policy import BRAND_PAGES, PAGE_LABELS
 from domain.color_barcode_schema import color_brand_catalog
+from domain.inventory_brands import INVENTORY_BRAND_LABELS
+from domain.sources import CBANNER_HEJIN_BRAND, LEE_COOPER_BRAND
 from storage.auth_repository import SESSION_COOKIE_NAME, SESSION_MAX_AGE_SECONDS
 
 
@@ -449,17 +451,36 @@ def admin_access_logs(
     page: int = Query(1, ge=1, le=10_000_000),
     page_size: int = Query(50, ge=1, le=100),
     snapshot_id: int | None = Query(None, ge=0, le=2**63 - 1),
+    all_dates: bool = False,
+    include_summary: bool = True,
 ):
     user = require_permission(request, "system.admin")
     _require_access_log_admin(user)
+    if not include_summary and snapshot_id is None:
+        raise HTTPException(400, "复用统计时需要提供日志快照编号")
+    if all_dates and (date_start or date_end):
+        raise HTTPException(400, "查询全部日期时请清空起止日期")
     if date_start and date_end and date_start > date_end:
         raise HTTPException(400, "开始日期不能晚于结束日期")
     if (date_start and date_start.year < 1970) or "\x00" in query:
         raise HTTPException(400, "日期或搜索内容无效")
-    return request.app.state.operation_log_repository.list_access_logs(
+    payload = request.app.state.operation_log_repository.list_access_logs(
         query=query.strip(), event_type=event_type, outcome=outcome, date_start=date_start,
         date_end=date_end, page=page, page_size=page_size, snapshot_id=snapshot_id,
+        all_dates=all_dates, include_summary=include_summary,
     )
+    if not include_summary:
+        return payload
+    # Resolve historical codes once per page while preserving the original audit fields.
+    brands = request.app.state.inventory_repository.list_supplier_brands()
+    payload["brand_labels"] = {
+        **INVENTORY_BRAND_LABELS,
+        LEE_COOPER_BRAND: "Lee Cooper",
+        CBANNER_HEJIN_BRAND: "千百度赫锦",
+        **{brand["code"]: brand["name"].strip() for brand in brands if (brand.get("name") or "").strip()},
+        "all": "全部品牌",
+    }
+    return payload
 
 
 @router.get("/admin/users")

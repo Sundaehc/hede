@@ -1,13 +1,41 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from api.routes.images import image_url_for, router as images_router
+from api.routes.images import get_image_matcher, image_url_for, router as images_router
 from domain.sources import CBANNER_HEJIN_BRAND, LEE_COOPER_BRAND
 from storage.us3_image_storage import us3_object_key
+
+
+def test_concurrent_imports_share_one_brand_scan(monkeypatch, tmp_path):
+    started, release = Event(), Event()
+    app = FastAPI()
+    app.state.settings = SimpleNamespace(image_roots={"cbanner": tmp_path})
+    app.state.image_matchers = {}
+    request = SimpleNamespace(app=app)
+
+    def scan(_root):
+        started.set()
+        assert release.wait(3)
+        return object()
+
+    constructor = Mock(side_effect=scan)
+    monkeypatch.setattr("api.routes.images.ImageMatcher", constructor)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first = workers.submit(get_image_matcher, request, "cbanner_mens")
+        try:
+            assert started.wait(2)
+            second = workers.submit(get_image_matcher, request, "cbanner_mens")
+        finally:
+            release.set()
+        assert first.result() is second.result() is app.state.image_matchers["cbanner_mens"]
+    constructor.assert_called_once_with(tmp_path)
 
 
 def test_serve_image_resolves_product_archive_brand(tmp_path):

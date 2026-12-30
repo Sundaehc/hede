@@ -48,7 +48,23 @@ const item: AccessLogItem = {
 }
 const firstPage = {
   items: [item],
+  brand_labels: {
+    supplier_brand_5e9a195c253d: "Lee Cooper",
+    supplier_brand_new: "新增品牌",
+    eblan: "伊伴男鞋",
+    all: "全部品牌",
+  },
   total: 51,
+  daily_counts: [
+    { date: "2026-12-26", count: 10 },
+    { date: "2026-12-27", count: 12 },
+    { date: "2026-12-28", count: 0 },
+    { date: "2026-12-29", count: 4 },
+    { date: "2026-12-30", count: 10 },
+    { date: "2026-12-31", count: 6 },
+    { date: "2027-01-01", count: 9 },
+  ],
+  storage_bytes: 1572864,
   page: 1,
   page_size: 50,
   snapshot_id: 45,
@@ -139,6 +155,187 @@ describe("访问审计日志权限", () => {
 })
 
 describe("访问审计日志列表", () => {
+  it("按北京时间跨年选择七天，支持全部历史、快速恢复、跨天刷新", async () => {
+    const now = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.parse("2026-12-31T16:00:00Z"))
+    const fetch = mount()
+    const params = () =>
+      Object.fromEntries(
+        new URL(String(fetch.mock.calls.at(-1)?.[0]), "https://example.test")
+          .searchParams
+      )
+    await screen.findByRole("table")
+    const recent = {
+      date_start: "2026-12-26",
+      date_end: "2027-01-01",
+      page: "1",
+      page_size: "50",
+    }
+    expect(params()).toEqual(recent)
+    expect(screen.getByLabelText("开始日期")).toHaveValue(recent.date_start)
+    expect(screen.getByLabelText("结束日期")).toHaveValue(recent.date_end)
+    fireEvent.click(screen.getByRole("button", { name: "全部日期" }))
+    await screen.findByRole("table")
+    expect(params()).toEqual({ all_dates: "true", page: "1", page_size: "50" })
+    expect(screen.getByLabelText("开始日期")).toHaveValue("")
+    fireEvent.click(screen.getByRole("button", { name: "近 7 天" }))
+    await screen.findByRole("table")
+    expect(params()).toEqual(recent)
+    now.mockReturnValue(Date.parse("2027-01-01T16:00:01Z"))
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }))
+    await screen.findByRole("table")
+    expect(params()).toEqual({
+      ...recent,
+      date_start: "2026-12-27",
+      date_end: "2027-01-02",
+    })
+    expect(screen.getByLabelText("结束日期")).toHaveValue("2027-01-02")
+  })
+
+  it("展开全系统每日统计，翻页复用总数、容量和品牌，刷新后更新统计", async () => {
+    const fetch = mount()
+    const growth = await screen.findByLabelText("日志增长统计")
+    expect(growth).toHaveTextContent("今日新增 9 条")
+    expect(growth).toHaveTextContent("近 7 天 51 条")
+    expect(growth).toHaveTextContent("1.5 MiB")
+    fireEvent.click(screen.getByText("全系统日志"))
+    expect(growth).toHaveAttribute("open")
+    expect(within(growth).getByText("12-28")).toBeVisible()
+    expect(within(growth).getByText("0 条")).toBeVisible()
+    fetch.mockResolvedValueOnce(
+      Response.json({
+        items: [
+          {
+            ...item,
+            id: 1,
+            details: { filters: { brand: "supplier_brand_new" } },
+          },
+        ],
+        snapshot_id: 45,
+        page: 2,
+        page_size: 50,
+      })
+    )
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }))
+    await screen.findByText("商品信息档案 · 品牌 新增品牌")
+    expect(screen.getByText("共 51 条")).toBeVisible()
+    expect(screen.getByLabelText("日志增长统计")).toHaveAttribute("open")
+    expect(screen.getByLabelText("日志增长统计")).toHaveTextContent("1.5 MiB")
+    expect(String(fetch.mock.calls.at(-1)?.[0])).not.toContain("brand_labels")
+    fetch.mockResolvedValueOnce(
+      Response.json({ ...firstPage, total: 52, storage_bytes: null })
+    )
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }))
+    await screen.findByText("共 52 条")
+    expect(screen.getByLabelText("日志增长统计")).toHaveTextContent("暂不可用")
+  })
+
+  it("后台任务失败时展示中文任务状态和接口返回码", async () => {
+    const fetch = mount()
+    fetch.mockResolvedValueOnce(
+      Response.json({
+        ...firstPage,
+        items: [
+          {
+            ...item,
+            route: "/inventory/import-purchase/tasks/{task_id}",
+            outcome: "failed",
+            event_type: "view",
+            details: { task_status: "failed" },
+          },
+        ],
+      })
+    )
+    const table = within(await screen.findByRole("table"))
+    expect(table.getByText("采购单导入 · 任务状态 失败")).toBeVisible()
+    fireEvent.click(table.getByRole("button", { name: "查看日志 #41 详情" }))
+    expect(table.getByText("200")).toBeVisible()
+    expect(table.queryByText("failed")).not.toBeInTheDocument()
+  })
+
+  it("商品信息档案的列表与详情显示品牌名称和全部品牌，保留原始搜索词", async () => {
+    const fetch = mount()
+    const code = "supplier_brand_5e9a195c253d"
+    fetch.mockResolvedValueOnce(
+      Response.json({
+        ...firstPage,
+        items: [
+          {
+            ...item,
+            details: { filters: { brand: code, query: "LCQBCA7271002" } },
+          },
+          { ...item, id: 42, details: { filters: { brand: "all" } } },
+          {
+            ...item,
+            id: 43,
+            details: { filters: { brand: "eblan", query: "all" } },
+          },
+        ],
+      })
+    )
+    const table = within(await screen.findByRole("table"))
+    expect(
+      table.getByText("商品信息档案 · 品牌 Lee Cooper · 关键词 LCQBCA7271002")
+    ).toBeInTheDocument()
+    expect(table.getByText("商品信息档案 · 全部品牌")).toBeInTheDocument()
+    expect(
+      table.getByText("商品信息档案 · 品牌 伊伴 · 关键词 all")
+    ).toBeInTheDocument()
+    fireEvent.click(table.getByRole("button", { name: "查看日志 #41 详情" }))
+    expect(
+      table.getByText("品牌 Lee Cooper · 关键词 LCQBCA7271002")
+    ).toBeInTheDocument()
+    expect(
+      table.queryByText(/supplier_brand_|品牌 all/)
+    ).not.toBeInTheDocument()
+  })
+
+  it("识别供应商搜索和多选筛选中的品牌，未匹配的内部编码不冒充其他品牌", async () => {
+    const fetch = mount()
+    fetch.mockResolvedValueOnce(
+      Response.json({
+        ...firstPage,
+        items: [
+          {
+            ...item,
+            event_type: "supplier_search",
+            route: "/auth/me/activity",
+            details: { brand: "supplier_brand_new", query: "eblan" },
+          },
+          {
+            ...item,
+            id: 42,
+            route: "/inventory",
+            details: { filters: { brands: ["eblan", "supplier_brand_new"] } },
+          },
+          {
+            ...item,
+            id: 43,
+            details: {
+              filters: {
+                columns: {
+                  brand: ["supplier_brand_missing", "已记录的品牌名"],
+                },
+              },
+            },
+          },
+        ],
+      })
+    )
+    const table = within(await screen.findByRole("table"))
+    expect(
+      table.getByText("应付款明细账本 · 品牌 新增品牌 · 关键词 eblan")
+    ).toBeInTheDocument()
+    expect(table.getByText(/品牌 伊伴男鞋、新增品牌/)).toBeInTheDocument()
+    expect(
+      table.getByText(/列筛选 品牌 未识别品牌、已记录的品牌名/)
+    ).toBeInTheDocument()
+    fireEvent.click(table.getByRole("button", { name: "查看日志 #41 详情" }))
+    expect(table.getByText("新增品牌")).toBeInTheDocument()
+    expect(table.queryByText(/supplier_brand_/)).not.toBeInTheDocument()
+  })
+
   it("按北京时间展示记录，展开查看请求和筛选详情", async () => {
     const actions = userEvent.setup()
     const fetch = mount()
@@ -146,7 +343,9 @@ describe("访问审计日志列表", () => {
       await screen.findByRole("table", { name: "访问审计日志列表" })
     )
     expect(fetch).toHaveBeenLastCalledWith(
-      "/api/auth/admin/access-logs?page=1&page_size=50",
+      expect.stringMatching(
+        /^\/api\/auth\/admin\/access-logs\?date_start=\d{4}-\d{2}-\d{2}&date_end=\d{4}-\d{2}-\d{2}&page=1&page_size=50$/
+      ),
       expect.objectContaining({ cache: "no-store" })
     )
     expect(table.getByText("2026-12-21 00:09:10")).toBeInTheDocument()
@@ -207,6 +406,7 @@ describe("访问审计日志列表", () => {
           .searchParams
       )
     await screen.findByRole("table")
+    const defaults = params()
     await actions.type(screen.getByRole("searchbox"), " 198.51.100.5 ")
     await actions.selectOptions(
       screen.getByRole("combobox", { name: "事件类型" }),
@@ -243,14 +443,24 @@ describe("访问审计日志列表", () => {
     }
     expect(params()).toEqual(filters)
     await actions.click(await screen.findByRole("button", { name: "下一页" }))
-    expect(params()).toEqual({ ...filters, page: "2", snapshot_id: "45" })
+    expect(params()).toEqual({
+      ...filters,
+      page: "2",
+      snapshot_id: "45",
+      include_summary: "false",
+    })
     expect(await screen.findByRole("button", { name: "下一页" })).toBeDisabled()
     await actions.selectOptions(screen.getByLabelText("每页条数"), "20")
-    expect(params()).toEqual({ ...filters, page_size: "20", snapshot_id: "45" })
+    expect(params()).toEqual({
+      ...filters,
+      page_size: "20",
+      snapshot_id: "45",
+      include_summary: "false",
+    })
     await actions.click(screen.getByRole("button", { name: "刷新" }))
     expect(params()).toEqual({ ...filters, page_size: "20" })
     await actions.click(screen.getByRole("button", { name: "重置" }))
-    expect(params()).toEqual({ page: "1", page_size: "20" })
+    expect(params()).toEqual({ ...defaults, page_size: "20" })
     expect(screen.getByRole("searchbox")).toHaveValue("")
   })
 
