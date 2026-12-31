@@ -89,7 +89,7 @@ class Database:
 
     def replace_brand_rows(self, brand_group: str, rows: Iterable[dict[str, object]]) -> int:
         table = PRODUCT_ARCHIVE_TABLES[brand_group]
-        payload = [dict(apply_product_defaults(brand_group, dict(row))) for row in rows]
+        payload = [dict(apply_product_defaults(brand_group, dict(row), force_barcode_rule=True)) for row in rows]
 
         # Deduplicate by sku: keep the last occurrence (later workbook overwrites earlier)
         seen: dict[str, int] = {}
@@ -187,7 +187,7 @@ class Database:
     def upsert_brand_rows(self, brand_group: str, rows: Iterable[dict[str, object]]) -> int:
         table = PRODUCT_ARCHIVE_TABLES[brand_group]
         payload = self._dedupe_by_sku(
-            [dict(apply_product_defaults(brand_group, dict(row))) for row in rows]
+            [dict(apply_product_defaults(brand_group, dict(row), force_barcode_rule=True)) for row in rows]
         )
         if not payload:
             return 0
@@ -225,7 +225,7 @@ class Database:
     def insert_new_brand_rows(self, brand_group: str, rows: Iterable[dict[str, object]]) -> int:
         table = PRODUCT_ARCHIVE_TABLES[brand_group]
         payload = self._dedupe_by_sku(
-            [dict(apply_product_defaults(brand_group, dict(row))) for row in rows]
+            [dict(apply_product_defaults(brand_group, dict(row), force_barcode_rule=True)) for row in rows]
         )
         if not payload:
             return 0
@@ -253,7 +253,7 @@ class Database:
         table = PRODUCT_ARCHIVE_TABLES[brand_group]
         prepared_rows = []
         for row in rows:
-            prepared = dict(apply_product_defaults(brand_group, dict(row)))
+            prepared = dict(apply_product_defaults(brand_group, dict(row), force_barcode_rule=True))
             if brand_group == "smiley":
                 color_code = smiley_color_code(prepared.get("sku"))
                 if color_code:

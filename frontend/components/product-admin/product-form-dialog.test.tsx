@@ -506,18 +506,22 @@ describe("ProductFormDialog", () => {
     expect(onSaved).toHaveBeenCalledTimes(1)
   })
 
-  it("saves the selected barcode build rule", async () => {
+  it.each([
+    ["cbanner_mens", "", "货号+颜色代码+尺码"],
+    ["eblan", "货号+颜色代码+尺码", "货号+尺码"],
+  ] as const)("submits the selected barcode rule for %s", async (brand, previousRule, selectedRule) => {
     const user = userEvent.setup()
+    const item = { ...sampleItem, brand, barcode_build_rule: previousRule || null }
 
-    render(<ProductFormDialog open mode="edit" item={sampleItem} onOpenChange={vi.fn()} onSaved={vi.fn()} />)
+    render(<ProductFormDialog open mode="edit" item={item} onOpenChange={vi.fn()} onSaved={vi.fn()} />)
 
     await user.click(screen.getByLabelText("条码构成逻辑"))
-    await user.click(screen.getByRole("option", { name: "货号+颜色代码+尺码" }))
+    await user.click(screen.getByRole("option", { name: selectedRule }))
     await user.click(screen.getByRole("button", { name: "保存" }))
 
     await waitFor(() => {
-      expect(mockUpdateProduct).toHaveBeenCalledWith("cbanner_mens", 7, expect.objectContaining({
-        barcode_build_rule: "货号+颜色代码+尺码",
+      expect(mockUpdateProduct).toHaveBeenCalledWith(brand, 7, expect.objectContaining({
+        barcode_build_rule: selectedRule,
       }))
     })
   })

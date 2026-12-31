@@ -495,7 +495,7 @@ def _build_product_import_template() -> io.BytesIO:
     instructions.append(["项目", "填写要求", "说明", "示例"])
     instructions.append(["适用品牌", "全部品牌", "本模板可用于所有商品信息档案品牌，实际导入品牌由页面当前选中的Tab决定", "千百度男鞋"])
     instructions.append(["货号/原始货号", "至少填写一项", "黄色表头的两列至少填写一项；同时填写时优先按货号匹配", "QC153883D54"])
-    instructions.append(["条码构成逻辑", "下拉选择", "千百度男鞋、千百度女鞋、伊伴固定为货号+颜色代码+尺码；笑脸、NI及KT开头货号固定为货号+尺码；其他品牌按填写值", "货号+颜色代码+尺码"])
+    instructions.append(["条码构成逻辑", "下拉选择", "导入时会覆盖页面手动设置。KT 开头货号、笑脸和 NI 使用货号+尺码，其余千百度男鞋、千百度女鞋和伊伴使用货号+颜色代码+尺码，其他品牌按填写值。", "货号+颜色代码+尺码"])
     instructions.append(["颜色", "必填", "新增或更新商品时均须填写颜色", "黑色"])
     instructions.append(["颜色代码", "NS 选填", "其他品牌须填写颜色代码。NS 更新已有商品时，留空会保留原有颜色代码。", "01"])
     instructions.append([
@@ -1903,17 +1903,6 @@ def _import_products(
 
                 sku_val = str(payload.get("sku", "") or "").strip()
                 original_sku_val = str(payload.get("original_sku", "") or "").strip()
-                payload = dict(apply_product_defaults(brand, payload))
-                barcode_build_rule = normalize_admin_field(
-                    "barcode_build_rule",
-                    payload.get("barcode_build_rule"),
-                )
-                if barcode_build_rule is None or not str(barcode_build_rule).strip():
-                    display_sku = sku_val or original_sku_val or "未填写货号"
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"第 {row_number} 行导入失败：货号 {display_sku} 未填写条码构成逻辑",
-                    )
                 existing = repository.find_by_sku(
                     brand,
                     sku_val,
@@ -1928,6 +1917,17 @@ def _import_products(
                         connection=connection,
                         include_deleted=True,
                         for_update=True,
+                    )
+                    # The actual SKU determines the KT rule, even when Excel only has the original SKU.
+                    if existing and existing.get("sku"):
+                        payload["sku"] = existing["sku"]
+                apply_product_defaults(brand, payload, force_barcode_rule=True)
+                barcode_build_rule = normalize_admin_field("barcode_build_rule", payload.get("barcode_build_rule"))
+                if barcode_build_rule is None or not str(barcode_build_rule).strip():
+                    display_sku = sku_val or original_sku_val or "未填写货号"
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"第 {row_number} 行导入失败：货号 {display_sku} 未填写条码构成逻辑",
                     )
                 if sku_val:
                     imported_skus.append(sku_val)

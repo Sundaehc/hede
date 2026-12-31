@@ -29,7 +29,13 @@ def fixed_barcode_build_rule(
     return None
 
 
-def apply_product_defaults(brand_group: str, row: MutableMapping[str, object]) -> MutableMapping[str, object]:
+def apply_product_defaults(
+    brand_group: str,
+    row: MutableMapping[str, object],
+    *,
+    force_barcode_rule: bool = False,
+) -> MutableMapping[str, object]:
+    """Keep the archive's selected barcode rule unless an Excel import enforces its own."""
     if brand_group == "cbanner_womens":
         group_name = row.get("group_name")
         if group_name is None or not str(group_name).strip():
@@ -46,6 +52,6 @@ def apply_product_defaults(brand_group: str, row: MutableMapping[str, object]) -
         row.get("sku"),
         row.get("original_sku"),
     )
-    if barcode_rule:
+    if barcode_rule and (force_barcode_rule or not str(row.get("barcode_build_rule") or "").strip()):
         row["barcode_build_rule"] = barcode_rule
     return row

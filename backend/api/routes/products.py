@@ -608,6 +608,8 @@ def update_product(request: Request, brand: ProductArchiveBrandKey, product_id: 
         record = _product_write_record(request, body, existing)
         if "international_code" not in body.payload.model_fields_set:
             record["international_code"] = existing.get("international_code")
+        if "barcode_build_rule" not in body.payload.model_fields_set:
+            record["barcode_build_rule"] = existing.get("barcode_build_rule")
         if "remark" not in body.payload.model_fields_set:
             record["remark"] = existing.get("remark")
         if "market_price" in record and "market_price" not in body.payload.model_fields_set:

@@ -1,10 +1,31 @@
-from domain.product_defaults import SMILEY_DEFAULT_SIZE_RANGE, apply_product_defaults, smiley_color_code
+import pytest
+
+from domain.product_defaults import (
+    BARCODE_COLOR_SIZE_RULE, BARCODE_SIZE_RULE, SMILEY_DEFAULT_SIZE_RANGE, apply_product_defaults, smiley_color_code,
+)
 
 
-def test_product_defaults_override_kt_barcode_build_rule_with_fixed_rule():
+@pytest.mark.parametrize(("brand", "sku", "default"), [
+    ("cbanner_mens", "M-1", BARCODE_COLOR_SIZE_RULE),
+    ("cbanner_womens", "W-1", BARCODE_COLOR_SIZE_RULE),
+    ("eblan", "ZT-E1410124-H07", BARCODE_COLOR_SIZE_RULE),
+    ("smiley", "XL-1234", BARCODE_SIZE_RULE),
+    ("ni", "NI-1", BARCODE_SIZE_RULE),
+    ("eblan", "KT-1", BARCODE_SIZE_RULE),
+])
+def test_selected_barcode_rule_wins_except_during_import(brand, sku, default):
+    selected = BARCODE_SIZE_RULE if default == BARCODE_COLOR_SIZE_RULE else BARCODE_COLOR_SIZE_RULE
+    row = {"sku": sku, "barcode_build_rule": selected}
+    assert apply_product_defaults(brand, row.copy())["barcode_build_rule"] == selected
+    assert apply_product_defaults(brand, row.copy(), force_barcode_rule=True)["barcode_build_rule"] == default
+    assert apply_product_defaults(brand, {"sku": sku, "barcode_build_rule": " "})["barcode_build_rule"] == default
+
+
+def test_excel_import_overrides_kt_barcode_build_rule_with_fixed_rule():
     row = apply_product_defaults(
         "cbanner_mens",
         {"sku": "KT24Q3A030108", "barcode_build_rule": "货号+颜色代码+尺码"},
+        force_barcode_rule=True,
     )
 
     assert row["barcode_build_rule"] == "货号+尺码"
